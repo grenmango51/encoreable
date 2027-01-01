@@ -15,7 +15,7 @@ export default async ({ played, readOff, searchReplay }) => {
     const sets = readOff(game);
     sets[1][0].item = '';
     sets[1][1].item = 'Leftovers';
-    const { built } = await searchReplay({ ...game, sets, known: [false, false], sampleSeed, maxTrials: 2 });
+    const { built } = await searchReplay({ ...game, sets, known: [false, false], sampleSeed, maxTrials: 4 });
     assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   }
 };

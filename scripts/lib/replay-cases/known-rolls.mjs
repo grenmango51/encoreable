@@ -1,6 +1,6 @@
 // Both teams are known, and some rolls of theirs print the whole battle. Only later lines tell
 // which: the first roll that prints a hit right can leave a point too many for them.
-const all = (seeds, battle) => seeds.map(seed => ({ channel: 0, known: true, most: 2, ...battle, seed: `1,2,3,${seed}` }));
+const all = (seeds, battle) => seeds.map(seed => ({ channel: 0, known: true, most: 2, seed: `1,2,3,${seed}`, ...battle }));
 const one = [1, 1].map(n => `team ${n}`);
 
 export const battles = [
@@ -33,6 +33,13 @@ export const battles = [
     [{ species: 'Mew', ability: 'Synchronize', nature: 'Bold', moves: ['Amnesia', 'Drain Punch'] }],
     [{ species: 'Blissey', gender: 'F', ability: 'Natural Cure', nature: 'Bold', evs: { hp, def: 252 }, moves: ['Seismic Toss', 'Calm Mind'] }],
   ], lead: one, choices: [['move 1', 'move 1'], ['move 2', 'move 2']] })),
+  // Only two rolls together print the third line of six hits. The first that prints each leaves none for it.
+  ...all([654], { formatid: 'gen9doublesubers', seed: '654,2,3,4', teams: [
+    [{ species: 'Blissey', gender: 'F', ability: 'Natural Cure', moves: ['Calm Mind'] }, { species: 'Clefairy', gender: 'F', ability: 'Magic Guard', moves: ['Calm Mind'] }],
+    [{ species: 'Archaludon', gender: 'M', ability: 'Stamina', item: 'Leftovers', nature: 'Bold', evs: { hp: 216, def: 140, spe: 128 }, moves: ['Iron Defense'] },
+      { species: 'Whimsicott', gender: 'M', ability: 'Prankster', nature: 'Timid', evs: { hp: 4, spa: 252, spe: 252 }, moves: ['Beat Up'] },
+      ...[['Kingambit', 'Defiant', 'M'], ['Landorus', 'Sheer Force', 'M'], ['Ogerpon', 'Defiant', 'F'], ['Tornadus', 'Prankster', 'M']].map(([species, ability, gender]) => ({ species, ability, gender, moves: ['Protect'] }))],
+  ], lead: ['team 12', 'team 123456'], choices: [['move 1, move 1', 'move 1, move 1 -1']] }),
   // The recoil takes all that is left only after one of the two rolls that print 19%.
   ...all([45, 69], { formatid: 'gen3ou', teams: [
     [{ species: 'Slaking', gender: 'M', ability: 'Truant', moves: ['Return'], evs: { atk: 4 } }],

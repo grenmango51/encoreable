@@ -11,12 +11,22 @@ import { battleLines } from './protocol.mjs';
 
 const { extractChannelMessages } = createRequire(import.meta.url)('pokemon-showdown/dist/sim/battle.js');
 
-// The line that shows an action as it is taken.
-const SHOWS = [[/switch$/, /^\|switch\|/], [/^terastallize$/, /^\|-terastallize\|/], [/^megaEvo/, /^\|-(?:mega|burst)\|/], [/^runDynamax$/, /^\|-start\|[^|]*\|(?:Dyna|Giganta)max/], [/^move$/, /^\|(?:move|cant)\|/]];
+// The line that shows an action as it is taken. One that hurts itself in its confusion never names its move.
+const SHOWS = [[/switch$/, /^\|switch\|/], [/^terastallize$/, /^\|-terastallize\|/], [/^megaEvo/, /^\|-(?:mega|burst)\|/], [/^runDynamax$/, /^\|-start\|[^|]*\|(?:Dyna|Giganta)max/], [/^move$/, /^\|(?:move\||cant\||-activate\|[^|]*\|confusion\b)/]];
 const SOFT = /^\|(?:tier|rated|rule|showteam|teampreview)\b/;
 const ACTIONS = /^(?:move|switch|instaswitch|megaEvo.?|terastallize|runDynamax)$/;
 const holderOf = x => [x, x.pokemon, x.effectHolder].find(mon => mon?.getActionSpeed);
 const alike = (a, b) => (a.order || 0) === (b.order || 0) && (a.priority || 0) === (b.priority || 0);
+
+/** Calls this as the battle starts: with no preview the leads are in before the last command of its header is done. */
+export function beforeStart(battle, hook) {
+  const { start } = battle;
+  battle.start = function (...args) {
+    battle.start = start;
+    hook();
+    return start.apply(this, args);
+  };
+}
 
 /**
  * Holds a battle that was played so while it is played again. `turns` has the replay's lines by
@@ -67,10 +77,14 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
     if (text === '0') return 0;
     const [hp, most = 100] = text.replace(/[a-z]$/, '').split('/').map(Number), middle = hp / most * mon.maxhp;
     const near = Array.from({ length: Math.ceil(mon.maxhp / most) * 2 + 3 }, (_, k) => Math.floor(middle - mon.maxhp / most) - 1 + k)
-      .filter(x => x > 0 && x <= mon.maxhp && shown(mon, x) === text).sort((a, b) => Math.abs(a - would) - Math.abs(b - would))[0];
-    if (near) return near;
-    // No HP out of this maximum shows as that, so another maximum has to: show it all the same.
-    const as = Math.min(Math.max(Math.round(middle), 1), mon.maxhp);
+      .filter(x => x > 0 && x <= mon.maxhp && shown(mon, x) === text).sort((a, b) => Math.abs(a - would) - Math.abs(b - would));
+    // What it ate because of this says that it was low enough for that.
+    const [, then = ''] = ahead().slice(ahead().indexOf(line)).filter(x => x.split('|')[2] === `${mon}`);
+    if (near.length) return then.startsWith('|-enditem|') && then.endsWith('|[eat]') ? Math.min(...near) : near[0];
+    // No HP out of this maximum shows as that, so another maximum has to: show it all the same. One that
+    // shows as the same number marked otherwise is on the wrong side of a half or a fifth.
+    const bare = text => text.replace(/[a-z]$/, ''), able = [Math.round, Math.floor, Math.ceil].map(cut => Math.min(Math.max(cut(middle), 1), mon.maxhp));
+    const as = able.find(x => bare(shown(mon, x)) !== bare(text)) ?? able[0];
     told.set(mon, { hp: as, text });
     return as;
   };
@@ -120,7 +134,7 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
   const { runEvent, singleEvent, eachEvent, speedSort, boost } = battle, { switchIn, getDamage } = battle.actions;
   // What an effect raises after it compared stats (Download) goes by the spreads of those it read.
   battle.boost = function (boosts, target = this.event?.target, ...rest) {
-    const [[stat, by], ...more] = Object.entries(boosts), [, kind, who, other, times] = ahead().slice(0, 2).find(line => /^\|-(?:un)?boost\|/.test(line))?.split('|') || [];
+    const [[stat, by] = [], ...more] = Object.entries(boosts), [, kind, who, other, times] = ahead().slice(0, 2).find(line => /^\|-(?:un)?boost\|/.test(line))?.split('|') || [];
     if (compared === this.log.length && !more.length && kind === (by > 0 ? '-boost' : '-unboost') && who === `${target}` && other !== stat && Number(times) === Math.abs(by)) {
       naturals.other.add(this.log.length);
       boosts = { [other]: by };
@@ -179,7 +193,9 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
   };
   // Of what one sort put together, who prints first in the replay goes first.
   // One that was gone (`goneAt`) before it printed anything only comes after those before that.
+  // Where only a guess (`guessed`) says which line was its own, that tells nothing of their Speeds.
   let compare;
+  const guessed = new Set();
   const place = (list, same, keyOf, goneAt = () => Infinity) => {
     for (const x of list) {
       const group = list.flatMap((y, i) => (same(x, y) && !(ties && compare(x, y)) ? [i] : [])).filter(i => holderOf(list[i]));
@@ -187,8 +203,8 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
       const keyed = group.map(i => { const y = list[i], key = keyOf(y); return key < Infinity ? [y, key] : [y, goneAt(y), true]; }).filter(([, key]) => key < Infinity), at = group.filter(i => keyed.some(([y]) => y === list[i]));
       keyed.sort(([, a], [, b]) => a - b).forEach(([y], k) => { list[at[k]] = y; });
       for (let k = 1; k < keyed.length; k++) {
-        const before = keyed.slice(0, k).filter(([, , gone]) => !gone).map(([x]) => x), one = before.at(-1), two = keyed[k][0];
-        if (!one) continue;
+        const before = keyed.slice(0, k).filter(([x, , gone]) => !gone && !guessed.has(x)).map(([x]) => x), one = before.at(-1), two = keyed[k][0];
+        if (!one || guessed.has(two)) continue;
         naturals.after.set(two, before);
         naturals.gaps.set(`${here}|${holderOf(one).fullname}|${holderOf(two).fullname}`, Math.log(one.speed / two.speed));
       }
@@ -217,8 +233,9 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
         const at = lines.findIndex(line => shows.test(line) && !/\[from\](?! ?lockedmove)/.test(line) && whose.some(name => line.replace(/^\|[^|]*/, '').startsWith(name)));
         return at < 0 ? Infinity : at;
       }, (x) => {
-        const mon = holderOf(x), at = lines.findIndex(line => line === `|faint|${mon}` || line.startsWith(`|drag|${mon}|`) || line.startsWith(`|-damage|${mon}|0`));
-        return at < 0 ? Infinity : at;
+        // What never shows comes after all that does.
+        const mon = holderOf(x), slot = `${mon.getSlot()}: `, at = lines.findIndex(line => line === `|faint|${mon}` || line.startsWith(`|-damage|${mon}|0`) || /^\|(?:drag|switch)\|/.test(line) && line.split('|')[2].startsWith(slot));
+        return at < 0 ? lines.length : at;
       });
       return;
     }
@@ -253,12 +270,25 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
       // Showdown prints bad poison as poison.
       const nameOf = effect => (effect?.id === 'tox' ? 'psn' : effect?.name);
       const own = x => { const at = first(holderOf(x), nameOf(x.effect)), bare = at < Infinity ? -1 : meets(x); return bare < 0 ? at : bare; }, same = x => Math.max(...list.filter(y => y !== x && y.effect?.id === x.effect?.id && holderOf(y) && holderOf(x)).map(own).filter(at => at < Infinity && !/^\|[^|]*\|p[12][a-d]: /.test(lines[at])));
-      // All that its holder has at that point goes together. What shows of it tells where the rest was.
+      // All that its holder has at that point goes together, in the order it has by now. What shows of it tells where the rest was.
       const beside = x => {
-        const y = list.find(y => y !== x && holderOf(y) && holderOf(y) === holderOf(x) && alike(x, y) && own(y) < Infinity);
-        return y ? own(y) + Math.sign((x.subOrder || 0) - (y.subOrder || 0)) / 4 : Infinity;
+        const all = list.filter(y => holderOf(y) && holderOf(y) === holderOf(x) && alike(x, y)), k = all.indexOf(x), shows = y => own(y) < Infinity;
+        const before = all.slice(0, k).findLast(shows), after = all.slice(k).find(shows);
+        return before ? own(before) + 0.25 : after ? own(after) - 0.25 : Infinity;
       };
-      place(list, alike, x => { const at = own(x); return at < Infinity ? at : same(x) >= 0 ? same(x) + 0.5 : beside(x); });
+      // It can print under another name (Perish Song), which is then the same one for all that have it. Or something else answers it (Poison Heal).
+      const answers = x => lines.flatMap((line, i) => (line.startsWith('|-') && !line.endsWith('|[silent]') && line.split('|')[2] === `${holderOf(x)}` && !list.some(y => y.effect?.name && says(line, nameOf(y.effect))) ? [i] : []));
+      const shape = at => lines[at].split('|').toSpliced(2, 1).join('|').replace(/\|\d+(?:\/\d+)?[^|]*/, '');
+      guessed.clear();
+      place(list, alike, x => {
+        const at = own(x), by = at < Infinity ? at : same(x) >= 0 ? same(x) + 0.5 : beside(x);
+        if (by < Infinity || !holderOf(x)) return by;
+        const all = answers(x), peers = list.filter(y => y !== x && y.effect && y.effect === x.effect).map(y => answers(y).map(shape));
+        const alike = peers.length ? all.find(at => peers.every(shapes => shapes.includes(shape(at)))) : undefined;
+        if (alike === undefined) guessed.add(x);
+        return alike ?? all[0] ?? Infinity;
+      });
+      guessed.clear();
     }
   };
   return naturals;

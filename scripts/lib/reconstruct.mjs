@@ -41,7 +41,7 @@ import { shownAbilities } from './inference/usage.mjs';
 import { broughtForward, hpAt, poweredBase, trainingFor } from './replay-teams.mjs';
 import { delayedOrder, delayedTarget } from './older-logs.mjs';
 import { printAsBefore } from './historical-printing.mjs';
-import { holdTo } from './hold.mjs';
+import { beforeStart, holdTo } from './hold.mjs';
 
 export { heldHit };
 
@@ -1397,7 +1397,7 @@ function choiceFor(side, plan, state, notes) {
       };
       return { strengths, defence, screen };
     });
-    const { back, chosen, ends } = options.length > 1 ? options[state.nextVariantDigit(options.length, true)] : options[0];
+    const { back, chosen, ends } = options.length > 1 ? state.pick(options, x => `team ${[...x.chosen, '', ...x.back, '', ...x.ends]}`, true, sideId) : options[0];
     if (state.sizes[sideId] < bench.length) {
       for (const i of chosen) notes.push(`${sideId} brought a Pokemon that never appeared - assumed ${bench[i]}`);
     }
@@ -1574,11 +1574,11 @@ function choiceFor(side, plan, state, notes) {
         const mode = m.powered ? ' zmove' : transform;
         for (const suffix of targetOptions(side, i, m.powered?.target || m.target, loc)) {
           const target = suffix && /^ [+-]\d+$/.test(suffix) ? suffix : null;
-          options.push({ str: `move ${m.j + 1}${suffix}${mode}`, base: `move ${m.j + 1}${mode}`, target, prio: m.prio, miss: m.miss });
+          options.push({ id: `${m.id}${suffix}${mode}`, str: `move ${m.j + 1}${suffix}${mode}`, base: `move ${m.j + 1}${mode}`, target, prio: m.prio, miss: m.miss });
         }
       }
       if (!options.length) return 'pass';
-      const picked = options[state.nextVariantDigit(options.length, true, ownKey, options)];
+      const picked = state.pick(options, x => x.id, true, ownKey, x => x);
       state.invisiblePrios.push({ key: ownKey, ability: side.active[i]?.ability, prio: picked.prio, miss: picked.miss,
         disabled: slot.moves.filter(m => m.disabled).map(m => m.id), lowest: Math.min(...usable.map(m => m.prio)) });
       return picked.str;
@@ -1595,7 +1595,7 @@ function choiceFor(side, plan, state, notes) {
       if (action.zBase ? slot.moves[j]?.id === action.zBase :
           (action.zMove ? toID(m.move) : m.id) === action.moveid) matches.push(j);
     }
-    const at = matches.length > 1 ? matches[state.nextVariantDigit(matches.length, false)] : matches[0] ?? -1;
+    const at = matches.length > 1 ? state.pick(matches, j => slot.moves[j]?.id, false, `${sideId}:${i}:move`) : matches[0] ?? -1;
     // Imprison disables a foe's moves without telling its player: the request
     // still offers them, and choosing one makes the Pokemon Struggle.
     // The choice is read before it is turned into Struggle, so a move that
@@ -1631,10 +1631,8 @@ function choiceFor(side, plan, state, notes) {
       if (loc === null && action.target && identSide(action.target) === sideId) {
         options.sort((a, b) => Number(b.startsWith(' -')) - Number(a.startsWith(' -')));
       }
-      const specOpts = options.length > 1
-        ? options.map(s => ({ str: `move ${at + 1}${s}${transform}`, base: `move ${at + 1}${transform}`, target: s && /^ [+-]\d+$/.test(s) ? s : null }))
-        : null;
-      suffix = options[state.nextVariantDigit(options.length, false, `${sideId}:${i}`, specOpts)];
+      const spec = s => ({ str: `move ${at + 1}${s}${transform}`, base: `move ${at + 1}${transform}`, target: s && /^ [+-]\d+$/.test(s) ? s : null });
+      suffix = state.pick(options, s => s, false, `${sideId}:${i}`, spec);
     }
     return `move ${at + 1}${suffix}${transform}`;
   }).join(', ');
@@ -3537,7 +3535,7 @@ async function playThrough(options) {
 
 const attemptLimit = Symbol('rebuild attempt limit');
 
-async function playThroughOnce({ header, segments, plans, reseeds, variants, radices = null, maxVariants = Infinity, subs, channel, exact, state0, dex, cutEarly = false, stopAt, tolerant, steer = null, snaps = null, from = null, tally = null, lenientFrom = Infinity, recorded = null, guessed = null, hold = false }) {
+async function playThroughOnce({ header, segments, plans, reseeds, variants, radices = null, maxVariants = Infinity, subs, channel, exact, state0, dex, cutEarly = false, stopAt, tolerant, steer = null, snaps = null, from = null, tally = null, lenientFrom = Infinity, recorded = null, guessed = null, hold = false, picks = null }) {
   if (tally) {
     if (tally.plays >= tally.limit) throw attemptLimit;
     tally.plays++;
@@ -3807,8 +3805,10 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   };
   const steered = steer === null ? null : new Map();
   if (steered) steerDice(battle, { at, turn: steer, compare, channel, out: steered });
+  const holding = () => holdTo(battle, () => { const { wantHard: want, gotHard: got } = compare(at.k, battle.log.slice(at.logAt)); return { want, got }; }, channel);
+  if (hold && from) holding();
+  else if (hold) beforeStart(battle, holding);
   if (!from) await stream.write(header.slice(1).join('\n'));
-  if (hold) holdTo(battle, () => { const { wantHard: want, gotHard: got } = compare(at.k, battle.log.slice(at.logAt)); return { want, got }; }, channel);
 
   const notes = from ? from.notes.slice() : [];
   // The turns where a choice the replay never showed was substituted.
@@ -3824,6 +3824,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   const diffs = [];
   const widths = from ? from.widths.slice() : [];
   const starts = from ? from.starts.slice() : [];
+  const picked = [], plain = [];
   const invisiblePrios = [];
   const slotDigitsByTurn = [];
   let targetRead = null;
@@ -3885,6 +3886,19 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
       guard: 0,
       recordDigits: k >= 1 && !from,
       slotDigits: k >= 1 && !from ? [] : null,
+      // One of these for what the replay leaves open. What an earlier trial found goes first, by its
+      // name: another set can change their order, and then a number would mean another one. `plain`
+      // is the number of what was chosen where none goes first.
+      place: 1,
+      pick(options, nameOf, hidden, key, spec) {
+        const which = `${this.guard}|${key}`, told = picks?.[k]?.[which], known = told === undefined ? -1 : options.findIndex(x => `${nameOf(x)} `.startsWith(`${told} `));
+        const list = known > 0 ? [options[known], ...options.toSpliced(known, 1)] : options;
+        const one = list[this.nextVariantDigit(list.length, hidden, spec ? key : null, spec ? list.map(spec) : null)];
+        if (known >= 0 || one !== list[0]) (picked[k] ??= {})[which] = nameOf(one);
+        plain[k] = (plain[k] || 0) + this.place * options.indexOf(one);
+        this.place *= options.length;
+        return one;
+      },
       nextVariantDigit(radix, hidden = false, slotKey = null, specOpts = null) {
         if (radix <= 1) return 0;
         if (this.recordDigits) {
@@ -3990,7 +4004,6 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     invisiblePrios[k] = state.invisiblePrios;
     // Only a turn with more variants than the search walks needs the unseen
     // choices first; every variant of any other turn is walked anyway.
-    // A turn handed in with its layout keeps it, 0 for the plain one.
     if (radices && radices[k] == null && state.unseenWidth > 1 && state.variantWidth > maxVariants) radices[k] = state.unseenWidth;
     // A pin can start this turn on a nonzero variant before its first
     // play has established the hidden-choice radix. The same number may
@@ -4101,6 +4114,8 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     hidden,
     party,
     partySides,
+    picked,
+    plain,
     trace,
     choices,
     steer: steered,
@@ -5743,8 +5758,6 @@ function readTurns({ formatid, packedTeams, channel, guessed, forced, observed, 
  *                     searched. A pin on a turn that fails is dropped and searched.
  *                     `proof`, the dice and choices the proof was read under, only
  *                     says whether the first run broke it (`brokenProof`).
- * @param settledRolls  the pins on the turn that fails were worked out for its lines:
- *                     they stay unless the turn gets further without them.
  * @param threads      how many threads the dice search may use, this one included;
  *                     the machine's own count by default. The answer is the same
  *                     for any count.
@@ -5805,17 +5818,15 @@ async function reconstructOnce({
   variantBudget = maxVariants,
   redrawBudget = Infinity,
   directed = false,
-  settledRolls = false,
   samplePriorities = false,
   preferredChoice = null,
   maxBacktracks = 6,
   maxDieBacktracks = DIE_BACKTRACKS,
   exact = null,
   pins = null,
-  layouts = null,
+  picks = null,
   lookahead = false,
   hold = false,
-  said = null,
   threads = os.availableParallelism(),
   deadline = Infinity,
   recorded = null,
@@ -5843,9 +5854,6 @@ async function reconstructOnce({
     const idx = Number(k);
     if (idx >= 0 && idx < variants.length && v >= 0) variants[idx] = v;
   }
-  // Dice pinned after a turn that plays differently have moved. A choice handed
-  // in with its layout has not, and is still the first guess for its own turn.
-  const carried = layouts ? [...variants] : [];
   const spent = new Array(segments.length).fill(0);
   const subs = {};
   const subTurn = {};
@@ -5869,13 +5877,10 @@ async function reconstructOnce({
     if (turn >= 1 && turn < reseeds.length) reseeds[turn] = at;
   }
   const localExact = exact ? new Map(exact) : null;
-  // A guess of what was chosen where nothing shows it comes first, as one that the lines give does.
-  const planned = said ? plans.map((plan, k) => (said[k] ? { ...plan, hints: Object.fromEntries(Object.entries(plan.hints).map(([side, own]) =>
-    [side, Object.assign(own.slice(), said[k][side])])) } : plan)) : plans;
   const common = {
-    header, segments, plans: planned, reseeds, variants, channel, exact: localExact, state0, dex, formatid, cutEarly, deadline,
-    directed, guessed, hold,
-    id: ++contextCount, snaps: new Map(), threads, pool: null, tally, radices: { ...layouts }, maxVariants, recorded,
+    header, segments, plans, reseeds, variants, channel, exact: localExact, state0, dex, formatid, cutEarly, deadline,
+    directed, guessed, hold, picks,
+    id: ++contextCount, snaps: new Map(), threads, pool: null, tally, radices: {}, maxVariants, recorded,
     turnPlays: openSheet || (channel === 0 && guessed?.length === 2)
       ? { turn: null, runs: new Map(), verify: !!globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES }
       : null,
@@ -5975,18 +5980,9 @@ async function reconstructOnce({
     const known = localExact?.get(t);
     const held = known?.partial && run.diffs[0]?.index >= compareTurn(common, t, []).exactUpTo;
     const clearFrom = held ? t + 1 : t;
-    const before = settledRolls && !held && { run, subs: { ...subs }, subTurn: { ...subTurn }, variant: variants[t] };
     forget(clearFrom);
-    for (let k = clearFrom; k < variants.length; k++) variants[k] = carried[k] || 0;
+    for (let k = clearFrom; k < variants.length; k++) variants[k] = 0;
     run = await playThrough({ ...common, why: 'after clearing a turn', subs });
-    // Rolls worked out for the lines of this very turn stand unless it gets further without
-    // them. What comes after those lines is still to be drawn.
-    if (before && run.badTurn === t && scoreOf(before.run, t)[0] >= scoreOf(run, t)[0]) {
-      for (const [i, value] of Object.entries(before.subs)) if (before.subTurn[i] === t) { subs[i] = value; subTurn[i] = t; }
-      variants[t] = before.variant;
-      run = before.run;
-      count('worked out rolls kept');
-    }
   }
 
   // Backtracking throws away turns that were already right, on the chance that a
@@ -7005,7 +7001,7 @@ async function reconstructOnce({
     }
     onProgress(`turn ${t}: unreachable, redrawing turn ${back}`);
     count(hpFigure ? 'rebuild backtracks over an HP figure' : 'rebuild backtracks over a die');
-    for (let i = back + 1; i < variants.length; i++) { variants[i] = carried[i] || 0; spent[i] = 0; }
+    for (let i = back + 1; i < variants.length; i++) { variants[i] = 0; spent[i] = 0; }
     const backFrom = eventsNow();
     run = await playThrough({ ...common, why: 'after a backtrack', subs });
     count('rebuild backtracks events', eventsNow() - backFrom);
@@ -7097,9 +7093,9 @@ async function reconstructOnce({
     rawLog: run.rawLog,
     starts: run.starts,
     seed: startSeed,
-    pins: { subs: { ...subs }, turns: Object.fromEntries(run.trace.map(r => [r.i, r.mark])), variants: [...variants] },
-    // How the choices in `variants` are numbered, by turn (`radices`).
-    layouts: Object.fromEntries(variants.flatMap((v, t) => (v ? [[t, common.radices[t] || 0]] : []))),
+    pins: { subs: { ...subs }, turns: Object.fromEntries(run.trace.map(r => [r.i, r.mark])), variants: variants.map((v, k) => (v || picks?.[k] ? run.plain[k] ?? v : v)) },
+    // What was chosen where the first guess did not do, by turn and then by who and when.
+    picks: Object.fromEntries(Object.entries(run.picked).filter(([k]) => k <= (run.badTurn ?? Infinity))),
     dice: run.trace.map(({ i, from, to, value, mark, chance, at }) => ({ i, from, to, value, mark, chance, at })),
     choices: run.choices.map(({ turn, side, choice, at }) => ({ turn, side, choice, at })),
     variantsTried: complete ? null : { turn: last?.turn ?? null, variants: variantsAt.get(last?.turn) || [],

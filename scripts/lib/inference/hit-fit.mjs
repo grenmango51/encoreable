@@ -9,7 +9,7 @@ import { createRequire } from 'module';
 import { battleLines, heldBefore } from '../protocol.mjs';
 import { HP_FIELD, ROLLS, heldHit, identName, identSide, opensMoveAct, tagsOf } from '../reconstruct.mjs';
 import { bodyOf, hpAt } from '../replay-teams.mjs';
-import { holdAgain } from '../hold.mjs';
+import { beforeStart, holdAgain } from '../hold.mjs';
 import { withDice } from '../rng-control.mjs';
 import { STAT_IDS } from './knowledge.mjs';
 import { count } from './census.mjs';
@@ -123,13 +123,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
   // What each hit and heal of a held trial would have done, where the replay's HP took its place.
   let hooked = false, naturals = new Map(), portion = null, raised = null, current = null, asked = null, read = null, cut = NaN, within = false, low = 1, printed = new Map();
   try {
-    for (const command of trial.built.inputLog) {
-      await stream.write(command);
-      const b = stream.battle;
-      if (!b?.p2?.team) continue;
-      if (b.turn > lastTurn) break;
-      if (hooked) continue;
-      hooked = true;
+    const hook = b => {
       if (trial.built.held) naturals = holdAgain(b, shown, channel);
       const { switchIn } = b.actions;
       b.actions.switchIn = function (mon, ...rest) {
@@ -506,6 +500,14 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           return value;
         };
       }
+    };
+    for (const command of trial.built.inputLog) {
+      await stream.write(command);
+      const { battle } = stream;
+      if (battle?.turn > lastTurn) break;
+      if (!battle || hooked) continue;
+      hooked = true;
+      beforeStart(battle, () => hook(battle));
     }
     const raw = stream.battle.log, found = [], lines = [], starts = new Map([[0, 0]]);
     // One in disguise by its own name, as in the observed turns, whether or not it was found out.
@@ -730,10 +732,13 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           return line.healed?.reversed ? [-Math.abs(high), -Math.abs(low)] : [low, high];
         };
       }
-      // What an effect finished off had no more left than it takes. That binds the line before.
-      const gone = !line.now && last?.shown && !line.hit && !line.back && !shares && !gift && shown?.[1] === 0 && max === last.max && (naturals.get(line.at - 1) ?? -lethal.get(line.at - 1));
+      // What an effect finished off had no more left than it takes. That binds the line before. A recoil
+      // takes its share of the most that the lines of the hit leave open.
+      const gone = !line.now && last?.shown && !line.hit && !line.back && !gift && shown?.[1] === 0 && max === last.max && (!shares || dealt?.turn === line.turn) && (naturals.get(line.at - 1) ?? -lethal.get(line.at - 1));
       if (gone) {
-        const takes = stepOf(max, gone, portions.get(line.at - 1)), row = last.stay.rows.at(-1);
+        const [had, left] = shares && dealt.last?.shown && dealt.shown ? [dealt.last.shown[1], dealt.shown[0]].map(x => x * dealt.max) : [];
+        const most = shares && Math.max(tookBy(dealt.hit), had === undefined ? 0 : Math.floor(had + 1e-6) - Math.ceil(left - 1e-6)), share = shares && shareStep(tookBy(dealt.hit), gone);
+        const takes = shares ? () => share(most) : stepOf(max, gone, portions.get(line.at - 1)), row = last.stay.rows.at(-1);
         last.most = max => -Math.min(...[takes(max)].flat());
         row.most = last.most;
         for (const { stay, shift } of [last, last.own]) stay.to = Math.max(stay.from, Math.min(stay.to, (last.most(max) + 1) / max - shift));

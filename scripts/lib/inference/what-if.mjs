@@ -14,7 +14,7 @@ import { createRequire } from 'module';
 import { battleLines } from '../protocol.mjs';
 import { SOFT_PRETURN, sameButHp } from '../reconstruct.mjs';
 import { printAsBefore } from '../historical-printing.mjs';
-import { holdAgain, holdTo } from '../hold.mjs';
+import { beforeStart, holdAgain, holdTo } from '../hold.mjs';
 import { install } from '../rng-control.mjs';
 import { installClosedLookups, rosterIndexOf } from './equipment.mjs';
 
@@ -64,6 +64,7 @@ function overDice(battle, die) {
 
 // Plays these commands and hands `die` each throw: by what threw it, the number of its first draw, and what its draws
 // gave. What `die` answers takes the place of that. `sorted` gets each list put in order, with the ties drawn for it.
+// Gives the log.
 async function throughout(commands, teams, hold, die, sorted) {
   const stream = new BattleStream({ keepAlive: true }), drain = (async () => { for await (const chunk of stream) void chunk; })();
   let by = 0, held = !hold, ties, among;
@@ -87,15 +88,18 @@ async function throughout(commands, teams, hold, die, sorted) {
         const { prng } = battle, { shuffle } = prng;
         prng.shuffle = (list, start = 0, end = list.length) => { among = { from: start, was: list.slice(start, end) }; shuffle(list, start, end); };
       }
-      if (held || !battle.p2?.team) continue;
+      if (held) continue;
       held = true;
-      hold(battle);
-      const { speedSort } = battle;
-      battle.speedSort = function (list, ...rest) {
-        ties = [];
-        try { speedSort.call(this, list, ...rest); for (const tie of ties) sorted(tie, list); } finally { ties = null; }
-      };
+      beforeStart(battle, () => {
+        hold(battle);
+        const { speedSort } = battle;
+        battle.speedSort = function (list, ...rest) {
+          ties = [];
+          try { speedSort.call(this, list, ...rest); for (const tie of ties) sorted(tie, list); } finally { ties = null; }
+        };
+      });
     }
+    return stream.battle.log.slice();
   } finally { stream.destroy(); await drain; }
 }
 
@@ -106,12 +110,14 @@ const drawsFor = (was, order) => {
 };
 
 const thrownIn = new WeakMap();
+/** The pins with which other teams throw the dice of this trial. */
+export const sameDice = async (...trial) => (await playedAgain(...trial)).pins;
 /**
- * The pins with which other teams throw the dice of this trial. A die goes by the turn and by what
- * throws it: another Speed or another item can add one or leave one out, and all after it then have
+ * This trial with other teams: the `pins` of its dice, and the `log`. A die goes by the turn and by
+ * what throws it: another Speed or another item can add one or leave one out, and all after it then have
  * other numbers. Of two as fast as one another the first is the one the replay shows first.
  */
-export async function sameDice({ built }, teams, turns, channel, held) {
+export async function playedAgain({ built }, teams, turns, channel, held) {
   const { inputLog, pins } = built, hold = battle => holdAgain(battle, turns, channel), holding = held ? hold : battle => holdAgain(battle, turns, channel, true);
   if (!thrownIn.has(inputLog)) {
     const rows = [];
@@ -129,7 +135,7 @@ export async function sameDice({ built }, teams, turns, channel, held) {
   }
   const next = key => [known.get(key), loose.get(bare(key))].map(list => list?.find(x => !x.used)).find(Boolean);
   const subs = {}, marks = {}, tell = (i, by, draws, wanted) => wanted.forEach((x, k) => { delete subs[i + k]; if (x !== draws[k]) { subs[i + k] = x; marks[i + k] = by; } });
-  await throughout(inputLog.filter(line => !line.startsWith('>rng ')), teams, holding, ({ key, i, by, value, draws, was, from = 0 }) => {
+  const log = await throughout(inputLog.filter(line => !line.startsWith('>rng ')), teams, holding, ({ key, i, by, value, draws, was, from = 0 }) => {
     const entry = next(key);
     if (!entry) return;
     entry.used = true;
@@ -141,13 +147,13 @@ export async function sameDice({ built }, teams, turns, channel, held) {
     entry.value.forEach((at, k) => { [places[k], places[at]] = [places[at], places[k]]; });
     return places;
   }, ({ i, by, was, from, draws }, list) => tell(i, by, draws, drawsFor(was, was.toSorted((a, b) => list.indexOf(a) - list.indexOf(b))).map(x => x + from)));
-  return { ...pins, subs, turns: marks };
+  return { pins: { ...pins, subs, turns: marks }, log };
 }
 
 const swapped = (battle, mon, field, value) => {
   const id = battle.toID(value);
   if (field === 'item') Object.assign(mon, { item: id, itemState: battle.initEffectState({ id, target: mon }) });
-  else if (field === 'ability') Object.assign(mon, { ability: id, baseAbility: id, abilityState: battle.initEffectState({ id, target: mon }) });
+  else if (field === 'ability' || field === 'copied') Object.assign(mon, { ability: id, abilityState: battle.initEffectState({ id, target: mon }) }, field === 'ability' && { baseAbility: id });
   else if (field === 'moves') {
     // Showdown builds the slots itself. Those it had keep what they have used.
     const { baseMoveSlots } = new mon.constructor({ ...mon.set, moves: value }, mon.side);
@@ -155,7 +161,8 @@ const swapped = (battle, mon, field, value) => {
     if (!mon.transformed) mon.moveSlots = slots.slice();
     mon.baseMoveSlots = slots;
   } else if (field === 'type') {
-    if (!mon.transformed) mon.hpType = value;
+    // One that transformed can have kept its own.
+    if (!mon.transformed || mon.hpType === mon.baseHpType) mon.hpType = value;
     mon.baseHpType = value;
   } else if (field === 'spe') {
     mon.baseStoredStats.spe = value;
@@ -205,6 +212,12 @@ export async function turnsAgain(trial, turns, first, last, channel) {
   const rosterOf = battle => new Map(battle.sides.flatMap(side => side.pokemon.map(mon => [mon, `${side.id}:${rosterIndexOf(mon)}`])));
   // Whom a name in the lines stands for.
   const names = new Map(), whose = ident => names.get(ident?.replace(/^(p[12])[a-d]?: /, '$1: '));
+  // One that transformed has the ability of the one it copied, and can have its type of a move, so what was read of it says something of that one too.
+  const copied = mon => (mon?.transformed ? whose(mon.battle.log.findLast(line => line.startsWith(`|-transform|${mon}|`))?.split('|')[3]) : undefined);
+  const forBoth = (party, ask) => {
+    const mons = new Map([...party].map(([mon, pid]) => [pid, mon]));
+    return (pid, event) => { ask(pid, event); const other = /^(?!#)|^#(?:ability|hpType)/.test(event) && copied(mons.get(pid)); if (other) ask(other, event); };
+  };
   // The turn whose choices are being carried out: a new one can throw a die of its own as it begins.
   let from = 0, by = 0, quiet = false, parted = false, held = !trial.built.held;
   const start = { at: 0, line: undefined };
@@ -234,8 +247,8 @@ export async function turnsAgain(trial, turns, first, last, channel) {
       const { battle } = stream;
       // Each die has its number only where the generator is watched from the first one on.
       if (battle && !battle.__rng) install(battle);
+      if (battle && !held) { held = true; beforeStart(battle, () => holdAgain(battle, turns, channel)); }
       if (!battle?.p2?.team) continue;
-      if (!held) { held = true; holdAgain(battle, turns, channel); }
       if (steps.length) watch(battle);
       if (steps.length && (parted || battle.turn > last || battle.ended)) break;
       if (steps.length || battle.turn !== first || first === 0 && battle.requestState !== 'teampreview') continue;
@@ -251,7 +264,8 @@ export async function turnsAgain(trial, turns, first, last, channel) {
         thrown.get(key).push(value);
         return value;
       });
-      overReads(battle, rosterOf(battle), (pid, event) => { if (!quiet && !parted) asked.push({ pid, event, step: steps.length - 1 }); });
+      const party = rosterOf(battle);
+      overReads(battle, party, forBoth(party, (pid, event) => { if (!quiet && !parted) asked.push({ pid, event, step: steps.length - 1 }); }));
       const { runAction } = battle;
       battle.runAction = function (action) {
         watch(this);
@@ -313,7 +327,7 @@ export async function turnsAgain(trial, turns, first, last, channel) {
     // items fits them better.
     let off = 0;
     const { at: amounts, gaps } = holdTo(battle, () => { const got = told(battle.log, from); return { want: wanted, got: past ? alongside(got, wanted) : got }; }, channel, by => { off += by; });
-    if (ask) overReads(battle, party, (pid, event) => { if (begun) ask(pid, event); });
+    if (ask) overReads(battle, party, forBoth(party, (pid, event) => { if (begun) ask(pid, event); }));
     const { runAction } = battle, said = [], picks = {}, so = () => ({ ...follows(told(battle.log, from), wanted), off, odd, amounts, gaps, said, picks, strays: past && alongside(told(battle.log, from), wanted).strays, barred: battle.turn > last && barred(party) });
     const barred = party => open.some(([pid, move]) => [...party].find(([, id]) => id === pid)?.[0].moveSlots.some(slot => slot.id === move && slot.disabled));
     const ahead = changes.find(x => x.field === 'next');
@@ -334,14 +348,17 @@ export async function turnsAgain(trial, turns, first, last, channel) {
         if (field === 'die') left.get(value)[nth - (used.get(value) || 0)] = to;
         if (side === undefined || field === 'next') continue;
         const [mon] = [...party].find(([, pid]) => pid === `${side}:${i}`);
+        const copies = field === 'ability' || field === 'type' ? [...party.keys()].filter(other => copied(other) === `${side}:${i}` && (field === 'ability' || other.hpType !== other.baseHpType)) : [];
         if (value !== undefined && field !== 'aim') swapped(battle, mon, field, value);
+        for (const other of copies) if (field === 'ability') swapped(battle, other, 'copied', value); else other.hpType = value;
         if (choice) {
           chosen.set(`${side}:${mon.position}`, battle.toID(choice) + (powered ? ' zmove' : ''));
-          (picks[last] ??= { p1: [], p2: [] })[side][mon.position] = battle.toID(choice);
+          (picks[last] ??= {})[`1|${side}:${mon.position}`] = battle.toID(choice);
         }
-        if (field === 'aim') aimed.set(`${turn ?? last}|${side}:${mon.position}`, value);
-        // The next play of that turn goes through all that it can choose from the start.
-        if (field === 'aim' && turn) picks[turn] ??= { p1: [], p2: [] };
+        if (field === 'aim') {
+          aimed.set(`${turn ?? last}|${side}:${mon.position}`, value);
+          (picks[turn ?? last] ??= {})[`1|${side}:${mon.position}`] = ` ${value > 0 ? '+' : ''}${value}`;
+        }
       }
       // What bars a choice is asked for before the first action.
       begun = true;

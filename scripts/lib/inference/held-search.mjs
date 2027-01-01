@@ -56,7 +56,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     for (const slot of slots) {
       const { s, i, side, abilities, items } = slot, set = base.sets[s][i], now = again.now(side, i), pid = `${side}:${i}`;
       const named = far && ![d.expected, d.actual].some(line => line.split('|').some(x => again.whose(x) === pid));
-      if (slot.pinned || !now) continue;
+      if (!now) continue;
       const asked = new Map();
       for (const { pid: who, event, step } of reads) if (who === pid && !(asked.get(event) <= step)) asked.set(event, step);
       const offer = (field, step, value, choice, late) => {
@@ -88,7 +88,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       }
       if (named) continue;
       // Showdown can go by who is quicker without a line that shows it.
-      for (const [value, patch] of paced(set, options.sets[s][i].nature)) if (!held.includes(`${pid}:spe`)) free.push({ step: 0, late: true, changes: [{ side, i, field: 'spe', value, patch }] });
+      for (const [value, patch] of slot.pinned ? [] : paced(set, options.sets[s][i].nature)) if (!held.includes(`${pid}:spe`)) free.push({ step: 0, late: true, changes: [{ side, i, field: 'spe', value, patch }] });
       // One that never came in as itself can be told of by a name that nobody else has.
       const other = d.actual.split('|').findIndex(x => again.whose(x) === pid), shown = d.expected.split('|')[other];
       if (/^p[12][a-d]?: /.test(shown) && !again.whose(shown) && !visible.some(lines => lines.some(line => line.startsWith('|switch|') && identName(line.split('|')[2]) === set.name))) offer('name', 0, identName(shown));
@@ -139,6 +139,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       }
       offer('happiness', asked.get('#happiness') ?? Infinity, 255 - (set.happiness ?? 255));
       for (const patch of asked.has('#hpType') ? typed(slot, base, d) : []) {
+        if (slot.pinned && patch.evs) continue;
         const value = patch.hpType ?? dex.moves.get(patch.moves.find(name => !set.moves.includes(name))).type;
         free.push({ step: asked.get('#hpType'), changes: [{ side, i, field: 'type', value, patch }] });
       }
@@ -168,14 +169,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
   // Of its guesses only the one chosen stays, or the next trial could choose another again.
   const justChosen = ({ moves, boxes }, choice) => (boxes?.standIns?.length ? moves.filter(m => m === choice || !boxes.standIns.includes(m)) : undefined);
   // A trial whose next plays first try these choices, by turn, where the replay shows none.
-  const choosing = (built, picks = {}) => {
-    const variants = built.pins?.variants.slice(), said = { ...built.said };
-    for (const [turn, sides] of Object.entries(picks)) {
-      said[turn] = Object.fromEntries(['p1', 'p2'].map(side => [side, Object.assign([], said[turn]?.[side], sides[side])]));
-      if (variants?.[turn]) variants[turn] = 0;
-    }
-    return Object.keys(picks).length ? { ...built, said, pins: variants && { ...built.pins, variants } } : { ...built };
-  };
+  const choosing = (built, picks = {}) => ({ ...built, picks: Object.entries(picks).reduce((all, [turn, own]) => ({ ...all, [turn]: { ...all[turn], ...own } }), built.picks || {}) });
   // A trial whose next play has these dice, thrown on an earlier turn, come out so.
   const telling = (built, dice) => {
     const { pins } = built, by = value => Object.fromEntries(dice.map(x => [x.i, value(x)]));
@@ -430,10 +424,11 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       await weighed();
       // What it is guessed to have can tie its IVs: a move by its type, an ability by the event it comes from.
       const about = new Set(patches.wrong.flatMap(({ turn, index, whole }) => (whole ? [whole] : hits.hits.filter(hit => hit.key === `${turn}|${index}`)
-        .flatMap(hit => [hit.target, hit.raises?.slot, hit.against?.slot, hit.given?.slot]))).filter(slot => slot && !slot.pinned));
+        .flatMap(hit => [hit.target, hit.raises?.slot, hit.against?.slot, hit.given?.slot]))).filter(Boolean));
       for (const slot of about) {
         const { dex } = validator, { side, i, s, abilities } = slot, set = trial.sets[s][i], own = training.settled?.(set) ?? set;
-        const offer = (field, patch, helps, parts = false, said) => found.push({ changes: [{ side, i, field, value: patch[field], patch }], helps, parts, said });
+        // Of a pinned one only what it has invested is settled.
+        const offer = (field, patch, helps, parts = false, said) => { if (!slot.pinned || !patch.evs) found.push({ changes: [{ side, i, field, value: patch[field], patch }], helps, parts, said }); };
         if (training.evs) {
           const moves = withoutFillers(set), free = set => STAT_IDS.reduce((n, stat) => n + training.ivsOf(set, stat, true).length, 0);
           const bare = { ivs: undefined, hpType: undefined }, looser = patch => free({ ...own, ...patch, hpType: undefined }) > free(own);

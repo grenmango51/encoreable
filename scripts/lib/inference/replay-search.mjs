@@ -919,27 +919,24 @@ async function searchFrom(options, { teams, slots, training, valid, shares, turn
       return;
     }
     // A full play can have found that an earlier entrance was a disguise.
-    const forced = full ? options.forced : base?.built.forced ?? options.forced, said = base?.built.said;
-    const key = [hold, said && JSON.stringify(said), ...forced || [], ...packedTeams].join('\n');
+    const forced = full ? options.forced : base?.built.forced ?? options.forced, picks = base?.built.picks;
+    const key = [hold, JSON.stringify(picks), ...forced || [], ...packedTeams].join('\n');
     if (!again && !full && tried.has(key)) return;
     tried.add(key);
     let pins = base?.built.pins;
-    // An unseen choice keeps its number only under the layout it was found in.
-    const layouts = pins?.layouts ?? base?.built.layouts;
     if (pins && (sets !== base.sets || base.built.held && !hold)) {
       pins = await sameDice(base, packedTeams, visible, channel, hold);
       work.probes++;
     }
     const built = await reconstruct({
-      formatid, observed, channel, packedTeams, playerNames, sampleSeed, deadline, threads: 1, forced, hold, said, pins, layouts,
+      formatid, observed, channel, packedTeams, playerNames, sampleSeed, deadline, threads: 1, forced, hold, picks, pins: pins && { ...pins, variants: [] },
       guessed: known.flatMap((k, s) => k ? [] : [`p${s + 1}`]),
       ...full ? { maxProbes } : {
         maxProbes: Math.min(hold ? 96 : 384, maxProbes), maxBacktracks: 0, maxDieBacktracks: 0, maxVariants: walk ? 96 : 4,
-        stopAtMismatch: true, fixedReadings: true, settledRolls: !hold,
+        stopAtMismatch: true, fixedReadings: true,
       },
     });
-    if (built.pins) built.pins = { ...built.pins, layouts: built.layouts };
-    Object.assign(built, { held: hold, said });
+    built.held = hold;
     work.rebuilds++;
     for (const k of ['probes', 'backtracks', 'dieBacktracks']) work[k] += built.cost[k];
     learnShares(shares, built.log, validator.dex);
