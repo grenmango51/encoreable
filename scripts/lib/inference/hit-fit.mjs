@@ -619,12 +619,12 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       }
       // No line shows a hit on a Substitute, so the one before it is another's.
       const dealt = shares && !broken && previousHit;
-      // When both faint only the target may have fainted in the
-      // replay. Keep the link, but the clipped loss says nothing about rounding.
-      if (dealt?.turn === line.turn && (!dealt.now || dealt.held) && last && (line.now || shown?.[0]) && !cutAt) {
-        line.left = dealt;
-      } else if (dealt?.turn === line.turn && last && !cutAt && line.now) {
-        line.shared = { dealt, hit: dealt.hit, part: Math.abs(line.by) / tookBy(dealt.hit), sign: Math.sign(line.by) };
+      if (dealt?.turn === line.turn && last && !cutAt) {
+        // What finished its user was asked for before it was cut to the HP left.
+        const lost = !line.now && portions.get(line.at - 1);
+        if (lost) line.by = -Math.round(lost.share * (lost.times || 1) * max);
+        if (!dealt.now || dealt.held) line.left = dealt;
+        else line.shared = { dealt, hit: dealt.hit, part: Math.abs(line.by) / tookBy(dealt.hit), sign: Math.sign(line.by) };
       }
       // What Leech Seed takes from one Pokemon is a share of that one's maximum, and
       // the other gains as much. Such a line says how many times the one is the other,
@@ -701,13 +701,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           return line.healed?.reversed ? [-Math.abs(high), -Math.abs(low)] : [low, high];
         };
       }
-      // What an effect finished off had no more left than it takes. That binds the line before. A recoil
-      // takes its share of the most that the lines of the hit leave open.
-      const gone = !line.now && last?.shown && !line.hit && !line.back && !gift && shown?.[1] === 0 && max === last.max && (!shares || dealt?.turn === line.turn) && naturals.get(line.at - 1);
+      // What an effect finished off had no more left than it takes. That binds the line before.
+      const gone = !line.now && last?.shown && !line.hit && !line.back && !gift && shown?.[1] === 0 && max === last.max && !shares && naturals.get(line.at - 1);
       if (gone) {
-        const [had, left] = shares && dealt.last?.shown && dealt.shown ? [dealt.last.shown[1], dealt.shown[0]].map(x => x * dealt.max) : [];
-        const most = shares && Math.max(tookBy(dealt.hit), had === undefined ? 0 : Math.floor(had + 1e-6) - Math.ceil(left - 1e-6)), share = shares && shareStep(tookBy(dealt.hit), gone);
-        const takes = shares ? () => share(most) : stepOf(max, gone, costOf(portions.get(line.at - 1))), row = last.stay.rows.at(-1);
+        const takes = stepOf(max, gone, costOf(portions.get(line.at - 1))), row = last.stay.rows.at(-1);
         last.most = max => -Math.min(...[takes(max)].flat());
         row.most = last.most;
         for (const { stay, shift } of [last, last.own]) stay.to = Math.max(stay.from, Math.min(stay.to, (last.most(max) + 1) / max - shift));
@@ -793,9 +790,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const amounts = hit.raw && hit.roll && amountsOf(hit, x => [step(x)].flat().map(Math.abs));
         found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(line.who), max: line.max, raises, against,
           top: hit.amount * shared.part / (hit.roll || 1), low: hit.roll ? low : 1, takes: [from - 1 / line.max, full ? Infinity : to + 1 / line.max],
-          ...(amounts && is[1] > 0 && { exact: { of: dealt && `${dealt.turn}|${dealt.index}`, room: max => {
-            const [was, is] = [wholes(last, max), wholes(line, max)];
-            return was && is && (shared.sign > 0 ? [is[0] - was[1], full ? Infinity : is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]]);
+          ...(amounts && { exact: { of: dealt && `${dealt.turn}|${dealt.index}`, room: max => {
+            const was = wholes(last, max), is = line.now ? wholes(line, max) : [0, 0];
+            return was && is && (shared.sign > 0 ? [is[0] - was[1], full ? Infinity : is[1] - was[0]] : [was[0] - is[1], full ? Infinity : was[1] - is[0]]);
           }, amounts } }) });
         if (!dealt) {
           const { exact } = found.at(-1);
@@ -893,7 +890,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const before = left.hit?.hp ?? fallen.now, given = left.hit?.max ?? fallen.max;
       if (!(before > left.now) || !given) continue;
       const gained = line.by > 0, between = changeRange(gained);
-      const [from, to] = between(was, is), full = gained && FULL.test(tokenOf(line.line)), { raised } = line.healed || {};
+      const [from, to] = between(was, is), full = gained ? FULL.test(tokenOf(line.line)) : is[1] === 0, { raised } = line.healed || {};
       const [part, of] = left.hit ? partOf(line, left.hit, gained) || [] : [1, 1];
       // Few whole numbers of HP left give a share that prints every line, and under many maxima none does.
       const sharesOf = part && (hp => cutsOf(line, gained ? 1 : -1).map((cut) => {
@@ -920,7 +917,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         top: had[1] * given * Math.abs(line.by) / (before - left.now), low: had[0] / had[1],
         takes: [from - 1 / line.max, full ? Infinity : to + 1 / line.max],
         ...(part && { exact: { amounts, room: whole => {
-          const [before, after] = [wholes(last, whole), wholes(line, whole)], room = before && after && between(before, after);
+          const before = wholes(last, whole), after = line.now ? wholes(line, whole) : [0, 0], room = before && after && between(before, after);
           return room && [room[0], full ? Infinity : room[1]];
         } } }) });
     }
@@ -1467,7 +1464,7 @@ function fittingRolls(lines, dice, { max: maxOf, change: changeOf, flex }) {
       if (pair.cost) met.add(pair.cost);
       const whole = maxOf(pair.other);
       for (const [one, two] of pair.amounts(state.hps[k], state.hps[other])) {
-        const left = Math.min(two, whole);
+        const left = Math.max(0, Math.min(two, whole));
         if (one != null && shows(left, whole, pair.other.shown)) add(Math.min(one, max), changes, state, die, face, [[other, left]]);
       }
     });
