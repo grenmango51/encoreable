@@ -579,7 +579,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     let previousHit;
     for (const [i, line] of lines.entries()) {
       const last = latest.get(line.who), max = line.max || last?.max, left = naturals.sets?.get(line.at - 1) ?? line.now;
-      const { amount: rest = 0, portion: resting } = left === max && last?.now < max && rested.get(line.at - 1) || {}, enough = rest > 0 && last.now + Math.trunc(rest) >= max;
+      // What it regained on the way out prints no line. Where the replay shows it full, the trial's heal counts also if it fell short there.
+      const { amount: rest = 0, portion: resting } = (left === max || line.now === max) && last?.now < max && rested.get(line.at - 1) || {};
+      const enough = rest > 0 && (last.now + Math.trunc(rest) >= max || FULL.test(tokenOf(line.line)));
       const moved = line.moved = naturals.get(line.at - 1) ?? (enough ? Math.trunc(rest) : left - last?.now);
       const shown = line.line && shareOf(tokenOf(line.line), printed);
       line.reversed = reversedDrains.has(line.at - 1);
@@ -1637,7 +1639,8 @@ export function rollsFor(model, { lines, covers = [] }, dice, sets, before, trai
   };
   const dealt = new Map(), amounts = hit => {
     if (!dealt.has(hit)) {
-      const [raises, against] = hit.reads, of = hit.flex || hit.raw && hit.roll ? rollsOf(hit) : !raises && !against && !hit.roll && (() => hit.faces || [hit.amount]);
+      // A hit so weak that its roll leaves nothing deals the least there is, whatever the die.
+      const [raises, against] = hit.reads, of = hit.flex || hit.raw && hit.roll ? rollsOf(hit) : (hit.rolled === 0 || !raises && !against && !hit.roll) && (() => hit.faces || [hit.amount]);
       const at = [raises, against].map(now), paced = pacedBy(hit), scale = paced ? paced.times(paced.reads.map(read => read && now(read))) : 1;
       dealt.set(hit, of && of(at[0] / at[1] * (against?.value ?? 1) / (raises?.value ?? 1) * scale, [...at, scale]));
     }
