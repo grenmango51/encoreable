@@ -198,7 +198,11 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
   };
   // A Substitute shows whether it held.
   battle.actions.getDamage = function (source, target, ...rest) {
-    const amount = getDamage.call(this, source, target, ...rest), { hp } = target?.volatiles.substitute || {};
+    const outer = working;
+    working = true;
+    let amount;
+    try { amount = getDamage.call(this, source, target, ...rest); } finally { working = outer; }
+    const { hp } = target?.volatiles.substitute || {};
     if (!hp || typeof amount !== 'number' || battle.event?.id !== 'TryPrimaryHit') return amount;
     naturals.covered.set(battle.log.length, amount);
     const line = ahead()[0] || '', about = kind => line.startsWith(`|-${kind}|${target}|`) && /\|(?:move: )?Substitute(?:\||$)/.test(line);
@@ -221,9 +225,10 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
   };
   // Of what one sort put together, who prints first in the replay goes first.
   // One that was gone (`goneAt`) before it printed anything only comes after those before that.
-  // Where only a guess (`guessed`) says which line was its own, that tells nothing of their Speeds.
-  let compare;
-  const guessed = new Set();
+  // Where only a guess says which line was its own, that tells nothing of their Speeds, save with those
+  // it has in `guessed`: these came before it whatever else did.
+  let compare, working = false;
+  const guessed = new Map();
   const place = (list, same, keyOf, goneAt = () => Infinity) => {
     for (const x of list) {
       const group = list.flatMap((y, i) => (same(x, y) && !(ties && compare(x, y)) ? [i] : [])).filter(i => holderOf(list[i]));
@@ -231,8 +236,8 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
       const keyed = group.map(i => { const y = list[i], key = keyOf(y); return key < Infinity ? [y, key] : [y, goneAt(y), true]; }).filter(([, key]) => key < Infinity), at = group.filter(i => keyed.some(([y]) => y === list[i]));
       keyed.sort(([, a], [, b]) => a - b).forEach(([y], k) => { list[at[k]] = y; });
       for (let k = 1; k < keyed.length; k++) {
-        const before = keyed.slice(0, k).filter(([x, , gone]) => !gone && !guessed.has(x)).map(([x]) => x), one = before.at(-1), two = keyed[k][0];
-        if (!one || guessed.has(two)) continue;
+        const two = keyed[k][0], before = keyed.slice(0, k).map(([x]) => x).filter((x, i) => (guessed.has(two) ? guessed.get(two).includes(x) : !keyed[i][2] && !guessed.has(x))), one = before.at(-1);
+        if (!one) continue;
         naturals.after.set(two, before);
         naturals.gaps.set(`${here}|${holderOf(one).fullname}|${holderOf(two).fullname}`, Math.log(one.speed / two.speed));
       }
@@ -249,9 +254,9 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
     compare = comparator || this.comparePriority;
     for (const x of list) naturals.after.delete(x);
     if (list.length < 2) return;
-    // Nothing shows an action after the turn, or another effect once the next one acts.
+    // Nothing shows an action after the turn, another effect once the next one acts, or what bears on a hit behind what that took.
     const until = (lines, ends) => { const at = lines.findIndex(line => ends.test(line)); return at < 0 ? lines : lines.slice(0, at); };
-    const lines = until(ahead(), list === this.queue.list ? /^\|turn\|/ : /^\|(?:move|cant|switch|drag|turn|upkeep)\b/);
+    const lines = until(ahead(), list === this.queue.list ? /^\|turn\|/ : working ? /^\|(?:move|cant|switch|drag|turn|upkeep|-damage)\b/ : /^\|(?:move|cant|switch|drag|turn|upkeep)\b/);
     if (list === this.queue.list) {
       // A switch is that of the one going out.
       place(list, (a, b) => alike(a, b) && ACTIONS.test(a.choice) && ACTIONS.test(b.choice), (x) => {
@@ -274,7 +279,10 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
     const outside = line => { const who = /^\|[^|]*\|(p[12][a-d]?: [^|]*)/.exec(line)?.[1]; return !who || !list.some(x => `${holderOf(x)}` === who); };
     // So does one that does something to another which has no such effect itself (Frisk).
     const others = (line, by) => by && !list.some(y => y.effect === by.effect && `${holderOf(y)}` === line.split('|')[2]);
-    const about = (line, mon, by) => line.includes(`|${mon}`) || (outside(line) || others(line, by)) && line.includes(`|[of] ${mon}`);
+    // What one of them brought about is no line of what it did that to (Trace, Frisk).
+    const causeOf = line => /\[from\] (?:[a-z]+: )?([^|]+)/.exec(line)?.[1];
+    const caused = (line, by) => by && by.effect?.name !== causeOf(line) && list.some(y => y.effect && y.effect.name === causeOf(line) && line.includes(`${holderOf(y)}`));
+    const about = (line, mon, by) => !caused(line, by) && (line.includes(`|${mon}`) || (outside(line) || others(line, by)) && line.includes(`|[of] ${mon}`));
     // The status beside its HP is not what the line is about.
     const says = (line, name) => line.replace(/(\|\d+(?:\/\d+)?[a-z]?) [a-z]+(?=\||$)/, '$1').includes(name);
     const first = (mon, name, by) => { const at = name ? lines.findIndex(line => about(line, mon, by) && says(line, name)) : -1; return at < 0 ? Infinity : at; };
@@ -309,7 +317,7 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
         const named = lines.findIndex(line => line.includes(x.effect.name)), at = answers(x).find(i => !lines[i].includes('[from]')) ?? -1;
         return named < 0 || at < named && !/^\|[^|]*\|p[12][a-d]: /.test(lines[named]) ? at : -1;
       };
-      const own = x => { const at = first(holderOf(x), nameOf(x.effect), x), bare = at < Infinity ? -1 : meets(x); return bare < 0 ? at : bare; }, same = x => Math.max(...list.filter(y => y !== x && y.effect?.id === x.effect?.id && holderOf(y) && holderOf(x)).map(own).filter(at => at < Infinity && !/^\|[^|]*\|p[12][a-d]: /.test(lines[at])));
+      const own = x => { const at = first(holderOf(x), nameOf(x.effect), x), bare = at < Infinity ? -1 : meets(x); return bare < 0 ? at : bare; }, same = x => list.filter(y => y !== x && y.effect?.id === x.effect?.id && holderOf(y) && holderOf(x)).map(y => [own(y), y]).filter(([at]) => at < Infinity && !/^\|[^|]*\|p[12][a-d]: /.test(lines[at])).sort(([a], [b]) => b - a)[0];
       // All that its holder has at that point goes together, in the order it has by now. What shows of it tells where the rest was.
       const beside = x => {
         const all = list.filter(y => holderOf(y) && holderOf(y) === holderOf(x) && alike(x, y)), k = all.indexOf(x), shows = y => own(y) < Infinity;
@@ -320,11 +328,12 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
       const shape = at => lines[at].split('|').toSpliced(2, 1).join('|').replace(/\|\d+(?:\/\d+)?[^|]*/, '').replace(/\d+/g, '');
       guessed.clear();
       place(list, alike, x => {
-        const at = own(x), by = at < Infinity ? at : same(x) >= 0 ? same(x) + 0.5 : beside(x);
+        const at = own(x), twin = at < Infinity ? undefined : same(x), by = at < Infinity ? at : twin ? twin[0] + 0.5 : beside(x);
+        if (twin) guessed.set(x, [twin[1]]);
         if (by < Infinity || !holderOf(x)) return by;
         const all = answers(x), peers = list.filter(y => y !== x && y.effect && y.effect === x.effect).map(y => answers(y).map(shape));
         const alike = peers.length ? all.find(at => peers.every(shapes => shapes.includes(shape(at)))) : undefined;
-        if (alike === undefined) guessed.add(x);
+        if (alike === undefined) guessed.set(x, []);
         return alike ?? all[0] ?? Infinity;
       });
       guessed.clear();

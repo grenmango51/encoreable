@@ -125,7 +125,7 @@ export async function playedAgain({ built }, teams, turns, channel, held) {
     thrownIn.set(inputLog, rows);
   }
   // What a draw stood for: a chance that is another one now still comes out the same way.
-  const chance = /\|chance\|(\d+)\|(\d+)/, bare = key => key.replace(chance, '|chance|'), known = new Map(), loose = new Map();
+  const chance = /\|chance\|([\d.]+)\|(\d+)/, bare = key => key.replace(chance, '|chance|'), known = new Map(), loose = new Map();
   for (const row of thrownIn.get(inputLog)) {
     // Nobody chose how hard a hit is where the battle was held to the HP it left. It still has its place among the others.
     const told = pins.subs[row.i], own = told >= row.low && told < row.end, open = built.held && !own && row.end - row.low === 16;
@@ -495,7 +495,7 @@ export function weighing(again, inputs, wrong) {
   const singles = inputs(again.asked);
   for (const x of singles) weigh(x);
   for (const { by: turn, i, key, nth, value, step } of again.dice) {
-    const [, of] = /\|chance\|\d+\|(\d+)/.exec(key) || [], [, low, end] = /\|random\|(\d+)\|(\d*)/.exec(key) || [], [from, to] = end ? [Number(low), Number(end)] : [0, Number(low)];
+    const [, of] = /\|chance\|[\d.]+\|(\d+)/.exec(key) || [], [, low, end] = /\|random\|(\d+)\|(\d*)/.exec(key) || [], [from, to] = end ? [Number(low), Number(end)] : [0, Number(low)];
     const faces = of ? [!value] : to - from <= 10 ? Array.from({ length: to - from }, (_, k) => from + k).filter(face => face !== value) : [];
     if (i !== undefined) for (const to of faces) weigh({ step, changes: [{ field: 'die', value: key, nth, to, i, turn, face: of ? (to ? 0 : of - 1) : to }] });
   }

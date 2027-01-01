@@ -124,7 +124,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const { switchIn } = b.actions;
       b.actions.switchIn = function (mon, ...rest) {
         const at = b.log.length, gives = switchIn.call(this, mon, ...rest), line = b.log.findIndex((line, i) => i >= at && line.startsWith('|split|'));
-        entered.push({ at, side: mon.side.id, as: (mon.illusion || mon).name, name: mon.name });
+        entered.push({ at, side: mon.side.id, place: mon.getSlot()[2], as: (mon.illusion || mon).name, name: mon.name });
         // What it healed on its way out shows here, or that it was enough.
         if (rested.has(mon)) rested.set(line, rested.get(mon));
         return gives;
@@ -219,6 +219,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           behind: target?.volatiles?.substitute?.hp, maker: target?.volatiles?.substitute?.madeBy, used: rest[0], reads: [], cuts: [], left: [source, target].map(mon => mon && { mon, hp: mon.hp, max: mon.maxhp }) };
         // Some amounts go by the HP the two have and not by a stat (Endeavor).
         const [move] = rest, { damageCallback } = move || {};
+        // One that never takes the last HP says nothing of that (False Swipe).
+        mine.spares = target && move?.onDamage?.call(b, target.hp, target, source, move) === target.hp - 1;
         if (damageCallback) {
           mine.from = { mon: source, hp: source.hp, max: source.maxhp };
           // Some give back what their user has just taken, however often over, also to the one that came in for its attacker (Counter).
@@ -284,7 +286,11 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       };
       // Actions, and effects on the whole field, that only the Speeds of two Pokemon put in
       // order. Under Trick Room the slower one goes first.
-      const { speedSort } = b;
+      const { speedSort, runAction } = b, acted = new WeakSet();
+      b.runAction = function (action) {
+        acted.add(action);
+        return runAction.call(this, action);
+      };
       let pacing = false;
       b.speedSort = function (list, ...by) {
         speedSort.call(this, list, ...by);
@@ -299,20 +305,27 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           let own;
           try { own = withDice(this, this.prng.clone(), ask); } finally { pacing = false; }
           // Those that come in together are told apart by fractions of a Speed.
-          return { mon, own, speed, who: mon.fullname, turned: Math.abs(own - speed) >= 1, stat: mon.storedStats.spe, species: mon.species.name };
+          return { mon, own, speed, who: mon.fullname, turned: Math.abs(own - speed) >= 1, stat: mon.storedStats.spe, from: whose(mon) };
+        };
+        // A Speed can be that of somebody else by now (Transform, Speed Swap). One that is nobody's here says nothing.
+        const given = mon => this.spreadModify(mon.species.baseStats, mon.set).spe;
+        const whose = mon => {
+          if (mon.transformed && copied.has(mon)) return { slot: copied.get(mon), species: mon.species.name };
+          const { spe } = mon.storedStats, from = mon.transformed || given(mon) === spe ? mon : this.getAllActive().find(x => x !== mon && !x.transformed && given(x) === spe);
+          return from && { slot: owners.get(from), species: from.species.name };
         };
         const pairOf = (first, second) => {
           if ((first.order || 0) !== (second.order || 0) || (first.priority || 0) !== (second.priority || 0)) return;
           const [one, other] = [first, second].map(paceOf);
-          if (!one || !other || one.mon === other.mon || one.turned !== other.turned) return;
-          // Of two as fast as one another Showdown can still say who comes first.
-          const firm = this.comparePriority({ ...first, speed: 1 }, { ...second, speed: 1 }) > 0;
-          return { turn: this.turn, at: this.log.length, firm, pair: (one.turned ? [other, one] : [one, other]).map(({ mon, own, stat, species, who }) =>
-            ({ who, slot: mon.transformed && copied.has(mon) ? copied.get(mon) : owners.get(mon), by: own / stat, value: stat, species })) };
+          if (!one?.from || !other?.from || one.mon === other.mon || one.turned !== other.turned) return;
+          // Of two as fast as one another Showdown can still say who comes first, but a draw does where they came in together.
+          const firm = [first, second].every(({ speed }) => Number.isInteger(speed)) && this.comparePriority({ ...first, speed: 1 }, { ...second, speed: 1 }) > 0;
+          return { turn: this.turn, at: this.log.length, firm, pair: (one.turned ? [other, one] : [one, other]).map(({ own, stat, who, from }) =>
+            ({ who, by: own / stat, value: stat, ...from })) };
         };
-        // Two that both have yet to act are put in order again, a tie by another draw: only the last of those shows,
-        // which more than their Speed can decide by then (Prankster on a Mega Evolution).
-        if (list[0]?.choice) for (const entry of sorted) if (entry.turn === this.turn && entry.acts.every(action => list.includes(action))) entry.redone = true;
+        // Two that both have yet to act are put in order again, a tie by another draw: only the last of those shows, which
+        // more than their Speed can decide by then (Prankster on a Mega Evolution, an Encore that changes the move).
+        if (list[0]?.choice) for (const entry of sorted) if (entry.turn === this.turn && !entry.acts.some(action => acted.has(action))) entry.redone = true;
         // Only what the replay shows of an order says anything. The next can be sorted once
         // more after the first has acted, which that one still came before as it was.
         for (const second of list) for (const first of naturals.after.get(second) || []) {
@@ -462,7 +475,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     const raw = stream.battle.log, found = [], lines = [], starts = new Map([[0, 0]]);
     // One in disguise by its own name, as in the observed turns, whether or not it was found out.
     const log = !entered.some(({ as, name }) => as !== name) ? raw : raw.map((line, i) => line.replace(/\b(p[12])([a-d]): ([^|]+)/g, (ident, side, place, as) => {
-      const is = entered.findLast(x => x.at <= i && x.side === side && x.as === as);
+      // The one it is disguised as can stand beside it.
+      const all = entered.filter(x => x.at <= i && x.side === side && x.as === as), is = all.findLast(x => x.place === place) || all.at(-1);
       return is ? `${side}${place}: ${is.name}` : ident;
     }));
     const shownBy = (turn, i) => battleLines(extractChannelMessages(raw.slice(starts.get(turn), i).join('\n'), [channel])[channel]).length;
@@ -504,6 +518,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     for (const hit of hits) {
       const who = `${hit.target.side.id} ${hit.target.name}`;
       const line = damage.get(hit.turn)?.find(x => x.at >= hit.at && x.who === who);
+      if (line && hit.spares && hit.amount >= hit.hp) line.held ??= /\|1\/\d/.test(line.line) ? 'both' : 'here';
       // Something else can have changed what the hit took: a Focus Sash, a cap.
       if (line && (naturals.has(line.at - 1) ? -naturals.get(line.at - 1) === hit.amount : line.now === Math.max(0, hit.hp - hit.amount))) line.hit ??= hit;
       else if (line?.held && hit.amount >= hit.hp) line.hit ??= hit;
@@ -2277,9 +2292,10 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
     part.wrong = 0;
     part.more = from > most;
     if (part.more) part.wrong = Math.log(from / most);
-    else if (to < least) part.wrong = Math.log(least / Math.max(to, 1e-3));
+    else if (to < least * (1 - 1e-9)) part.wrong = Math.log(least / Math.max(to, 1e-3));
     // Showdown cuts to whole numbers on the way, so just outside its own rolls say whether one fits.
-    if (part.wrong && (part.wrong < 0.03 || part.hit.flex) && rollsOf(part)) part.wrong = 0;
+    // A small hit is cut to far fewer of them than its share says.
+    if (part.wrong && rollsOf(part)) part.wrong = 0;
     if (floor > 0 && force < Math.log(floor)) part.wrong = Math.max(part.wrong, Math.log(floor) - force);
     if (ceiling < Infinity && force > Math.log(ceiling)) part.wrong = Math.max(part.wrong, force - Math.log(ceiling));
     if (!part.wrong && part.hit.apart?.some(by => Math.abs(force - by) < 0.001)) part.wrong = 0.001;
@@ -2368,7 +2384,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
         force[0] += reach[0];
         force[1] += reach[1];
       }
-      const [least, most] = force.map(x => Math.exp(part.base + x));
+      // A small one is cut to few whole numbers, which can lie that far outside its shares.
+      const cut = 1 + 4 / (part.hit.top || Infinity), [least, most] = [Math.exp(part.base + force[0]) / cut, Math.exp(part.base + force[1]) * cut];
       if (from > most || to < least * low || floor > 0 && force[1] < Math.log(floor) || force[0] > Math.log(ceiling)) count++;
     }
     for (const state of all) {
