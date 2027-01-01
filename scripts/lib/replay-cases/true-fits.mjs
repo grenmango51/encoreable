@@ -71,6 +71,14 @@ const BATTLES = [
       [{ species: 'Milotic', ability: 'Marvel Scale', evs: { hp: 32 }, moves: ['Safeguard'] }, { species: 'Alakazam', ability: 'Inner Focus', evs: { spe: 32 }, moves: ['Speed Swap'] }, { species: 'Ditto', ability: 'Imposter', evs: { hp: 32 }, moves: ['Transform'] }]] },
   { why: 'A power that goes by the Speed of a copy goes by that of the one it copied', formatid: 'gen9ou', choices: [['move 1', 'switch 2'], ['move 1', 'move 1']],
     teams: [[{ species: 'Bronzong', ability: 'Levitate', evs: { spe: 120 }, moves: ['Gyro Ball'] }], [{ species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }, { species: 'Ditto', ability: 'Imposter', evs: { hp: 252, spe: 252 }, moves: ['Transform'] }]] },
+  { why: 'The two sides of a move are compared on the one it was used on, though another draws it in', formatid: 'gen9doublesou', choices: [['move 1 1, move 1', 'move 1, move 1']],
+    teams: [[{ species: 'Slowbro-Galar', ability: 'Regenerator', moves: ['Shell Side Arm'] }, { species: 'Umbreon', ability: 'Inner Focus', moves: ['Calm Mind'] }],
+      [{ species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }, { species: 'Ogerpon', ability: 'Defiant', evs: { hp: 252, def: 252 }, moves: ['Follow Me'] }]] },
+  { why: 'A Healing Wish nobody needed yet waits, whatever else meets the one that comes in', formatid: 'gen9ou', choices: [['move 1', 'move 1'], ['move 1', 'move 2'], ['move 2', 'move 3'], ['switch 2', ''], ['switch 3', 'move 3'], ['switch 3', 'move 3']],
+    teams: [[{ species: 'Gardevoir', ability: 'Trace', evs: { hp: 252 }, moves: ['Calm Mind', 'Healing Wish'] }, { species: 'Snorlax', ability: 'Thick Fat', moves: ['Curse'] }, { species: 'Tyranitar', ability: 'Unnerve', moves: ['Dragon Dance'] }],
+      [{ species: 'Glimmora', ability: 'Corrosion', evs: { spe: 252 }, moves: ['Stealth Rock', 'Toxic Spikes', 'Rock Polish'] }]] },
+  { why: 'The power of a Hidden Power can leave no IV that does as much as a lower one and its EVs', formatid: 'gen3ou', choices: [['move 1', 'move 1']],
+    teams: [[{ species: 'Blaziken', ability: 'Blaze', evs: { spe: 8 }, ivs: { hp: 31, atk: 29, def: 31, spa: 31, spd: 31, spe: 12 }, moves: ['Hidden Power Ice'] }], [{ species: 'Ludicolo', ability: 'Swift Swim', evs: { spe: 8 }, moves: ['Rain Dance'] }]] },
 ];
 
 export default async ({ played, bench, heldTo, refused }) => {
@@ -78,6 +86,7 @@ export default async ({ played, bench, heldTo, refused }) => {
     const teams = shown.map(team => (full ? [...team, ...bench].slice(0, 6) : team)), all = teams.map(team => `team ${team.map((_, i) => i + 1).join('')}`);
     const game = played(formatid, teams, Dex.formats.getRuleTable(Dex.formats.get(formatid)).has('teampreview') ? all : [], choices, channel, seed);
     const read = await heldTo(game, game.sets), still = text => text.filter(line => !line.startsWith('|t:|'));
+    assert.deepEqual(still(read.shows), still(game.observed), why);
     assert.deepEqual(still(extractChannelMessages(read.log.join('\n'), [-1])[-1]), still(read.held), why);
     assert.deepEqual(refused(read, game.sets), [], why);
     assert(read.hits.length + read.paces.length, why);

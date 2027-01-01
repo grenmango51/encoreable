@@ -59,7 +59,7 @@ export const heldTo = async ({ formatid, inputLog, observed, channel }, sets) =>
     return start ? start + JSON.stringify({ ...JSON.parse(json), team: packed[side - 1] }) : command.startsWith('>start') && subs.length ? [command, `>rng at ${subs.join(' ')}`] : command;
   });
   const read = await readHits({ sets, built: { inputLog: input, pins, log: lines, held: true } }, slots, turns, channel, { turn: turns.length - 1, index: turns.at(-1).length }, {}, visible);
-  return { ...read, formatid, training, turns, held: lines };
+  return { ...read, formatid, training, turns, held: lines, shows: inTodaysLines(extractChannelMessages(log.join('\n'), [channel])[channel]) };
 };
 // The lines and orders that cannot have come from these sets, by such a reading.
 export const refused = ({ formatid, training, turns, hits, ranks, paces, chains, splits }, sets) => {

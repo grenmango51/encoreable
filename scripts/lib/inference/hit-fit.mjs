@@ -1683,7 +1683,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
   };
   // Four EVs do as much for a stat as one IV, so a lower IV counts as less than nothing invested.
   // The type of a Hidden Power goes by whether each of them is odd (through Gen 6), which then stays.
-  const under = training.evs ? step * training.ivCap : 0, spent = evs => STAT_IDS.reduce((sum, s) => sum + Math.max(0, evs[s]), -training.budget);
+  const under = training.evs ? step * training.ivCap : 0, spent = (evs, state) => STAT_IDS.reduce((sum, s) => sum + (evs[s] < 0 ? partsAt(state, s, evs[s])[1] : evs[s]), -training.budget);
   const lowered = evs => STAT_IDS.filter(s => evs[s] < 0).length;
   // Each as high as the type allows, for as many EVs less, leaves the most to invest.
   const typeOf = ivs => model.dex.getHiddenPower({ ...Object.fromEntries(STAT_IDS.map(s => [s, training.ivCap])), ...ivs }).type;
@@ -1703,15 +1703,17 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
     const iv = set.ivs?.[s] ?? training.ivCap, top = under && fittingIVs(slot, set, s)?.at(-1) || iv, ev = (set.evs[s] || 0) - (top - iv) * step, ivs = { ...set.ivs, [s]: top };
     return top > iv && ev >= 0 && typeOf(ivs) === typeOf(set.ivs) ? { ...set, evs: { ...set.evs, [s]: ev }, ivs } : set;
   }, set);
-  // An event leaves only some of them to choose from, and then the nearest of those counts.
-  const ivAt = ({ slot, set, legal }, s, v) => {
-    const iv = training.ivCap + Math.min(0, v) / step;
-    if (!training.ivsOf) return iv;
+  // The IV and the EVs of an investment. An event, the type of a Hidden Power or its power leaves only some IVs
+  // to choose from: then it is the next one below, and the EVs that make up for it.
+  const partsAt = ({ slot, set, legal }, s, v) => {
+    const wanted = training.ivCap + Math.min(0, v) / step;
+    if (!training.ivsOf) return [wanted, Math.max(0, v)];
     if (!legal.has(s)) {
       const typed = model.gen < 7 && set.moves?.some(move => model.dex.moves.get(move).id.startsWith('hiddenpower')), own = set.ivs?.[s] ?? training.ivCap;
       legal.set(s, fittingIVs(slot, set, s).filter(iv => !typed || (iv ^ own) % 2 === 0));
     }
-    return legal.get(s).reduce((best, x) => (Math.abs(x - iv) < Math.abs(best - iv) ? x : best));
+    const all = legal.get(s), most = Math.min(wanted, all.at(-1)), iv = all.findLast(x => x <= most) ?? all[0];
+    return [iv, v > 0 ? v : Math.max(0, most - iv) * step];
   };
   const states = new Map(), linked = [];
   const stateOf = slot => {
@@ -1721,13 +1723,13 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
       const least = -under, set = raised(slot, given), legal = new Map();
       // The highest that the type allows takes nothing off, and a lower one as much as it is below that, as far as the investment makes up for it.
       const invested = (s, ev) => {
-        const iv = set.ivs?.[s] ?? training.ivCap, top = least && ivAt({ slot, set, legal }, s, 0), less = top > iv ? ev - ev % step - (top - iv) * step : ev;
+        const iv = set.ivs?.[s] ?? training.ivCap, top = least && partsAt({ slot, set, legal }, s, 0)[0], less = top > iv ? ev - ev % step - (top - iv) * step : ev;
         return less < 0 ? ev - ev % step - (training.ivCap - iv) * step : less;
       };
       const evs = Object.fromEntries(STAT_IDS.map(s => [s, invested(s, set.evs[s] || 0)])), first = { ...evs };
       if (held) {
         evs.hp = invested('hp', maxima.get(slot));
-        let excess = spent(evs);
+        let excess = spent(evs, { slot, set, legal });
         for (const s of STAT_IDS.filter(s => s !== 'hp').sort((a, b) => evs[b] - evs[a])) {
           const take = Math.min(Math.max(0, evs[s]), Math.ceil(Math.max(0, excess) / step) * step);
           evs[s] -= take;
@@ -1750,7 +1752,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
     const by = (v, nature) => {
       const row = table[nature.signs[stat] + 1], at = under + v;
       if (!row[at]) {
-        const ev = Math.max(0, v), iv = least ? ivAt(state, stat, v) : set.ivs?.[stat] ?? training.ivCap;
+        const [iv, ev] = least ? partsAt(state, stat, v) : [set.ivs?.[stat] ?? training.ivCap, Math.max(0, v)];
         row[at] = Math.log(stat === 'hp' ? hpAt(model, forme, set, ev, iv) :
           model.statModify(forme.baseStats, { ...set, nature: nature.name, evs: { [stat]: ev }, ivs: { [stat]: iv } }, stat));
       }
@@ -1879,7 +1881,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
       }
       return { level, getStat: stat => stats.get(stat)() };
     };
-    const source = mon(raises.slot), target = mon(against.slot);
+    // It compares the target it was used on, and another can have drawn the move in since.
+    const source = mon(raises.slot), target = mon(reads.find(({ slot }) => slot !== raises.slot)?.slot || against.slot);
     const matches = () => {
       let tied = false;
       const used = { category: original.category, flags: {} };
@@ -2525,9 +2528,9 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
   // Below none at all it is the IV that goes down, by whole ones.
   const bounded = (to, least) => { const ev = Math.max(least, Math.min(cap, to)); return ev < 0 ? ev - ev % step : ev; };
   // The investment with this one in `stat`, paid for by others where the budget needs it.
-  const paid = ({ evs, held, least, first }, stat, to) => {
-    const next = { ...evs, [stat]: bounded(to, least) };
-    let excess = spent(next);
+  const paid = (state, stat, to) => {
+    const { evs, held, least, first } = state, next = { ...evs, [stat]: bounded(to, least) };
+    let excess = spent(next, state);
     for (let k = Math.floor(random() * donors.length), left = donors.length; excess > 0 && left > 0; k++, left--) {
       const from = donors[k % donors.length];
       if (from === stat || held && from === 'hp') continue;
@@ -2560,7 +2563,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
     const { evs, nature, least, first } = state, next = { ...evs, hp: bounded(to, least) };
     const { table } = ends.get('hp') || {}, by = table && table(next, nature) - table(evs, nature);
     if (by) for (const stat of ['def', 'spd']) if (ends.has(stat)) next[stat] = nearest(state, ends.get(stat), -by);
-    let excess = spent(next);
+    let excess = spent(next, state);
     for (const s of order) {
       if (excess <= 0 || s === 'hp') continue;
       const take = Math.min(Math.max(0, next[s]), Math.ceil(excess / step) * step);
@@ -2908,9 +2911,11 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
   count('hit fit HP path queries', paths);
   count('hit fit HP chains scanned', scans);
   const points = ({ evs, ivs }, s) => (ivs?.[s] ?? training.ivCap) + Math.floor((evs[s] || 0) / step);
-  const patchOf = ({ slot, set, legal, own, least, evs, nature, worn, gear }) => ({ nature: nature === own ? set.nature : nature.name, ...(worn && (gear[worn].patch || { item: gear[worn].item })),
-    evs: Object.fromEntries(STAT_IDS.map(s => [s, Math.max(0, evs[s])])),
-    ...(least ? { ivs: Object.fromEntries(STAT_IDS.map(s => [s, ivAt({ slot, set, legal }, s, evs[s])])) } : set.ivs && { ivs: set.ivs }) });
+  const patchOf = state => {
+    const { set, own, least, evs, nature, worn, gear } = state, parts = STAT_IDS.map(s => [s, ...least ? partsAt(state, s, evs[s]) : [set.ivs?.[s], Math.max(0, evs[s])]]);
+    return { nature: nature === own ? set.nature : nature.name, ...(worn && (gear[worn].patch || { item: gear[worn].item })),
+      evs: Object.fromEntries(parts.map(([s, , ev]) => [s, ev])), ...(least ? { ivs: Object.fromEntries(parts.map(([s, iv]) => [s, iv])) } : set.ivs && { ivs: set.ivs }) };
+  };
   // The spreads with each maximum of a slot that the lines leave, if hits could take anything, from the smallest.
   const wholes = slot => {
     const state = states.get(slot), by = new Map();

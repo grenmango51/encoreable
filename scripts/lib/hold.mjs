@@ -327,9 +327,10 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
       const announced = i => /^\|-(?:un)?boost\|/.test(lines[i]) && lines.slice(0, i).findLast(line => !/^\|-(?:un)?boost\|/.test(line))?.endsWith('|boost');
       // A loss without a cause is that of a hit.
       const answers = x => lines.flatMap((line, i) => (line.startsWith('|-') && !line.endsWith('|[silent]') && !/^\|-damage\|[^|]*\|[^|]*$/.test(line) && !announced(i) && line.split('|')[2] === `${holderOf(x)}` && !list.some(y => y.effect?.name && says(line, nameOf(y.effect))) ? [i] : []));
-      // What meets those that come in need not say its name (Toxic Spikes), until somebody ends it.
+      // What meets those that come in need not say its name (Toxic Spikes), until somebody ends it. What waits for
+      // one of them in its place (Healing Wish) says it, and stays there for the next if it had nothing to do.
       const meets = x => {
-        if (!x.state?.target?.pokemon || !x.effect) return -1;
+        if (!x.state?.target?.pokemon || x.state.isSlotCondition || !x.effect) return -1;
         const named = lines.findIndex(line => line.includes(x.effect.name)), at = answers(x).find(i => !lines[i].includes('[from]')) ?? -1;
         return named < 0 || at < named && !/^\|[^|]*\|p[12][a-d]: /.test(lines[named]) ? at : -1;
       };
