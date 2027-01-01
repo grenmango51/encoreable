@@ -58,6 +58,16 @@ const BATTLES = [
       [{ species: 'Bellibolt', ability: 'Damp', moves: ['Charge'] }, { species: 'Kingdra', ability: 'Damp', evs: { spe: 252 }, moves: ['Dragon Dance'] }]] },
   { why: 'What a recoil costs goes by the HP that a Focus Sash had a hit take', formatid: 'gen9championsou', channel: 1, seeds: ['1,2,3,5'], full: true, choices: [['move 1', 'move 1'], ['move 2', 'move 2']],
     teams: [[{ species: 'Swampert', ability: 'Torrent', evs: { hp: 32, atk: 32 }, moves: ['Wave Crash', 'Counter'] }, { species: 'Ditto', ability: 'Imposter', evs: { hp: 32 }, moves: ['Transform'] }], [{ species: 'Mamoswine', ability: 'Oblivious', item: 'Focus Sash', evs: { atk: 32 }, moves: ['Stealth Rock', 'Earthquake'] }, { species: 'Ditto', ability: 'Imposter', evs: { hp: 32 }, moves: ['Transform'] }]] },
+  { why: 'One that just came in has nothing to answer with before its entrance is done', formatid: 'gen9doublesou', choices: [['move 1 2, move 1', 'move 1, move 1'], ['switch 3, move 1', 'move 1, move 1']],
+    teams: [[{ species: 'Dipplin', ability: 'Supersweet Syrup', evs: { spe: 252 }, moves: ['Syrup Bomb'] }, { species: 'Umbreon', ability: 'Inner Focus', moves: ['Calm Mind'] }, { species: 'Gardevoir', ability: 'Trace', evs: { spe: 252 }, moves: ['Calm Mind'] }],
+      [{ species: 'Kingambit', ability: 'Defiant', moves: ['Iron Defense'] }, { species: 'Amoonguss', ability: 'Effect Spore', moves: ['Growth'] }]] },
+  { why: 'An ability that answers the weather of another says nothing of its own place among the entrances', formatid: 'gen9doublesou', choices: [['move 1, move 1', 'move 1, move 1']],
+    teams: [[{ species: 'Raging Bolt', ability: 'Protosynthesis', evs: { spa: 252 }, moves: ['Calm Mind'] }, { species: 'Umbreon', ability: 'Inner Focus', moves: ['Calm Mind'] }],
+      [{ species: 'Ninetales', ability: 'Drought', moves: ['Calm Mind'] }, { species: 'Flamigo', ability: 'Costar', evs: { spe: 252 }, moves: ['Bulk Up'] }]] },
+  { why: 'A Bide that comes to nothing shows only its end', formatid: 'gen3ou', choices: Array(4).fill(['move 1', 'move 1']),
+    teams: [[{ species: 'Rhydon', ability: 'Rock Head', evs: { hp: 4 }, moves: ['Swords Dance'] }], [{ species: 'Swampert', ability: 'Torrent', evs: { spe: 252 }, moves: ['Bide'] }]] },
+  { why: 'A power that goes by the Speed of a copy goes by that of the one it copied', formatid: 'gen9ou', choices: [['move 1', 'switch 2'], ['move 1', 'move 1']],
+    teams: [[{ species: 'Bronzong', ability: 'Levitate', evs: { spe: 120 }, moves: ['Gyro Ball'] }], [{ species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }, { species: 'Ditto', ability: 'Imposter', evs: { hp: 252, spe: 252 }, moves: ['Transform'] }]] },
 ];
 
 export default async ({ played, bench, heldTo, refused }) => {

@@ -272,9 +272,12 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
         // One in disguise can drop it before it acts.
         const real = lines.find(line => line.startsWith(`|replace${slot}`)), whose = out.test('switch') ? [slot] : [`|${mon}|`, ...real ? [`|${real.split('|')[2]}|`] : []];
         // What comes before a move can stop it without a word of it (confusion, Bide).
-        const stops = line => x.choice === 'move' && line.startsWith('|-activate|') && this.dex.conditions.get(line.split('|')[3]?.replace(/^move: /, '')).onBeforeMove;
-        const at = lines.findIndex(line => (shows.test(line) || stops(line)) && !/\[from\](?! ?lockedmove)/.test(line) && whose.some(name => line.replace(/^\|[^|]*/, '').startsWith(name)));
-        return at < 0 ? Infinity : at;
+        const stops = (line, kind) => x.choice === 'move' && line.startsWith(kind) && this.dex.conditions.get(line.split('|')[3]?.replace(/^move: /, '')).onBeforeMove;
+        const own = line => whose.some(name => line.replace(/^\|[^|]*/, '').startsWith(name));
+        const at = lines.findIndex(line => (shows.test(line) || stops(line, '|-activate|')) && !/\[from\](?! ?lockedmove)/.test(line) && own(line));
+        // A Bide that comes to nothing shows only its end.
+        const ended = at < 0 ? lines.findIndex(line => stops(line, '|-end|') && own(line)) : at;
+        return ended < 0 ? Infinity : ended;
       }, (x) => {
         // What never shows comes after all that does, but the action of one that is down already says nothing, nor does one that need not show (Pursuit).
         if (holderOf(x).fainted || /^(?:beforeTurn|priorityCharge)Move$/.test(x.choice)) return Infinity;
@@ -305,7 +308,8 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
       // by its handler, or an effect that lets all of them start again. The sort of an entrance only settles ties.
       if (!each && (comparator || !this.effect?.id)) return;
       const answers = x => x?.name && (each ? x[`on${each}`] : x.onStart);
-      const names = mon => [mon.getAbility?.(), mon.getItem?.(), ...Object.keys(mon.volatiles || {}).map(id => this.dex.conditions.get(id))].filter(answers).map(x => x.name);
+      // One that just came in has started nothing yet, which its own first lines are still to come from (Trace).
+      const names = mon => (each === 'Update' && !mon.isStarted ? [] : [mon.getAbility?.(), mon.getItem?.(), ...Object.keys(mon.volatiles || {}).map(id => this.dex.conditions.get(id))].filter(answers).map(x => x.name));
       // A line about somebody else names whose it is behind that (Hospitality).
       // What something else did to it is no answer of its own (Frisk, which names its item).
       const own = mon => { const all = names(mon), at = lines.findIndex(line => [`|${mon}|`, `|[of] ${mon}|`].some(whose => `${line}|`.includes(whose)) && all.some(name => line.includes(name) && (causeOf(line) ?? name) === name)); return at < 0 ? Infinity : at; };
@@ -327,7 +331,9 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
         const named = lines.findIndex(line => line.includes(x.effect.name)), at = answers(x).find(i => !lines[i].includes('[from]')) ?? -1;
         return named < 0 || at < named && !/^\|[^|]*\|p[12][a-d]: /.test(lines[named]) ? at : -1;
       };
-      const own = x => { const at = first(holderOf(x), nameOf(x.effect), x), bare = at < Infinity ? -1 : meets(x); return bare < 0 ? at : bare; }, same = x => list.filter(y => y !== x && y.effect?.id === x.effect?.id && holderOf(y) && holderOf(x)).map(y => [own(y), y]).filter(([at]) => at < Infinity && !/^\|[^|]*\|p[12][a-d]: /.test(lines[at])).sort(([a], [b]) => b - a)[0];
+      // One can also answer the weather or the terrain that another of them brought, whenever its own turn is (Protosynthesis).
+      const brought = (x, at) => [['onWeatherChange', '|-weather|'], ['onTerrainChange', '|-fieldstart|']].some(([on, kind]) => x.effect?.[on] && !x.effect[`on${each}`] && lines.slice(0, at).some(line => line.startsWith(kind) && !line.includes('[upkeep]')));
+      const own = x => { const at = first(holderOf(x), nameOf(x.effect), x), bare = at < Infinity ? -1 : meets(x); return at < Infinity && brought(x, at) ? Infinity : bare < 0 ? at : bare; }, same = x => list.filter(y => y !== x && y.effect?.id === x.effect?.id && holderOf(y) && holderOf(x)).map(y => [own(y), y]).filter(([at]) => at < Infinity && !/^\|[^|]*\|p[12][a-d]: /.test(lines[at])).sort(([a], [b]) => b - a)[0];
       // All that its holder has at that point goes together, in the order it has by now. What shows of it tells where the rest was.
       const beside = x => {
         const all = list.filter(y => holderOf(y) && holderOf(y) === holderOf(x) && alike(x, y)), k = all.indexOf(x), shows = y => own(y) < Infinity;

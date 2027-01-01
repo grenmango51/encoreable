@@ -450,7 +450,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         mon.getStat = function (stat, ...args) {
           const value = getStat.call(this, stat, ...args);
           if (stat === 'spe' && current?.used?.basePowerCallback) {
-            (current.pace ??= new Map()).set(this, { slot, stat, value: this.storedStats[stat], speed: value, species: this.species.name });
+            (current.pace ??= new Map()).set(this, { slot: mon.transformed && copied.has(mon) ? copied.get(mon) : slot, stat, value: this.storedStats[stat], speed: value, species: this.species.name });
           }
           if (!current && b.activeMove) read = { move: b.activeMove, of: this, stat, value };
           if (!current && b.event && b.effect?.id) {
@@ -1005,7 +1005,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // It has a share of the HP of the one that made it, which can have passed it on.
       const passed = !hit.spent && hit.maker && hit.maker.who !== who && holders.has(hit.maker.who), max = passed ? hit.maker.max : hit.max;
       const id = hit.spent || { turn: hit.turn, index,
-        takes: shown[1] === 'end' ? [hit.behind / max, Infinity] : [0, (hit.behind - 1) / max] };
+        // Anything less than what it had is cut to a whole number that leaves it up.
+        takes: shown[1] === 'end' ? [hit.behind / max, Infinity] : [0, (hit.behind - 1e-3) / max] };
       found.push({ key: `${id.turn}|${id.index}`, ...id, target: passed ? holders.get(hit.maker.who) : owners.get(hit.target), max,
         raises, against, paced: pacedBy(hit), top: hit.amount / (hit.roll || 1), low: hit.roll ? low : 1,
         asks: asksOf(hit), coverHP: hit.asked?.has(hit.target) && hit.asked.has(hit.source) && owners.get(hit.source) });
@@ -1042,7 +1043,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const held = all.filter(x => !x.broke), sum = held.reduce((n, { hit }) => n + hit.amount, 0), fits = Math.min(1, (initial - 1) / sum);
       for (const { hit, row, broke } of initial ? all : []) {
         if (broke) row.takes = [sum + hit.amount < initial ? hit.amount * initial / (sum + hit.amount) / row.max : Math.max(0, initial - sum * fits) / row.max, Infinity];
-        else if (!hit.spent) row.takes[1] = fits < 1 ? hit.amount * fits / row.max : (hit.amount + initial - 1 - sum) / row.max;
+        else if (!hit.spent) row.takes[1] = fits < 1 ? hit.amount * fits / row.max : (hit.amount + initial - 1e-3 - sum) / row.max;
       }
     }
     // A move that only reaches a target with more HP than its user's (Endeavor) says which of
