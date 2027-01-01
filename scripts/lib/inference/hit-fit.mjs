@@ -314,12 +314,13 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         if (pacing) return;
         const paceOf = entry => {
           const { pokemon, effectHolder, speed } = entry, mon = pokemon || effectHolder || entry, ask = speeds.get(mon);
-          // Where they are sorted themselves it can be by a Speed they had before.
-          if (!ask || mon === entry && speed !== mon.getActionSpeed()) return;
-          // Two effects on one Speed are asked in an order Showdown can draw.
+          if (!ask) return;
+          // Two effects on one Speed are asked in an order Showdown can draw: neither question may take a die of the play.
           pacing = true;
-          let own;
-          try { own = withDice(this, this.prng.clone(), ask); } finally { pacing = false; }
+          let own, now;
+          try { [own, now] = withDice(this, this.prng.clone(), () => [ask(), mon === entry ? mon.getActionSpeed() : speed]); } finally { pacing = false; }
+          // Where they are sorted themselves it can be by a Speed they had before.
+          if (speed !== now) return;
           // Those that come in together are told apart by fractions of a Speed.
           return { mon, own, speed, who: mon.fullname, turned: Math.abs(own - speed) >= 1, stat: mon.storedStats.spe, from: whose(mon) };
         };
