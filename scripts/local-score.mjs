@@ -129,8 +129,7 @@ const STATS = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'];
 // A search limit that left a candidate untried. The rounds' own endings -
 // `searches`, `stalled`, `rounds` - end every inference that does not rebuild,
 // so they tell a give-up from a dead end no better than the result does.
-const SEARCH_LIMITS = new Set(['probes', 'redrawProbes', 'variants', 'choiceRounds', 'backtracks', 'dieBacktracks',
-  'fallbackRebuilds', 'fallbackTotal', 'guessTries', 'deadline']);
+const SEARCH_LIMITS = new Set(['trialTeams', 'deadline']);
 const RANK = { PASS: 0, 'GAVE UP': 1, 'NO MATCH': 1, CRASH: 2, REMOVED: 3 };
 
 // ------------------------------------------------------------------ one case

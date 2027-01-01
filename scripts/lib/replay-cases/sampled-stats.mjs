@@ -14,6 +14,6 @@ export default async ({ played }) => {
       { species: 'Garchomp', ability: 'Rough Skin', moves: ['Protect'] }],
   ], ['team 12', 'team 12'], [['move 1, move 1', 'move 1, move 1']], 0);
   const built = await reconstruct({ ...game, packedTeams: game.sets.map(team => Teams.pack(team)),
-    maxProbes: 6, maxVariants: 1, maxBacktracks: 0, maxDieBacktracks: 0, stopAtMismatch: true });
+    maxProbes: 6, maxVariants: 1 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };

@@ -18,6 +18,6 @@ export default async ({ played }) => {
   assert.deepEqual(game.observed.filter(l => l.startsWith('|switch|p1')).map(l => l.split('|')[2]),
     ['p1a: Garchomp', 'p1a: Garchomp', 'p1a: Garchomp', 'p1a: Scizor', 'p1a: Scizor']);
   assert.equal(game.observed.filter(l => l.startsWith('|replace|p1')).length, 3);
-  const { report } = await reconstruct({ ...game, packedTeams: game.sets.map(t => Teams.pack(t)), maxVariants: 1, maxBacktracks: 0 });
+  const { report } = await reconstruct({ ...game, packedTeams: game.sets.map(t => Teams.pack(t)), maxVariants: 1 });
   assert(report.complete, JSON.stringify(report.diffs[0]));
 };

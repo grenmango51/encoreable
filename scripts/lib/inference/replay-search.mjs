@@ -616,7 +616,7 @@ const TRIALS_PER_TURN = 28, MOST_TRIALS = 740;
 // A search that gets no further begins again with other dice. After that it goes on from the best
 // there is with more trials, for as long as that reaches a later turn.
 const STARTS = 3, FRESH_SEED = 100, WIDER = 4, MOST_PASSES = 8;
-const searchWork = () => ({ rounds: 0, rebuilds: 0, reused: 0, probes: 0, backtracks: 0, dieBacktracks: 0, passes: 0, fallback: 0 });
+const searchWork = () => ({ rounds: 0, rebuilds: 0, probes: 0, passes: 0 });
 
 /**
  * Looks for teams, choices and dice under which Showdown prints the replay. No trial removes a set
@@ -652,7 +652,7 @@ export async function searchReplay(options, { priorityPools = false, opening = f
     if (options.maxTrials != null) return;
     for (let n = 1; n < STARTS && !priorityPools && !over(); n++) {
       onProgress('Starting the replay over with other dice.');
-      const next = await search(null, { sampleSeed: sampleSeed + n * FRESH_SEED }), [a, b] = [last, next].map(trial => trial.built.report.diffs?.[0]);
+      const next = await search(null, { sampleSeed: sampleSeed + n * FRESH_SEED, from: undefined }), [a, b] = [last, next].map(trial => trial.built.report.diffs?.[0]);
       yield;
       // Where other dice end at the very same two lines, more of them would too.
       if (!over() && a.turn === b.turn && a.index === b.index && a.index >= 0 && a.expected === b.expected && a.actual === b.actual) break;
@@ -696,7 +696,7 @@ async function searchFrom(options, { teams, slots, training, valid, turns, visib
     const key = Teams.pack(team);
     if (!valid.has(key)) {
       // What a sheet says was played, also where the rules of today no longer allow it.
-      const stated = !expandedFormat(formatid) && team.every(set => !set.boxes);
+      const stated = known[s] || !expandedFormat(formatid) && team.every(set => !set.boxes);
       const legal = stated ? team : checkedTeam(formatid, team, `p${s + 1}`, { trial: true });
       // Before 7ad9c4519 the validator retained an explicit gender even
       // on a genderless species. Keep the public entrance after validation
@@ -743,14 +743,13 @@ async function searchFrom(options, { teams, slots, training, valid, turns, visib
       work.probes++;
     }
     const built = await reconstruct({
-      formatid, observed, channel, packedTeams, playerNames, sampleSeed, deadline, threads: 1, forced, hold, picks, pins: pins && { ...pins, variants: [] },
+      formatid, observed, channel, packedTeams, playerNames, seed: base?.built.seed ?? options.seed, seedPlan: base?.built.reseeds ?? options.seedPlan, sampleSeed, deadline, forced, hold, picks, pins: pins && { ...pins, variants: [] },
       guessed: known.flatMap((k, s) => k ? [] : [`p${s + 1}`]),
-      maxProbes: Math.min(hold ? 96 : 384, maxProbes), maxBacktracks: 0, maxDieBacktracks: 0, maxVariants: walk ? 96 : 4,
-      stopAtMismatch: true, fixedReadings: true,
+      maxProbes: Math.min(hold ? 96 : 384, maxProbes), maxVariants: walk ? 96 : 4,
     });
     built.held = hold;
     work.rebuilds++;
-    for (const k of ['probes', 'backtracks', 'dieBacktracks']) work[k] += built.cost[k];
+    work.probes += built.report.attempts;
     return { sets, built, score: score(built, channel), sampleSeed };
   };
   const fullHps = new Map();
@@ -806,7 +805,7 @@ async function searchFrom(options, { teams, slots, training, valid, turns, visib
     return next;
   };
   let best = resume;
-  if (!best) best = await play(teams, undefined, { hold: true });
+  if (!best) best = await play(teams, options.from, { hold: true });
   else if (best.gear) {
     const { side, i, patch } = best.gear, sets = replace(best.sets, slots.find(slot => slot.side === side && slot.i === i), patch);
     best = await play(sets, best, { hold: true, again: true });

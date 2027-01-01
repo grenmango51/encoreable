@@ -21,6 +21,6 @@ export default async ({ played, readOff }) => {
   assert(guessed[3].boxes.assumedMoves.includes('Imprison'));
   const trial = game.sets[0].map((set, i) => ({ ...set, moves: guessed[i].moves }));
   const packedTeams = [Teams.pack(trial), Teams.pack(game.sets[1])];
-  const { report } = await reconstruct({ ...game, packedTeams, maxVariants: 1, maxBacktracks: 0 });
+  const { report } = await reconstruct({ ...game, packedTeams, maxVariants: 1 });
   assert(report.complete, JSON.stringify(report.diffs[0]));
 };

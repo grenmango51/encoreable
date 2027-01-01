@@ -2309,7 +2309,7 @@ function removedBy(inf, id, real) {
   return last ? { turn: last.turn, what: last.what, stats: [], how: 'last cut' } : null;
 }
 
-const WORK_KEYS = ['rounds', 'rebuilds', 'fallback', 'probes', 'backtracks', 'dieBacktracks'];
+const WORK_KEYS = ['rounds', 'rebuilds', 'probes'];
 const workText = work => work ? WORK_KEYS.map(k => `${k}=${work[k]}`).join(' ') : 'unavailable';
 const warningText = w => `round ${w.round}, turn ${w.turn}, ${(w.pokemon || []).join(', ') || 'no Pokemon named'}: expected ${w.expected ?? '(nothing)'}, actual ${w.actual ?? '(nothing)'}`;
 function printWork(label, value) {

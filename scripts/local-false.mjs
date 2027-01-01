@@ -50,8 +50,8 @@
  *
  * --joint-samples <first>[:<count>] samples whole teams, conditional on the links
  * and orders. Indices start at 0. It defaults to all three open-sheet views.
- * The true dice get the first try, then reconstruction searches dice with the
- * recorded choices. A rebuilt witness must replay exactly in a fresh simulator.
+ * The true dice get the first try, then reconstruction searches dice and the
+ * choices nothing showed. A rebuilt witness must replay exactly in a fresh simulator.
  * After that a simulator tree explores choices and dice. --sample-seed <seed>
  * defaults to 1, --node-limit <n> to 512 tree nodes per sample.
  * --out appends one JSON line per sample. --resume reuses the newest row
@@ -75,9 +75,8 @@ import { fuzzOracleBattle, fuzzOracleFixtures } from './lib/false-oracle.mjs';
 import { battleLines, firstDivergence } from './lib/protocol.mjs';
 import { expandedFormat } from './lib/formats.mjs';
 import { plantOf, plantRecipe } from './lib/replay-plants.mjs';
-import { inferSpreads } from './lib/inference/infer.mjs';
+import { inferSpreads, rebuildTeams } from './lib/inference/infer.mjs';
 import { replayInputChannels, replayWithLoadCheck, simulatorAuditIdentity, simulatorLoadCount, simulatorLoadReport, startSimulatorAudit } from './lib/oracle-choices.mjs';
-import { reconstruct, reconstructRecorded, sampler } from './lib/reconstruct.mjs';
 import { applyJoints, indexJoints, linksAllow, sampleSpreads } from './lib/inference/joints.mjs';
 import {
   FLAT, KEY_DEF, KEY_HP, KEY_SPD, aliveOf, cloneKnowledge, containsSpread, fullEvs, maskKeys, spreadAt, spreadsLeft,
@@ -97,7 +96,7 @@ const { BATTLES } = require('./fixtures/benchmark.js');
 
 const ROOT = process.cwd();
 const STATS = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'];
-const REBUILD_ATTEMPTS = 128;
+const REBUILD_TRIALS = 24;
 const FUZZ_AUDIT_REVISION = 7;
 const VIEWS = {
   'p2@p1': { infer: ['p2'], channel: 1 },
@@ -115,24 +114,11 @@ const mimicDirs = () => (arg('mimic-dir') ? arg('mimic-dir').split(',').map(dir 
 async function replayInputLog(inputLog) {
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) { /* discard */ } })();
-  const recorded = { header: [], turns: [] };
-  let supported = true;
   try {
-    for (const line of inputLog.map(l => String(l).trimEnd()).filter(l => l.startsWith('>'))) {
-      const player = /^>player p[12] (.*)$/.exec(line);
-      if (line.startsWith('>start ') || (player && JSON.parse(player[1]).team)) {
-        recorded.header.push(line);
-      } else if (player || /^>(?:p[12]|reseed|forcewin|forcelose|forcetie)(?: |$)/.test(line)) {
-        (recorded.turns[stream.battle.turn] ??= []).push(line);
-      } else if (!/^>(?:rng|chat|chat-inputlogonly)(?: |$)/.test(line)) {
-        supported = false;
-      }
-      if (/^>p[12] undo$/.test(line)) supported = false;
-      await stream.write(line);
-    }
+    for (const line of inputLog.map(l => String(l).trimEnd()).filter(l => l.startsWith('>'))) await stream.write(line);
     const raw = stream.battle.log.join('\n');
     const channels = extractChannelMessages(raw, [-1, 0, 1, 2]);
-    return { omniscient: channels[-1], channels, recorded: supported && recorded.header.length === 3 ? recorded : null };
+    return { omniscient: channels[-1], channels };
   } finally {
     stream.destroy?.();
     await Promise.race([drain, Promise.resolve()]);
@@ -214,7 +200,7 @@ async function inferCase(id, view) {
     sampleSeed: 1, threads: 1, usage,
     truth: Object.fromEntries(truth.flatMap((team, s) => (known[s] ? [] : team.map((set, i) => [`p${s + 1}:${i}`, set.evs || {}])))),
   });
-  return { inputLog, observed, formatid, players, truth, known, inf, recorded: replayed.recorded };
+  return { inputLog, observed, formatid, players, truth, known, inf };
 }
 
 async function runCase(id, view, samples, { rebuild = false, probes = 600 } = {}) {
@@ -237,13 +223,12 @@ async function runCase(id, view, samples, { rebuild = false, probes = 600 } = {}
   const joints = inf.joints || [];
   const index = indexJoints(joints);
   const played = [];
-  const seed = sampler(1 ^ 0x5eed).seed();
   const playerNames = players.map(p => p.name);
   const rebuilt = async (packedTeams) => {
-    const built = await reconstruct({
-      formatid, packedTeams, playerNames, observed, channel, forced: inf.built?.forced, seed, sampleSeed: 1, maxProbes: probes, maxBacktracks: 2, threads: 1,
+    const built = await rebuildTeams({
+      formatid, packedTeams, playerNames, observed, channel, sampleSeed: 1, maxProbes: probes, from: inf.built && { sets: inf.sets, built: inf.built },
     });
-    const { complete, limits = [], stop, diffs = [] } = built.report;
+    const { complete, stop, diffs = [] } = built.report, limits = built.capped ? ['trials'] : [];
     const d = diffs[0];
     return {
       rebuild: complete ? 'matched' : limits.length ? 'limited' : 'unmatched', limits, stop,
@@ -453,7 +438,7 @@ async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verif
     };
     throw error;
   }
-  const { inputLog, observed, formatid, truth, known, inf, recorded } = setup;
+  const { inputLog, observed, formatid, players, truth, known, inf } = setup;
   const { channel } = VIEWS[view];
   const oracleLines = log => battleLines(log, { keepPlayerMetadata: true });
   const lines = oracleLines(observed);
@@ -520,22 +505,16 @@ async function* sampleCase({ id, view }, indices, sampleSeed, { nodeLimit, verif
       const diff = divergenceOf(trueDice.output);
       if (trueDice.matched) {
         result = { verdict: 'witness', runs: 0, witnessSource: 'true-dice' };
-      } else if (recorded) {
-        const built = await reconstructRecorded({
-          formatid, packedTeams: packed, observed, channel, maxAttempts: REBUILD_ATTEMPTS,
-          recorded: { ...recorded, header: recorded.header.map(line => withPackedTeam(line, packed)) },
-        });
-        rebuildWork = { rebuildAttempts: built.attempts };
+      } else {
+        const built = await rebuildTeams({
+          formatid, packedTeams: packed, playerNames: players.map(p => p.name), observed, channel, maxTrials: REBUILD_TRIALS,
+        }).catch(error => ({ error: error.message || String(error) }));
+        rebuildWork = { rebuildAttempts: built.work?.probes ?? 0 };
         if (built.error) rebuildWork.rebuildError = built.error;
-        else if (!built.inputLog) Object.assign(rebuildWork, { rebuildStop: built.stop, rebuildLimits: built.limits });
-        if (built.inputLog) {
-          const verified = await replay(built.inputLog);
-          if (verified.matched) {
-            result = { verdict: 'witness', runs: 0, witnessSource: 'rebuild', witnessInputLog: built.inputLog };
-          } else {
-            rebuildWork.rebuildVerificationFailed = true;
-          }
-        }
+        else if (!built.report.complete) Object.assign(rebuildWork, { rebuildStop: built.report.stop, rebuildLimits: built.capped ? ['trials'] : [] });
+        else if ((await replay(built.inputLog)).matched) {
+          result = { verdict: 'witness', runs: 0, witnessSource: 'rebuild', witnessInputLog: built.inputLog };
+        } else rebuildWork.rebuildVerificationFailed = true;
       }
       if (!result) {
         result = replayOracle(inputLog, packed, lines, channel, nodeLimit);

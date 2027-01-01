@@ -1225,7 +1225,7 @@ if (mine()) {
   assert.equal(source.usageFormat, 'gen9ou');
   const sets = sides.map(side => setsFromLog(observed, side, formatid, { standIn: true, channel: 0 }).sets);
   const result = await inferSpreads({ formatid, observed, channel: 0, sets, known: [false, false],
-    playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-19' });
+    playerNames: ['A', 'B'], sampleSeed: 1, battleDate: '2026-12-19' });
   assert(result.complete, JSON.stringify(result.built.report.diffs));
   const fresh = await playInput(result.built.inputLog);
   assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
@@ -1248,8 +1248,7 @@ if (mine()) {
   const observed = extractChannelMessages(battle.log.join('\n'), [0])[0];
   battle.destroy();
   assert(observed.some(line => line.startsWith('|-message|Sleep Clause')), observed.join('\n'));
-  const built = await reconstruct({ formatid: 'gen3ou', observed, channel: 0, packedTeams: teams, playerNames: ['A', 'B'], sampleSeed: 1, threads: 1,
-    stopAtMismatch: true, maxProbes: 96, maxBacktracks: 0, maxDieBacktracks: 0 });
+  const built = await reconstruct({ formatid: 'gen3ou', observed, channel: 0, packedTeams: teams, playerNames: ['A', 'B'], sampleSeed: 1, maxProbes: 96 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   console.log('PASS: a sleep that Sleep Clause stopped is found behind its message.');
 }
@@ -1274,7 +1273,7 @@ if (mine()) {
   assert.deepEqual(boxes[0].shownMoves, moves);
   clearCensus();
   const built = await reconstruct({ formatid, observed, channel: 0, packedTeams: teams,
-    playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, maxVariants: 1, maxBacktracks: 0, maxDieBacktracks: 0 });
+    playerNames: ['A', 'B'], sampleSeed: 1, maxVariants: 1 });
   assert(built.report.complete, JSON.stringify(built.report.diffs));
   assert(takeCensus().counts['called move samples read'] > 0);
   const fresh = await playInput(built.inputLog);
@@ -1339,7 +1338,7 @@ if (mine()) {
     const end = channels[0].findLastIndex(l => /^\|(?:win\||tie)/.test(l));
     const observed = [...channels[0].slice(0, end), ...said, ...channels[0].slice(end), '|hidelines|unlink|b'];
     const built = await reconstruct({ formatid, observed, channel: 0, packedTeams: [team, team],
-      playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, maxVariants: 1, maxBacktracks: 0, maxDieBacktracks: 0 });
+      playerNames: ['A', 'B'], sampleSeed: 1, maxVariants: 1 });
     assert(built.report.complete, JSON.stringify(built.report.diffs));
     assert(built.inputLog.includes(order));
   }
@@ -1433,7 +1432,7 @@ assert.deepEqual(unreplayableChoices(battle.inputLog, battle.dex, bss.formatid),
 const observed = extractChannelMessages(battle.log.join('\n'), [0])[0];
 battle.destroy();
 const built = await reconstruct({
-  formatid: bss.formatid, playerNames: bss.players, packedTeams, observed, channel: 0, threads: 1,
+  formatid: bss.formatid, playerNames: bss.players, packedTeams, observed, channel: 0,
 });
 assert(built.report.complete, JSON.stringify(built.report.diffs));
 assert.deepEqual(verifiedReplay(observed, observed), { match: true, opening: 2 });
@@ -1478,7 +1477,7 @@ if (mine()) {
   assert.equal(hidden[0].moves.length, 4);
   const { built } = await searchReplay({
     formatid, observed, channel: 2, sets: [hidden, Teams.unpack(teams[1])], known: [false, true],
-    playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-10',
+    playerNames: ['A', 'B'], sampleSeed: 1, battleDate: '2026-12-10',
   });
   assert(built.report.complete, JSON.stringify(built.report.diffs));
   const fresh = await playInput(built.inputLog);
@@ -1510,7 +1509,7 @@ if (mine()) {
   assert(observed.includes('|-boost|p2a: Porygon2|atk|1'));
   const { built, work } = await searchReplay({
     formatid, observed, channel: 0, sets: sides.map(side => setsFromLog(observed, side, formatid, { standIn: true }).sets),
-    known: [false, false], playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-10',
+    known: [false, false], playerNames: ['A', 'B'], sampleSeed: 1, battleDate: '2026-12-10',
   });
   assert(built.report.complete, JSON.stringify(built.report.diffs));
   assert(work.rebuilds < 60, `${work.rebuilds} trial teams`);
@@ -1537,7 +1536,7 @@ if (mine()) {
   assert(first > 0 && first < second);
   const { built, work } = await searchReplay({
     formatid, observed, channel: 0, sets: sides.map(side => setsFromLog(observed, side, formatid, { standIn: true }).sets),
-    known: [false, false], playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-10',
+    known: [false, false], playerNames: ['A', 'B'], sampleSeed: 1, battleDate: '2026-12-10',
   });
   assert(built.report.complete, JSON.stringify(built.report.diffs));
   assert(work.rebuilds < 60, `${work.rebuilds} trial teams`);
@@ -1563,7 +1562,7 @@ if (mine()) {
   game.destroy();
   const { built, work } = await searchReplay({
     formatid, observed, channel: 0, sets: sides.map(side => setsFromLog(observed, side, formatid, { standIn: true }).sets),
-    known: [false, false], playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-10',
+    known: [false, false], playerNames: ['A', 'B'], sampleSeed: 1, battleDate: '2026-12-10',
   });
   assert(built.report.complete, JSON.stringify(built.report.diffs));
   assert(work.rebuilds < 400, `${work.rebuilds} trial teams`);
@@ -1608,7 +1607,7 @@ if (mine()) {
     game.destroy();
     const { built, work } = await searchReplay({
       formatid, observed, channel: 0, sets: sides.map(side => setsFromLog(observed, side, formatid, { standIn: true }).sets),
-      known: [false, false], playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-10',
+      known: [false, false], playerNames: ['A', 'B'], sampleSeed: 1, battleDate: '2026-12-10',
     });
     assert(built.report.complete, JSON.stringify(built.report.diffs));
     assert(work.rebuilds < limit, `${work.rebuilds} trial teams`);
@@ -1650,7 +1649,7 @@ if (mine()) {
     game.destroy();
     const { built, work } = await searchReplay({
       formatid, observed, channel: 0, sets: sides.map(side => setsFromLog(observed, side, formatid, { standIn: true }).sets),
-      known: [false, false], playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-10',
+      known: [false, false], playerNames: ['A', 'B'], sampleSeed: 1, battleDate: '2026-12-10',
     });
     assert(built.report.complete, JSON.stringify(built.report.diffs));
     assert(work.rebuilds < limit, `${work.rebuilds} trial teams`);
@@ -1671,7 +1670,7 @@ if (mine()) {
     const observed = extractChannelMessages(game.log.join('\n'), [0])[0];
     game.destroy();
     assert(observed.includes('|-activate|p2a: Snorlax|confusion') && observed.some(line => line.endsWith('[from] confusion')) === itself);
-    const built = await reconstruct({ formatid, observed, channel: 0, packedTeams: teams, playerNames: ['A', 'B'], sampleSeed: 1, threads: 1 });
+    const built = await reconstruct({ formatid, observed, channel: 0, packedTeams: teams, playerNames: ['A', 'B'], sampleSeed: 1 });
     assert(built.report.complete, JSON.stringify(built.report.diffs));
   }
   console.log('PASS: whether a confused Pokémon acts is read the way its generation rolls it.');
@@ -1695,7 +1694,7 @@ if (mine()) {
   game.destroy();
   const { built, work } = await searchReplay({
     formatid, observed, channel: 0, sets: sides.map(side => setsFromLog(observed, side, formatid, { standIn: true }).sets),
-    known: [false, false], playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-10',
+    known: [false, false], playerNames: ['A', 'B'], sampleSeed: 1, battleDate: '2026-12-10',
   });
   assert(built.report.complete, JSON.stringify(built.report.diffs));
   assert(work.rebuilds < 60, `${work.rebuilds} trial teams`);
@@ -1725,7 +1724,7 @@ if (mine()) {
   hidden[0].item = '';
   const { built } = await searchReplay({
     formatid, observed, channel: 2, sets: [hidden, Teams.unpack(teams[1])], known: [false, true],
-    playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: null, maxTrials: 12,
+    playerNames: ['A', 'B'], sampleSeed: 1, battleDate: null, maxTrials: 12,
   });
   assert(built.report.complete, JSON.stringify(built.report.diffs));
   const fresh = await playInput(built.inputLog);
@@ -1756,7 +1755,7 @@ if (mine()) {
   game.destroy();
   assert(observed.some(line => line.includes('|p2: Pelipper|[notarget]')));
   const built = await reconstruct({ formatid, observed, channel: 0, packedTeams: teams,
-    playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, maxVariants: 1, maxBacktracks: 0, maxDieBacktracks: 0 });
+    playerNames: ['A', 'B'], sampleSeed: 1, maxVariants: 1 });
   assert(built.report.complete, JSON.stringify(built.report.diffs));
   const fresh = await playInput(built.inputLog);
   assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
@@ -1780,7 +1779,7 @@ if (mine()) {
   assert.equal(hidden[1].boxes.item, 'read');
   assert.equal(hidden[1].boxes.shownMoves.length, 0);
   const { built: solution } = await searchReplay({ formatid, observed: view, channel: 1, sets: [Teams.unpack(packed[0]), hidden],
-    playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, known: [true, false], battleDate: '2026-12-19' });
+    playerNames: ['A', 'B'], sampleSeed: 1, known: [true, false], battleDate: '2026-12-19' });
   assert(solution.report.complete, JSON.stringify(solution.report.diffs));
   const replay = await playInput(solution.inputLog);
   assert(!replay.errors.length && verifiedReplay(view, replay.channels[1]).match);
@@ -1792,7 +1791,7 @@ if (mine()) {
   const choices = Teams.unpack(packed[1]);
   choices[1].moves.unshift('Focus Punch');
   const retry = { formatid, packedTeams: [packed[0], Teams.pack(choices)], observed: view, channel: 1,
-    playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, maxVariants: 16, stopAtMismatch: true, fixedReadings: true };
+    playerNames: ['A', 'B'], sampleSeed: 1, maxVariants: 16 };
   const initial = await reconstruct(retry);
   assert(initial.report.complete && initial.pins.variants[1] > 0);
   const carried = await reconstruct({ ...retry, maxVariants: 1, maxProbes: 1, pins: { ...initial.pins, variants: [] }, picks: initial.picks });
@@ -1813,8 +1812,8 @@ if (mine()) {
   game.destroy();
   assert.equal(observed.filter(line => /^\|-damage\|.*\[partiallytrapped\]/.test(line)).length, 5);
   for (let sampleSeed = 1; sampleSeed <= 4; sampleSeed++) {
-    const { report } = await reconstruct({ formatid, observed, channel: 0, packedTeams: teams, playerNames: ['A', 'B'], sampleSeed, threads: 1,
-      maxProbes: 96, maxBacktracks: 3, maxDieBacktracks: 1, maxVariants: 8, stopAtMismatch: true, fixedReadings: true });
+    const { report } = await reconstruct({ formatid, observed, channel: 0, packedTeams: teams, playerNames: ['A', 'B'], sampleSeed,
+      maxProbes: 96, maxVariants: 8 });
     assert(report.complete, JSON.stringify(report.diffs));
   }
   console.log('PASS: a trap that ended too early is drawn again where it began.');
@@ -1835,7 +1834,7 @@ if (mine()) {
   ];
   const { built } = await searchReplay({
     formatid, observed, sets, known: [false, true], channel: 2, playerNames: source.players,
-    battleDate: source.battleDate, sampleSeed: 1, threads: 1,
+    battleDate: source.battleDate, sampleSeed: 1,
   });
   assert(built.report.complete, JSON.stringify(built.report.diffs));
   const fresh = await playInput(built.inputLog);
@@ -1858,8 +1857,7 @@ if (mine()) {
   assert(sets.some(team => team.some(set => set.moves.length > 4)));
   assert(!formatGuesses(formatid, '2026-11-30'));
   const inf = await searchReplay({
-    formatid, channel: 0, observed, sets, known: [false, false], playerNames: source.players,
-    threads: 1, battleDate: source.battleDate, sampleSeed: 1,
+    formatid, channel: 0, observed, sets, known: [false, false], playerNames: source.players, battleDate: source.battleDate, sampleSeed: 1,
   }, { priorityPools: true });
   assert(inf.built.report.complete);
   const fresh = await playInput(inf.built.inputLog);
@@ -1891,8 +1889,7 @@ if (mine()) {
   const observed = battleLines(extractChannelMessages(battle.log.join('\n'), [0])[0]);
   battle.destroy();
   const sets = sides.map(side => setsFromLog(observed, side, formatid, { standIn: true }).sets);
-  const inf = await inferSpreads({ formatid, channel: 0, observed, sets, known: [false, false], playerNames: ['A', 'B'],
-    threads: 1, battleDate: '2026-12-20', sampleSeed: 1 });
+  const inf = await inferSpreads({ formatid, channel: 0, observed, sets, known: [false, false], playerNames: ['A', 'B'], battleDate: '2026-12-20', sampleSeed: 1 });
   assert(inf.complete, inf.stop);
   // Any of the four could have been the Illusion user, so none loses a spread.
   assert(inf.pokemon.filter(p => p.id.startsWith('p1')).every(p => p.contains({ hp: 0, atk: 0, def: 2, spa: 0, spd: 32, spe: 32 }, 'Timid')));
@@ -1924,8 +1921,7 @@ if (mine()) {
     mistaken[3].item = 'Choice Specs';
     const options = {
       formatid, channel: 0, playerNames: ['A', 'B'], observed,
-      packedTeams: [Teams.pack(checkedTeam(formatid, mistaken, 'p1')), team],
-      stopAtMismatch: true, threads: 1, guessed: sides, maxBacktracks: 0, maxDieBacktracks: 0, maxVariants: 4, maxProbes: 32,
+      packedTeams: [Teams.pack(checkedTeam(formatid, mistaken, 'p1')), team], guessed: sides, maxVariants: 4, maxProbes: 32,
     };
     assert.deepEqual((await reconstruct(options)).report.diffs[0].refused, ['p1:3']);
   }
@@ -2123,7 +2119,7 @@ const revelation = setsFromLog(publicSv, 'p1', sv).sets[0];
 assert.equal(revelation.teraType, 'Water');
 assert(!setsFromLog(publicSv, 'p2', sv).sets[0].teraType);
 const teraReplay = await reconstruct({
-  formatid: sv, packedTeams: svTeams, playerNames: ['Left', 'Right'], observed: publicSv, channel: 0, threads: 1,
+  formatid: sv, packedTeams: svTeams, playerNames: ['Left', 'Right'], observed: publicSv, channel: 0,
 });
 assert(teraReplay.report.complete, JSON.stringify(teraReplay.report.diffs));
 assert(teraReplay.inputLog.some(line => line.startsWith('>p1 move ') && line.includes('terastallize')));
@@ -2185,7 +2181,7 @@ const publicDuo = extractChannelMessages(paired.log.join('\n'), [0])[0];
 paired.destroy();
 assert.equal(publicDuo.filter(l => l.startsWith('|-terastallize|')).length, 2);
 const duoReplay = await reconstruct({
-  formatid: svDoubles, packedTeams: [pair, pair], playerNames: ['A', 'B'], observed: publicDuo, channel: 0, threads: 1,
+  formatid: svDoubles, packedTeams: [pair, pair], playerNames: ['A', 'B'], observed: publicDuo, channel: 0,
 });
 assert(duoReplay.report.complete, JSON.stringify(duoReplay.report.diffs));
 assert.equal(duoReplay.inputLog.filter(l => /, move protect terastallize$/.test(l)).length, 2);
@@ -2256,8 +2252,8 @@ if (mine()) {
   const observed = extractChannelMessages(battle.log.join('\n'), [0])[0];
   battle.destroy();
   const options = { formatid: svDoubles, packedTeams, observed, channel: 0, playerNames: ['A', 'B'],
-    sampleSeed: 1, threads: 1, guessed: sides, maxVariants: 8, maxBacktracks: 1, maxDieBacktracks: 0,
-    maxProbes: 100, stopAtMismatch: true, fixedReadings: true };
+    sampleSeed: 1, guessed: sides, maxVariants: 8,
+    maxProbes: 100 };
   const full = await reconstruct(options);
   assert(full.report.complete);
   // What a failed trial did is asked by playing its commands again.
@@ -2285,7 +2281,7 @@ checkedTeam(svDoubles, mistaken, 'p1');
 Object.defineProperty(mistaken[1], 'boxes', { value: { item: 'assumed' } });
 const refused = await reconstruct({
   formatid: svDoubles, packedTeams: [Teams.pack(mistaken), pair], playerNames: ['A', 'B'], observed: publicDuo,
-  channel: 0, threads: 1, stopAtMismatch: true, maxBacktracks: 0, maxDieBacktracks: 0,
+  channel: 0,
 });
 assert.deepEqual(refused.report.diffs[0].refused, ['p1:1']);
 const retried = await searchReplay({
@@ -2310,7 +2306,7 @@ if (mine()) {
   battle.destroy();
   assert(observed.includes('|cant|p2a: Bronzong|move: Taunt|Trick Room'), observed.join('\n'));
   const built = await reconstruct({ formatid: 'gen9ou', observed, channel: 0, packedTeams: teams, playerNames: ['A', 'B'],
-    sampleSeed: 1, threads: 1, maxVariants: 1, stopAtMismatch: true });
+    sampleSeed: 1, maxVariants: 1 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 }
 
@@ -2330,7 +2326,7 @@ if (mine()) {
   battle.destroy();
   assert(observed.some(line => /^\|-hitcount\|p2a: Dondozo\|6/.test(line)), observed.join('\n'));
   const built = await reconstruct({ formatid: svDoubles, observed, channel: 0, packedTeams: teams, playerNames: ['A', 'B'],
-    sampleSeed: 1, threads: 1, maxVariants: 1, stopAtMismatch: true });
+    sampleSeed: 1, maxVariants: 1 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 }
 
@@ -2372,7 +2368,7 @@ const raceHP = race.p1.active[0].maxhp;
 const raceSpeed = race.p1.active[0].storedStats.spe;
 race.destroy();
 const trained = await inferSpreads({ formatid: sv, observed: asPlayer, playerNames: ['A', 'B'], channel: 1,
-  sets: [[runner], [rival]], known: [false, true], threads: 1, battleDate: '2026-12-19' });
+  sets: [[runner], [rival]], known: [false, true], battleDate: '2026-12-19' });
 assert(trained.complete);
 const effort = JSON.parse(JSON.stringify(inferenceRecord(trained, ['p1']))).pokemon[0];
 assert(effort.stats.spe.min > 0 && effort.stats.hp.max < 255);
@@ -2396,7 +2392,7 @@ const privateLines = extractChannelMessages(opening.log.join('\n'), [1])[1];
 opening.destroy();
 const missing = setsFromLog(privateLines, 'p1', sv, { standIn: true, channel: 1 }).sets;
 const seeded = await searchReplay({ formatid: sv, observed: privateLines, playerNames: ['A', 'B'], channel: 1,
-  sets: [missing, [otherLead]], known: [false, true], threads: 1, maxTrials: 1, battleDate: '2026-12-19' });
+  sets: [missing, [otherLead]], known: [false, true], maxTrials: 1, battleDate: '2026-12-19' });
 assert(seeded.built.report.complete, JSON.stringify(seeded.built.report.diffs));
 console.log('PASS: an exact private maximum below the default IV range starts with a matching legal team.');
 
@@ -2475,7 +2471,7 @@ damageBattle.makeChoices('move 1', 'move 1');
 const defenderLog = extractChannelMessages(damageBattle.log.join('\n'), [2])[2];
 damageBattle.destroy();
 const inferHit = set => inferSpreads({ formatid: sv, observed: defenderLog, playerNames: ['A', 'B'], channel: 2,
-  sets: [[set], damageTeams[1]], known: [false, true], threads: 1, battleDate: '2026-12-19' });
+  sets: [[set], damageTeams[1]], known: [false, true], battleDate: '2026-12-19' });
 const plantedHit = damageTeams[0][0];
 const measuredHit = await inferHit({ ...plantedHit, nature: '', evs: {}, ivs: undefined });
 assert(measuredHit.complete);
@@ -2525,7 +2521,7 @@ if (mine()) {
     battle.destroy();
     const sets = [setsFromLog(observed, 'p1', svDoubles, { standIn: true, channel: 2 }).sets, teams[1]];
     const inf = await inferSpreads({ formatid: svDoubles, observed, playerNames: ['A', 'B'], channel: 2,
-      sets, known: [false, true], threads: 1, battleDate: '2026-12-19', maxTrials: 160 });
+      sets, known: [false, true], battleDate: '2026-12-19', maxTrials: 160 });
     const attacker = inf.pokemon.find(p => p.id === 'p1:0');
     assert(inf.complete);
     assert(inf.equipment.get('p1:1').items.length > 1);
@@ -2554,7 +2550,7 @@ const plantedStats = jointBattle.sides.map((side, i) => side.active[0].storedSta
 jointBattle.destroy();
 const jointSets = sides.map(side => setsFromLog(publicJoint, side, sv, { standIn: true }).sets);
 const projected = await inferSpreads({ formatid: sv, observed: publicJoint, playerNames: ['A', 'B'], channel: 0,
-  sets: jointSets, known: [false, false], threads: 1, battleDate: '2026-12-19', maxTrials: 24 });
+  sets: jointSets, known: [false, false], battleDate: '2026-12-19', maxTrials: 24 });
 assert(projected.complete);
 assert(projected.events.some(e => e.damage && e.cuts.length === 2));
 for (const [i, p] of projected.pokemon.entries()) {
@@ -2583,7 +2579,7 @@ const initialHP = recovery.p1.active[0].maxhp;
 recovery.destroy();
 const healed = await inferSpreads({ formatid: sv, observed: recoveryLog, playerNames: ['A', 'B'], channel: 0,
   sets: sides.map(side => setsFromLog(recoveryLog, side, sv, { standIn: true }).sets),
-  known: [false, false], threads: 1, battleDate: '2026-12-19', maxTrials: 60 });
+  known: [false, false], battleDate: '2026-12-19', maxTrials: 60 });
 assert(healed.complete);
 const heals = healed.events.filter(e => e.residual === '-heal');
 assert(heals.length >= 2 && heals[0].turn < heals.at(-1).turn);
@@ -2613,7 +2609,7 @@ if (mine()) {
     battle.destroy();
     const result = await inferSpreads({ formatid: sv, observed, playerNames: ['A', 'B'], channel: 0,
       sets: sides.map(side => setsFromLog(observed, side, sv, { standIn: true }).sets),
-      known: [false, false], threads: 1, battleDate: '2026-12-19', maxTrials: afterMove ? 600 : 160 });
+      known: [false, false], battleDate: '2026-12-19', maxTrials: afterMove ? 600 : 160 });
     assert(result.complete);
     const p = result.pokemon.find(mon => mon.id === 'p2:0');
     const real = teams[1][0];
@@ -2658,7 +2654,7 @@ if (mine()) {
   assert(!settledEntrances([...observed, '|swap|p2a: Corviknight|1'], sv, 'p2', 0));
   const result = await inferSpreads({ formatid: sv, observed, playerNames: ['A', 'B'], channel: 1,
     sets: [teams[0], setsFromLog(observed, 'p2', sv, { standIn: true, channel: 1 }).sets],
-    known: [true, false], threads: 1, battleDate: '2026-12-19', maxTrials: 160 });
+    known: [true, false], battleDate: '2026-12-19', maxTrials: 160 });
   assert(result.complete);
   assert.deepEqual(result.events.filter(e => e.damage).map(e => e.cuts.map(c => c.id)), [['p2:0'], ['p2:1']]);
   for (const [i, real] of teams[1].entries()) {
@@ -2694,7 +2690,7 @@ if (mine()) {
   battle.destroy();
   const result = await inferSpreads({ formatid: nd, observed, playerNames: ['A', 'B'], channel: 1,
     sets: [Teams.unpack(zTeams[0]), setsFromLog(observed, 'p2', nd, { standIn: true }).sets],
-    known: [true, false], pin: { id: 'p2:0', evs: fullEvs() }, threads: 1 });
+    known: [true, false], pin: { id: 'p2:0', evs: fullEvs() } });
   assert(result.complete);
   assert.deepEqual(result.warnings, []);
   assert(result.pokemon.find(p => p.id === 'p2:0').contains(fullEvs(), 'Brave'));
@@ -2731,7 +2727,7 @@ assert(attacker.boxes.zOptions.some(o => o.move === 'Dragon Claw'));
 assert.equal(dancer.item, 'Normalium Z');
 assert.deepEqual(dancer.moves, ['Swords Dance']);
 const zBuilt = await reconstruct({
-  formatid: nd, playerNames: ['A', 'B'], packedTeams: zTeams, observed: zLog, channel: 0, threads: 1,
+  formatid: nd, playerNames: ['A', 'B'], packedTeams: zTeams, observed: zLog, channel: 0,
 });
 assert(zBuilt.report.complete, JSON.stringify(zBuilt.report.diffs));
 assert(zBuilt.inputLog.includes('>p1 move dragonclaw zmove'));
@@ -2766,14 +2762,14 @@ if (mine()) {
     assert.equal(observed.includes('|-message|Freeze Clause activated.'), face === 0);
     const sets = sides.map(side => setsFromLog(observed, side, adv, { standIn: true, channel: 0 }).sets);
     const result = await inferSpreads({ formatid: adv, observed, channel: 0, sets, known: [false, false],
-      playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-19' });
+      playerNames: ['A', 'B'], sampleSeed: 1, battleDate: '2026-12-19' });
     assert(result.complete, JSON.stringify(result.built.report.diffs));
     const fresh = await playInput(result.built.inputLog);
     assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
     // The line says which way the draw went, whatever dice the rebuild starts from.
     for (const sampleSeed of [1, 2, 3]) {
       const direct = await reconstruct({ formatid: adv, observed, channel: 0, packedTeams: teams.map(team => Teams.pack(team)), playerNames: ['A', 'B'],
-        sampleSeed, threads: 1, maxProbes: 64, maxBacktracks: 0, maxDieBacktracks: 0, maxVariants: 1, stopAtMismatch: true });
+        sampleSeed, maxProbes: 64, maxVariants: 1 });
       assert(direct.report.complete, `seed ${sampleSeed} ${JSON.stringify(direct.report.diffs[0])}`);
     }
     for (const [i, team] of teams.entries()) for (const [j, set] of team.entries()) {
@@ -2804,7 +2800,7 @@ for (const [seed, spa, iv, hp] of [[7, 8, 31, 0], [78, 12, 20, 208]]) {
   assert.equal(observed.filter(l => l.startsWith('|-damage|p1a: Deoxys|')).length, 2);
   const seen = setsFromLog(observed, 'p2', sv, { standIn: true, channel: 1 }).sets;
   const result = await inferSpreads({ formatid: sv, observed, channel: 1, sets: [teams[0], seen],
-    known: [true, false], playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-19' });
+    known: [true, false], playerNames: ['A', 'B'], sampleSeed: 1, battleDate: '2026-12-19' });
   assert(result.complete, JSON.stringify(result.built.report.diffs));
   const fresh = await playInput(result.built.inputLog);
   assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[1]).match);
@@ -2838,7 +2834,7 @@ if (mine()) {
     assert(observed.some(l => l.startsWith('|-damage|p2a: Snorlax|')));
     const seen = setsFromLog(observed, 'p2', formatid, { standIn: true, channel: 1 }).sets;
     const result = await inferSpreads({ formatid, observed, channel: 1, sets: [teams[0], seen],
-      known: [true, false], playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: null });
+      known: [true, false], playerNames: ['A', 'B'], sampleSeed: 1, battleDate: null });
     assert(result.complete, JSON.stringify(result.built.report.diffs));
     const real = teams[1][0], recipient = result.pokemon.find(p => p.id === 'p2:0');
     assert(recipient.contains(fullEvs(real.evs), real.nature, real.ivs));
@@ -2893,7 +2889,7 @@ if (mine()) {
     const sets = sides.map((side, s) => channel === s + 1 ? real.teams[s] :
       setsFromLog(observed, side, formatid, { standIn: true, channel }).sets);
     const result = await inferSpreads({ formatid, observed, channel, sets, known: [channel === 1, false],
-      playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-19' });
+      playerNames: ['A', 'B'], sampleSeed: 1, battleDate: '2026-12-19' });
     assert(result.complete && !result.warnings.length);
     const target = result.pokemon.find(p => p.id === 'p2:0');
     const accepts = ({ teams: [, [set]] }) => target.contains(fullEvs(set.evs), set.nature, set.ivs);
@@ -2943,7 +2939,7 @@ if (mine()) {
     assert.equal(observed.some(l => l.startsWith('|-crit|p1a: Blissey')), seed === 11);
     const seen = setsFromLog(observed, 'p2', formatid, { standIn: true, channel: 1 }).sets;
     const result = await inferSpreads({ formatid, observed, channel: 1, sets: [teams[0], seen],
-      known: [true, false], playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-19' });
+      known: [true, false], playerNames: ['A', 'B'], sampleSeed: 1, battleDate: '2026-12-19' });
     assert(result.complete, JSON.stringify(result.built.report.diffs));
     const slot = reserve ? 1 : 0;
     const real = teams[1][slot], source = result.pokemon.find(p => p.id === 'p2:' + slot);
@@ -2985,7 +2981,7 @@ if (mine()) {
   assert(observed.some(l => l.startsWith('|-damage|p2a: Toucannon|')));
   const seen = setsFromLog(observed, 'p2', sv, { standIn: true, channel: 1 }).sets;
   const result = await inferSpreads({ formatid: sv, observed, channel: 1, sets: [teams[0], seen],
-    known: [true, false], playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-19' });
+    known: [true, false], playerNames: ['A', 'B'], sampleSeed: 1, battleDate: '2026-12-19' });
   assert(result.complete, JSON.stringify(result.built.report.diffs));
   for (const [i, real] of teams[1].entries()) {
     const hidden = result.pokemon.find(p => p.id === 'p2:' + i);
@@ -3172,7 +3168,7 @@ if (mine()) {
     assert.deepEqual(crossCheckLog(observed, 'p2', adv, Teams.pack(teams[1])), []);
     const { built } = await searchReplay({
       formatid: adv, observed, channel: 1, sets: [teams[0], read.sets], known: [true, false],
-      playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: null,
+      playerNames: ['A', 'B'], sampleSeed: 1, battleDate: null,
     });
     assert(built.report.complete, JSON.stringify(built.report.diffs));
     const fresh = await playInput(built.inputLog);
@@ -3205,7 +3201,7 @@ if (mine()) {
   assert.deepEqual(hp, ['18/100', '14/100']);
   const result = await inferSpreads({ formatid: adv, observed, playerNames: ['A', 'B'], channel: 0,
     sets: sides.map(side => setsFromLog(observed, side, adv, { standIn: true }).sets),
-    known: [false, false], threads: 1, battleDate: null });
+    known: [false, false], battleDate: null });
   assert(result.complete);
   for (const [s, team] of teams.entries()) {
     for (const [i, set] of team.entries()) {
@@ -3237,7 +3233,7 @@ if (mine()) {
   assert(observed.some(line => line.includes('|Sitrus Berry')));
   const result = await inferSpreads({ formatid: adv, observed, playerNames: ['A', 'B'], channel: 0,
     sets: sides.map(side => setsFromLog(observed, side, adv, { standIn: true }).sets),
-    known: [false, false], threads: 1, battleDate: '2026-12-19', maxTrials: 420 });
+    known: [false, false], battleDate: '2026-12-19', maxTrials: 420 });
   assert(result.complete);
   const hits = result.events.filter(e => e.residual === '-damage' && e.cuts.some(c => c.id === 'p2:0'));
   assert(hits.length >= 2 && hits[0].turn < hits.at(-1).turn);
@@ -3282,7 +3278,7 @@ if (mine()) {
     const read = setsFromLog(observed, 'p2', sv, { standIn: true, channel: 1 });
     if (item === 'Focus Band') assert.equal(read.sets[1].boxes.item, 'assumed');
     const result = await inferSpreads({ formatid: sv, observed, playerNames: ['A', 'B'], channel: 1,
-      sets: [teams[0], read.sets], known: [true, false], threads: 1, battleDate: '2026-12-19', maxTrials: 420 });
+      sets: [teams[0], read.sets], known: [true, false], battleDate: '2026-12-19', maxTrials: 420 });
     assert(result.complete);
     const p = result.pokemon.find(mon => mon.id === 'p2:1');
     const real = teams[1][1];
@@ -3314,7 +3310,7 @@ if (mine()) {
     battle.destroy();
     const sets = [setsFromLog(observed, 'p1', adv, { standIn: true, channel: 2 }).sets, teams[1]];
     const inf = await inferSpreads({ formatid: adv, observed, playerNames: ['A', 'B'], channel: 2,
-      sets, known: [false, true], threads: 1, battleDate: '2026-12-19' });
+      sets, known: [false, true], battleDate: '2026-12-19' });
     const real = teams[0][0], zapdos = inf.pokemon.find(p => p.id === 'p1:0');
     assert(inf.complete && zapdos.contains(real.evs, real.nature, real.ivs));
     assert(inf.events.some(e => e.damage));
@@ -3340,7 +3336,7 @@ if (mine()) {
   battle.destroy();
   const sets = [teams[0], setsFromLog(observed, 'p2', adv, { standIn: true, channel: 1 }).sets];
   const inf = await inferSpreads({ formatid: adv, observed, playerNames: ['A', 'B'], channel: 1,
-    sets, known: [true, false], threads: 1, battleDate: '2026-12-19' });
+    sets, known: [true, false], battleDate: '2026-12-19' });
   assert(inf.complete);
   const real = teams[1][0];
   const p = JSON.parse(JSON.stringify(inferenceRecord(inf, ['p2']))).pokemon[0];
@@ -3375,7 +3371,7 @@ if (mine()) {
   battle.destroy();
   const sets = sides.map(side => setsFromLog(observed, side, adv, { standIn: true, channel: 0 }).sets);
   const inf = await inferSpreads({ formatid: adv, observed, playerNames: ['A', 'B'], channel: 0,
-    sets, known: [false, false], threads: 1, battleDate: '2026-12-19' });
+    sets, known: [false, false], battleDate: '2026-12-19' });
   assert(inf.complete);
   assert.equal(inf.events.filter(e => e.damage).length, 2);
   for (const [s, [set]] of teams.entries()) {
@@ -3410,7 +3406,7 @@ if (mine()) {
     const hidden = sides.map(side => setsFromLog(observed, side, formatid, { standIn: true, channel: 0 }).sets);
     const result = await inferSpreads({
       formatid, observed, channel: 0, sets: hidden, known: [false, false], playerNames: ['A', 'B'],
-      sampleSeed: 1, threads: 1, battleDate: null, pin: { id: 'p1:0', evs: sets[0][0].evs },
+      sampleSeed: 1, battleDate: null, pin: { id: 'p1:0', evs: sets[0][0].evs },
     });
     const { built } = result;
     assert.deepEqual(result.warnings, []);
@@ -3454,7 +3450,7 @@ if (mine()) {
   battle.destroy();
   const seen = setsFromLog(observed, 'p1', sv, { standIn: true, channel: 2 }).sets;
   const result = await inferSpreads({ formatid: sv, observed, channel: 2, sets: [seen, teams[1]],
-    known: [false, true], playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: null });
+    known: [false, true], playerNames: ['A', 'B'], sampleSeed: 1, battleDate: null });
   assert(result.complete, JSON.stringify(result.built.report.diffs));
   const real = teams[0][0];
   assert(result.pokemon.find(p => p.id === 'p1:0').contains(real.evs, real.nature, real.ivs));
@@ -3537,7 +3533,7 @@ if (mine()) {
     assert.equal(sets[1][0].boxes.ability, 'assumed');
     assert.notEqual(sets[1][0].ability, planted[1][0].ability);
     const result = await inferSpreads({ formatid, observed, channel: 0, sets, known: [false, false],
-      playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-19' });
+      playerNames: ['A', 'B'], sampleSeed: 1, battleDate: '2026-12-19' });
     assert(result.complete, JSON.stringify(result.built.report.diffs));
     const fresh = await playInput(result.built.inputLog);
     assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
@@ -3572,7 +3568,7 @@ if (mine()) {
   assert.equal(observed.filter(l => l.startsWith('|-heal|p2a: Gengar|') && l.includes('[of] p1a: Milotic')).length, 3);
   const sets = sides.map(side => setsFromLog(observed, side, adv, { standIn: true, channel: 0 }).sets);
   const inf = await inferSpreads({ formatid: adv, observed, channel: 0, sets, known: [false, false],
-    playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-19' });
+    playerNames: ['A', 'B'], sampleSeed: 1, battleDate: '2026-12-19' });
   assert(inf.complete, JSON.stringify(inf.built.report.diffs));
   const fresh = await playInput(inf.built.inputLog);
   assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
@@ -3609,7 +3605,7 @@ if (mine()) {
     if (transfer) assert(observed.includes('|-heal|p2a: Comfey|75/100|[silent]'));
     const seen = setsFromLog(observed, 'p2', sv, { standIn: true, channel: 1 }).sets;
     const result = await inferSpreads({ formatid: sv, observed, channel: 1, sets: [teams[0], seen],
-      known: [true, false], playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: null });
+      known: [true, false], playerNames: ['A', 'B'], sampleSeed: 1, battleDate: null });
     assert(result.complete, JSON.stringify(result.built.report.diffs));
     const real = teams[1][0];
     assert(result.pokemon.find(p => p.id === 'p2:0').contains(real.evs, real.nature, real.ivs));
@@ -3642,7 +3638,7 @@ if (mine()) {
     const sets = sides.map((side, s) => known[s] ? teams[s] :
       setsFromLog(observed, side, formatid, { standIn: true, channel }).sets);
     const result = await inferSpreads({ formatid, observed, channel, sets, known,
-      playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: null });
+      playerNames: ['A', 'B'], sampleSeed: 1, battleDate: null });
     assert(result.complete, JSON.stringify(result.built.report.diffs));
     const fresh = await playInput(result.built.inputLog);
     assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[channel]).match);
@@ -3674,9 +3670,8 @@ if (mine()) {
     for (let n = 0; n < 10; n++) battle.makeChoices(n ? 'move 2' : 'move 1', 'move 1');
     const observed = extractChannelMessages(battle.log.join('\n'), [0])[0];
     battle.destroy();
-    const options = { formatid: adv, playerNames: ['A', 'B'], sampleSeed: 1, observed, channel: 0, threads: 1, maxProbes: 32 };
-    const initial = await reconstruct({ ...options, packedTeams: sets.map(t => Teams.pack(t)),
-      stopAtMismatch: true, fixedReadings: true, maxBacktracks: 0, maxDieBacktracks: 0, maxVariants: 4 });
+    const options = { formatid: adv, playerNames: ['A', 'B'], sampleSeed: 1, observed, channel: 0, maxProbes: 32 };
+    const initial = await reconstruct({ ...options, packedTeams: sets.map(t => Teams.pack(t)), maxVariants: 4 });
     assert.equal(initial.report.diffs[0].turn, turn);
     assert(initial.report.diffs[0].expected.startsWith('|-heal|'));
     const { built } = await searchReplay({ ...options, known: [true, true], sets });
@@ -3709,7 +3704,7 @@ if (mine()) {
   game.destroy();
   assert(observed.includes('|-damage|p1a: Aerodactyl|58/100'));
   const inf = await inferSpreads({ formatid: adv, observed, channel: 2, sets: [[guessed], teams[1]],
-    known: [false, true], playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-19' });
+    known: [false, true], playerNames: ['A', 'B'], sampleSeed: 1, battleDate: '2026-12-19' });
   assert(inf.complete, JSON.stringify(inf.built.report.diffs));
   assert(inf.pokemon.find(p => p.id === 'p1:0').contains(fullEvs(real.evs), real.nature, real.ivs));
   const fresh = await playInput(inf.built.inputLog);
@@ -3752,7 +3747,7 @@ if (mine()) {
   const [planted] = real.sets[0];
   const inf = await inferSpreads({ formatid: adv, observed: real.observed, channel: 0,
     sets: [[{ ...planted, nature: '', evs: fullEvs({}) }], real.sets[1]], known: [false, true],
-    playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-19' });
+    playerNames: ['A', 'B'], sampleSeed: 1, battleDate: '2026-12-19' });
   assert(inf.complete, JSON.stringify(inf.built.report.diffs));
   assert(inf.events.some(e => e.damage));
   // These identical displays come from different exact HP. Keep both
@@ -3844,8 +3839,8 @@ if (mine()) {
     const observed = extractChannelMessages(battle.log.join('\n'), [0])[0];
     battle.destroy();
     assert(observed.includes(`|-activate|p1b: ${drawer}|ability: ${ability}`));
-    const built = await reconstruct({ formatid, observed, channel: 0, packedTeams: teams, playerNames: ['A', 'B'], sampleSeed: 1, threads: 1,
-      maxProbes: 8, maxBacktracks: 0, maxDieBacktracks: 0, maxVariants: 1, stopAtMismatch: true, fixedReadings: true });
+    const built = await reconstruct({ formatid, observed, channel: 0, packedTeams: teams, playerNames: ['A', 'B'], sampleSeed: 1,
+      maxProbes: 8, maxVariants: 1 });
     assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   }
   console.log('PASS: a move drawn in by an ability was chosen for another target.');
@@ -4327,7 +4322,7 @@ if (mine()) {
       [{ species: 'Kingambit', ability: 'Defiant', moves: ['Iron Head'] }, { species: 'Oranguru', ability: 'Telepathy', moves: ['Instruct', 'Calm Mind'] }]], ['team 12', 'team 12'],
     [['move 1, move 1', 'move 1 2, move 2'], ['move 2, move 1', 'move 1 1, move 1 -1']], 0);
     assert.deepEqual(game.observed.filter(line => line.includes('|Iron Head|')).map(line => line.split('|')[4]), ['p1a: Sinistcha', 'p1b: Blissey', 'p1a: Sinistcha']);
-    const { report } = await reconstruct({ formatid: game.formatid, observed: game.observed, channel: 0, playerNames: ['A', 'B'], packedTeams: game.sets.map(team => Teams.pack(team)), sampleSeed: 1, threads: 1 });
+    const { report } = await reconstruct({ formatid: game.formatid, observed: game.observed, channel: 0, playerNames: ['A', 'B'], packedTeams: game.sets.map(team => Teams.pack(team)), sampleSeed: 1 });
     assert(report.complete, JSON.stringify(report.diffs[0]));
   }
   {
@@ -4335,7 +4330,7 @@ if (mine()) {
     const game = played('gen3ou', [[{ species: 'Gengar', ability: 'Levitate', nature: 'Modest', evs: { spa: 252 }, moves: ['Ice Punch'] }, { species: 'Blissey', ability: 'Natural Cure', moves: ['Protect'] }],
       [{ species: 'Breloom', ability: 'Effect Spore', evs: { hp: 4 }, moves: ['Protect', 'Growth'] }, { species: 'Magneton', ability: 'Sturdy', moves: ['Protect'] }]], ['move 1', 'move 2'], [], 0, '52,2,3,4');
     assert(game.observed.includes('|-status|p1a: Gengar|slp'));
-    const { report } = await reconstruct({ formatid: game.formatid, observed: game.observed, channel: 0, playerNames: ['A', 'B'], packedTeams: game.sets.map(team => Teams.pack(team)), sampleSeed: 1, threads: 1, maxProbes: 48 });
+    const { report } = await reconstruct({ formatid: game.formatid, observed: game.observed, channel: 0, playerNames: ['A', 'B'], packedTeams: game.sets.map(team => Teams.pack(team)), sampleSeed: 1, maxProbes: 48 });
     assert(report.complete, JSON.stringify(report.diffs[0]));
   }
   {
@@ -4346,7 +4341,7 @@ if (mine()) {
       ['team 123456', 'team 123456'], [['move 2, move 1', 'move 1, move 1'], ['move 1 1, move 1', 'move 2, move 1']], 0);
     const weak = checkedTeam(game.formatid, bird(0).map(set => ({ nature: 'Serious', item: '', ...set })), 'p1');
     const built = await reconstruct({ formatid: game.formatid, observed: game.observed, channel: 0, playerNames: ['A', 'B'], packedTeams: [weak, game.sets[1]].map(team => Teams.pack(team)),
-      sampleSeed: 23, threads: 1, maxProbes: 96, maxBacktracks: 0, maxDieBacktracks: 0, maxVariants: 4, stopAtMismatch: true, fixedReadings: true });
+      sampleSeed: 23, maxProbes: 96, maxVariants: 4 });
     const [{ expected, actual }] = built.report.diffs;
     assert.deepEqual([expected, actual.split('|', 3).join('|')], ['|-enditem|p2a: Flamigo|Focus Sash', '|-damage|p2a: Flamigo']);
   }
@@ -5255,7 +5250,7 @@ if (mine()) {
     ], ['move 1', 'move 1'], [['move 1', 'move 1']], 0, any ? '24,2,3,4' : undefined), [[swampert]] = readOff(game);
     assert.deepEqual(game.observed.flatMap(line => /^\|move\|(p.)/.exec(line)?.[1] || []), ['p1', 'p2', 'p1', 'p2']);
     Object.assign(swampert, { ability: 'Torrent', nature: 'Jolly', evs: { hp: 4, atk: 0, def: 0, spa: 0, spd: 252, spe: 252 }, moves: ['Growl'] });
-    const read = await inferSpreads({ ...game, sets: [[swampert], game.sets[1]], known: [false, true], threads: 1, battleDate: '2024-10-09' });
+    const read = await inferSpreads({ ...game, sets: [[swampert], game.sets[1]], known: [false, true], battleDate: '2024-10-09' });
     const [{ knowledge }] = JSON.parse(JSON.stringify(inferenceRecord(read, ['p1']))).pokemon;
     assert(read.complete);
     assert.equal(acceptsEVs(knowledge, { hp: 252 }, 'Relaxed', {}), any);
@@ -5329,7 +5324,7 @@ if (mine()) {
   let built;
   for (let round = 0; round < 12 && !built?.report.complete; round++) {
     built = await reconstruct({ formatid, observed, channel: 0, packedTeams: bare.map(team => Teams.pack(team)), playerNames: played.players.map(p => p.name),
-      sampleSeed: 1, threads: 1, maxProbes: 96, maxBacktracks: 3, maxDieBacktracks: 1, maxVariants: 8, stopAtMismatch: true, fixedReadings: true,
+      sampleSeed: 1, maxProbes: 96, maxVariants: 8,
       pins: built && { ...built.pins, variants: [] }, picks: built?.picks });
   }
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
@@ -6295,7 +6290,7 @@ assert.equal(roster[0].species, 'Swampert');
 assert.notEqual(toID(roster[1].name), toID(roster[0].name));
 assert.equal(roster[1].boxes.species, 'assumed');
 const advBuilt = await reconstruct({
-  formatid: adv, packedTeams: advTeams, playerNames: ['A', 'B'], observed: publicAdv, channel: 0, threads: 1,
+  formatid: adv, packedTeams: advTeams, playerNames: ['A', 'B'], observed: publicAdv, channel: 0,
 });
 assert(advBuilt.report.complete, JSON.stringify(advBuilt.report.diffs));
 assert(!advBuilt.inputLog.some(line => /^>p[12] team /.test(line)));
@@ -6351,7 +6346,7 @@ if (mine()) {
     const hiding = { ...openingTeams[0][0], nature: '', evs: {} };
     Object.defineProperty(hiding, 'boxes', { value: { ability: 'assumed', item: 'read' } });
     const result = await inferSpreads({ formatid, playerNames: ['A', 'B'], channel: 2, observed: log,
-      sets: [[hiding], openingTeams[1]], known: [false, true], threads: 1, maxTrials: 12 });
+      sets: [[hiding], openingTeams[1]], known: [false, true], maxTrials: 12 });
     assert(result.complete);
     const kept = result.equipment.get('p1:0').abilities;
     assert(kept.includes('Flash Fire'));
@@ -6387,7 +6382,7 @@ for (const formatid of ['gen9championsvgc2026regmd', 'gen9championsdoublesou']) 
   assert.deepEqual([moves[0], (boxes.standIns || []).includes('Focus Punch')], ['Focus Punch', false], formatid);
 }
 const cutShort = await reconstruct({
-  formatid: adv, packedTeams: interruptTeams, playerNames: ['A', 'B'], observed: interruptedLog, channel: 0, threads: 1,
+  formatid: adv, packedTeams: interruptTeams, playerNames: ['A', 'B'], observed: interruptedLog, channel: 0,
 });
 assert(cutShort.report.complete, JSON.stringify(cutShort.report.diffs));
 assert(cutShort.inputLog.includes('>p1 move pursuit') && cutShort.inputLog.includes('>p1 move focuspunch'));
@@ -6403,8 +6398,7 @@ async function checkReplay(example) {
   assert(replayFormat(formatid));
   const read = (log, channel) => sides.map(side => setsFromLog(log, side, formatid, { standIn: true, channel }).sets);
   const options = {
-    formatid, sets: read(lines, 0), playerNames: players, known: [false, false], observed: lines, channel: 0, battleDate,
-    threads: 1, sampleSeed: 1,
+    formatid, sets: read(lines, 0), playerNames: players, known: [false, false], observed: lines, channel: 0, battleDate, sampleSeed: 1,
   };
   const hidden = example.inference ? await inferSpreads(options) : await searchReplay(options);
   const { built } = hidden;
@@ -6555,7 +6549,7 @@ for (const [formatid, n, shown, why] of [
   const { built, work } = await searchReadings({
     formatid, observed, channel: 0, known: [false, false], playerNames: players.map(p => p.name),
     sets: sides.map(side => setsFromLog(observed, side, formatid, { standIn: true }).sets),
-    battleDate: PLANT_DATE, sampleSeed: 1, threads: 1,
+    battleDate: PLANT_DATE, sampleSeed: 1,
   });
   assert(built.report.complete, `${id}: ${JSON.stringify(built.report.diffs)}`);
   assert(work.rebuilds < 1000, `${id} took ${work.rebuilds} trials`);

@@ -29,8 +29,7 @@ export default async ({ played }) => {
     const rolls = rollsFor(model, read, built.dice, changed, sets, trainingFor(formatid));
     assert(rolls);
     const pins = { ...built.pins, turns: { ...built.pins.turns, ...rolls.turns }, subs: { ...built.pins.subs, ...rolls.subs } };
-    const after = await reconstruct({ ...other, packedTeams: changed.map(t => Teams.pack(t)), pins,
-      stopAtMismatch: true, fixedReadings: true, maxBacktracks: 0, maxDieBacktracks: 0 });
+    const after = await reconstruct({ ...other, packedTeams: changed.map(t => Teams.pack(t)), pins });
     assert(after.report.complete);
     assert.deepEqual(after.pins.subs, pins.subs);
   } finally { model.destroy(); }

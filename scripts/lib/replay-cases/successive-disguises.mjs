@@ -17,6 +17,6 @@ export default async ({ played }) => {
     ['switch 3', 'move 1'], ['switch 3', 'move 2']], 0);
   assert(game.observed.some(l => l.startsWith('|replace|p1a: Zoroark|')));
   const built = await reconstruct({ ...game, packedTeams: game.sets.map(team => Teams.pack(team)),
-    guessed: ['p1'], fixedReadings: true, stopAtMismatch: true, maxProbes: 100 });
+    guessed: ['p1'], maxProbes: 100 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };

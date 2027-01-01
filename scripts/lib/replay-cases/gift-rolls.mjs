@@ -12,7 +12,7 @@ export default async ({ played }) => {
     const turns = splitTurns(battleLines(game.observed));
     const slots = game.sets.map(([{ name }], s) => ({ s, i: 0, side: 'p' + (s + 1), name }));
     const replay = pins => reconstruct({ ...game, packedTeams: game.sets.map(team => Teams.pack(team)), pins,
-      maxProbes: 96, maxBacktracks: 0, maxDieBacktracks: 0, maxVariants: 4, stopAtMismatch: true, fixedReadings: true });
+      maxProbes: 96, maxVariants: 4 });
     return { turns, slots, replay, sets: game.sets };
   };
   const pairs = [

@@ -15,7 +15,7 @@ export default async ({ readOff, searchReplay }) => {
     b.makeChoices('move 1', 'move 1');
     const observed = extractChannelMessages(b.log.join('\n'), [0])[0].filter(l => !l.startsWith('|t:|'));
     assert(observed.some(l => l.includes('|Suicune, F|')));
-    const game = { formatid, observed, channel: 0, playerNames: ['A', 'B'], sampleSeed: 1, threads: 1 };
+    const game = { formatid, observed, channel: 0, playerNames: ['A', 'B'], sampleSeed: 1 };
     const tryAt = async battleDate => (await searchReplay({ ...game, battleDate,
       sets: readOff(game), known: [false, false], maxTrials: 5 })).built.report.complete;
     assert(await tryAt('2025-08-03T00:00:00.000Z'));

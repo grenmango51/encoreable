@@ -19,8 +19,7 @@ export default async ({ played }) => {
     ['move 3 1, switch 3', 'move 3 1, move 2'],
   ], 0);
   const play = (sets, maxVariants, prior) => reconstruct({ ...game, packedTeams: sets.map(t => Teams.pack(t)),
-    guessed: ['p1', 'p2'], picks: prior?.picks,
-    stopAtMismatch: true, maxBacktracks: 0, maxDieBacktracks: 0, maxVariants, maxProbes: 96, fixedReadings: true });
+    guessed: ['p1', 'p2'], picks: prior?.picks, maxVariants, maxProbes: 96 });
   const short = structuredClone(game.sets);
   short[0][0].moves.pop();
   const first = await play(short, 96);

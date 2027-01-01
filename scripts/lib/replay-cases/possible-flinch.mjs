@@ -16,6 +16,6 @@ export default async ({ played }) => {
   assert(game.observed.includes('|-start|p1b: Slowbro|Salt Cure'));
   assert(game.observed.includes('|cant|p1b: Slowbro|flinch'));
   const { report } = await reconstruct({ ...game, packedTeams: game.sets.map(team => Teams.pack(team)),
-    maxVariants: 4, maxProbes: 16, maxBacktracks: 0, maxDieBacktracks: 0, stopAtMismatch: true });
+    maxVariants: 4, maxProbes: 16 });
   assert(report.complete, JSON.stringify(report.diffs[0]));
 };

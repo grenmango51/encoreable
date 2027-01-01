@@ -31,7 +31,7 @@ import { battleLines, illusionStays, unmaskIllusion, unsettledStays } from '../p
 import { install } from '../rng-control.mjs';
 import {
   HP_FIELD, couldDisguise, disguisableStays,
-  identName, identSide, keepRules, reconstruct, sameButHp, sampler, setsIllusion, splitTurns, trialDisguises, unsettledDisguises, verifiedReplay,
+  identName, identSide, keepRules, sameButHp, setsIllusion, splitTurns, trialDisguises, unsettledDisguises, verifiedReplay,
 } from '../reconstruct.mjs';
 import { forcedBefore, illusionEntrances, illusionSheetsFromLog, sameSheet, setsFromLog, withPreviewed } from '../replay-source.mjs';
 import {
@@ -340,7 +340,8 @@ export async function searchReadings(options, { priorityPools = false } = {}) {
     }
     const doubts = { stays: open.filter(stay => !stay.proved && !forced.includes(stay.at)).map(stay => ({ ...stay, line: lines[stay.at], slot: lines[stay.at].split('|')[2].slice(0, 3) })), asked: new Map() };
     if (from) doubts.previous = from.trial;
-    const trial = await searchReplay({ ...options, forced, unmasked, sets: teams, doubts }, { priorityPools, opening: true });
+    const before = String(options.from?.built.forced || []) === String(forced) ? options.from : undefined;
+    const trial = await searchReplay({ ...options, from: before, forced, unmasked, sets: teams, doubts }, { priorityPools, opening: true });
     if (!trial) return;
     readings.push({ forced, trial, doubts, from, over: from && String(reach(from)) });
     // The same disguised move can fit two users but the damage only
@@ -423,8 +424,10 @@ export async function searchReadings(options, { priorityPools = false } = {}) {
       stay.at > at && lines[stay.at].split('|')[3]?.split(', ').includes(`tera:${type}`)));
     if (same.some(stay => stay.name !== identName(user))) for (const stay of same) marked.add(stay.at);
   }
-  if (marked.size > steady[0].length) await read([...marked].sort((a, b) => a - b));
-  if (!readings[0]?.trial.built.report.complete) await read(steady[0]);
+  const found = () => readings.some(r => r.trial.built.report.complete);
+  for (const forced of [options.from && (options.from.built.forced || []), marked.size > steady[0].length && [...marked].sort((a, b) => a - b), steady[0]]) {
+    if (forced && !found() && !tried.has(String(forced))) await read(forced);
+  }
   if (!readings.length && !tried.has('')) await read([]);
   if (!readings.length) return null;
   while (!furthest(readings).trial.built.report.complete && Date.now() < deadline) {
@@ -447,6 +450,18 @@ export async function searchReadings(options, { priorityPools = false } = {}) {
   return { ...trial, work, capped: readings.some(r => r.trial.capped),
     sets: trial.sets.map((team, s) => team.map((set, i) => set.boxes ?
       Object.defineProperty({ ...set }, 'boxes', { value: sets[s][i].boxes }) : set)) };
+}
+
+/**
+ * Choices and dice under which these two teams print the replay. `from` is a play of the battle to go
+ * on from, `{ sets, built }`, also one with other teams. What prints it all proves that the teams can have
+ * played it. Where none is found, nothing is proved.
+ */
+export async function rebuildTeams({ packedTeams, ...options }) {
+  const dex = Dex.forFormat(options.formatid), level = dex.formats.getRuleTable(dex.formats.get(options.formatid)).defaultLevel;
+  const sets = packedTeams.map(team => Teams.unpack(team).map(set => ({ ...set, level: set.level || level, evs: fullEvs(set.evs) })));
+  const { built, work, capped } = await searchReadings({ ...options, sets, known: [true, true] });
+  return { ...built, work, capped };
 }
 
 /**
@@ -4906,7 +4921,7 @@ function settleJointSupport(knowledge, joints, orders, stars = new Map()) {
 
 // What an inference spent, with that of every other one it ran.
 const tally = () => {
-  const work = { rounds: 0, rebuilds: 0, probes: 0, fallback: 0, backtracks: 0, dieBacktracks: 0, passes: 0 }, lost = [], limits = new Set();
+  const work = { rounds: 0, rebuilds: 0, probes: 0, passes: 0 }, lost = [], limits = new Set();
   const absorb = (res) => {
     for (const k of Object.keys(work)) work[k] += res.work[k] || 0;
     lost.push(...(res.lost || []));
@@ -4979,7 +4994,6 @@ async function readPlay(options) {
   const playback = options.playback || await (readings && !forced?.length ? searchReadings(options) : searchReplay(options));
   const { built, picks } = playback;
   Object.assign(work, playback.work, { rounds: 1 + (playback.work.rounds || 0) });
-  for (const limit of built.cost.limits) limits.add(limit);
   const settle = async (inputLog, knowledge, cache, record, beforeTurn) => {
     const counts = () => new Map([...knowledge].map(([id, kn]) => [id, spreadsLeft(kn)]));
     let readJoints = null;
@@ -5894,7 +5908,7 @@ export async function inferSpreads(options) {
  */
 export async function certifyRanges(inf, {
   formatid, sets, known, battleDate, usageFormat, playerNames, observed, channel = 1, sampleSeed = 1,
-  maxProbes = 600, threads, outside = false, onProgress = () => {},
+  maxProbes = 600, outside = false, onProgress = () => {},
 }) {
   const baseSets = inf.sets || sets;
   const sliders = new Map();
@@ -5910,7 +5924,6 @@ export async function certifyRanges(inf, {
   const snapshot = closed && closedUsageFor(formatid, battleDate, usageFormat);
   if (snapshot && hasIneligibleEquipment(baseSets, known,
     closedEquipmentCandidates(formatid, Dex.forFormat(formatid), snapshot, sets || baseSets))) return {};
-  const seed = sampler(sampleSeed ^ 0x5eed).seed();
   const tried = new Map();
   const signature = picks => JSON.stringify(picks.map(team => team.map(e => (e.nature ? [...STAT_IDS.map(s => e[s]), e.nature] : STAT_IDS.map(s => e[s])))));
   if (inf.complete) tried.set(signature(inf.picks), true);
@@ -5925,8 +5938,8 @@ export async function certifyRanges(inf, {
         return legal && Teams.pack(legal);
       });
       if (packedTeams.some(team => !team)) return false;
-      const built = await reconstruct({
-        formatid, packedTeams, playerNames, observed, channel, forced: inf.built.forced, seed, sampleSeed, maxProbes, maxBacktracks: 2, threads,
+      const built = await rebuildTeams({
+        formatid, packedTeams, playerNames, observed, channel, battleDate, sampleSeed, maxProbes, from: { sets: inf.sets, built: inf.built },
       });
       tried.set(sig, built.report.complete);
     }

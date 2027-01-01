@@ -70,8 +70,7 @@ export default async ({ played }) => {
     assert(Object.keys(retry.subs).length);
     assert(rows <= hits.length, String(rows));
     const after = await reconstruct({ ...other, seed: '1,2,3,6', packedTeams: changed.map(team => Teams.pack(team)),
-      pins: { ...replay.pins, turns: { ...replay.pins.turns, ...retry.turns }, subs: { ...replay.pins.subs, ...retry.subs } },
-      fixedReadings: true, maxBacktracks: 0, maxDieBacktracks: 0 });
+      pins: { ...replay.pins, turns: { ...replay.pins.turns, ...retry.turns }, subs: { ...replay.pins.subs, ...retry.subs } } });
     assert(after.report.complete, JSON.stringify(after.report.diffs[0]));
   } finally { model.destroy(); }
 };

@@ -18,12 +18,11 @@ import fs from './node/fs.js';
 import { usualSpreads } from '../../scripts/lib/inference/usage.mjs';
 import { freshSeed, trimPins, truncateAtTurn, inputLogLines } from '../../scripts/lib/truncate.mjs';
 import { battleLines, firstDivergence } from '../../scripts/lib/protocol.mjs';
-import { evidencePass } from '../../scripts/lib/inference/evidence.mjs';
-import { couldDisguise, reconstruct, suppliedHpProblems, unpackTeams, verifiedReplay } from '../../scripts/lib/reconstruct.mjs';
-import { combineGames, inferSpreads, inferenceRecord, itemClauseProblems } from '../../scripts/lib/inference/infer.mjs';
+import { couldDisguise, suppliedHpProblems, unpackTeams, verifiedReplay } from '../../scripts/lib/reconstruct.mjs';
+import { combineGames, inferSpreads, inferenceRecord, itemClauseProblems, rebuildTeams } from '../../scripts/lib/inference/infer.mjs';
 import usage from '../../scripts/fixtures/usage-spreads.json' with { type: 'json' };
 import {
-  BUDGET, FLAT, SPAN, STAT_IDS, freshKnowledge, pinKnowledge, canonicalNatureName, containsSpread, fullEvs, intersectKnowledge, legalSpread, maskKeys, packKnowledge, rangesOfValues, sameSpread,
+  BUDGET, SPAN, STAT_IDS, canonicalNatureName, containsSpread, fullEvs, intersectKnowledge, legalSpread, maskKeys, packKnowledge, rangesOfValues, sameSpread,
   spreadAt, spreadReachable, typicalSpread, unpackKnowledge, valuesOfKnowledge,
 } from '../../scripts/lib/inference/knowledge.mjs';
 import { baseFormat } from '../../scripts/lib/formats.mjs';
@@ -485,9 +484,8 @@ export async function reconstructReplay({ source: input, teams = [null, null], e
       }
       packedTeams = playerOptionsFromInputLog(built.inputLog).map(p => p.team);
     } else {
-      built = await reconstruct({
-        formatid: source.formatid, packedTeams, playerNames: source.players, observed, channel,
-        seed: null, seedPlan: null, sampleSeed, maxProbes, threads,
+      built = await rebuildTeams({
+        formatid: source.formatid, battleDate: source.battleDate, packedTeams, playerNames: source.players, observed, channel, sampleSeed, maxProbes,
       });
     }
     const seconds = (Date.now() - started) / 1000;
@@ -506,7 +504,7 @@ export async function reconstructReplay({ source: input, teams = [null, null], e
       seconds,
       report: {
         complete, turns: r.turns, verifiedThroughTurn: r.verifiedThroughTurn, verifiedOpening: proof.opening, winner: r.winner,
-        forcedDraws: r.forcedDraws, drawsSeen: r.drawsSeen, variantsUsed: r.variantsUsed, backtracks: r.backtracks,
+        forcedDraws: r.forcedDraws, drawsSeen: r.drawsSeen,
         notes: r.notes, diffs: r.diffs.slice(0, 3),
       },
       readOffLog,
@@ -901,53 +899,12 @@ export async function conditionReplay(inference, { id, evs, text }, { threads = 
 // A changed team sheet is expected; every battle event still has to match.
 const historyLines = log => battleLines(log).filter(l => !l.startsWith('|showteam|'));
 
-// The previous play supplies the positions. Ask the same evidence reader
-// used for inference which rolls fit the new stats, holding all other sets
-// fixed. Keep the simulator cache only while editing this exact branch.
-let lastEdit;
-async function repairRolls({ token, edited, observed, packedTeams, originalTeams, formatid }) {
-  // An EV has several values for one stat, and its evidence is read elsewhere.
-  if (trainingFor(formatid).evs) return null;
-  const dex = Dex.forFormat(formatid);
-  const knowledge = new Map();
-  // Use the simulator's normalized names, including formes.
-  const old = unpackTeams(originalTeams);
-  for (const [s, team] of unpackTeams(packedTeams).entries()) {
-    for (const [i, set] of team.entries()) {
-      const original = old[s][i];
-      // Showdown's validator fills a species' fixed gender on import.
-      original.gender ||= dex.species.get(original.species).gender;
-      if (couldDisguise(dex, set) || Teams.pack([{ ...set, evs: original.evs }]) !== Teams.pack([original])) return null;
-      const same = sameSpread(fullEvs(set.evs), fullEvs(original.evs));
-      const kn = freshKnowledge(set, same);
-      if (!same) pinKnowledge(kn, set.evs);
-      knowledge.set(`p${s + 1}:${i}`, kn);
-    }
-  }
-  if (lastEdit?.token !== token) lastEdit = { token, simCache: new Map() };
-  const pass = await evidencePass({
-    inputLog: token, observed, channel: 0, knowledge, exact: true, cache: new Map(), simCache: lastEdit.simCache,
-  });
-  if (!pass.cutoff && pass.recs.some(r => !r.keys.length || FLAT.some(stat => !r.flat[stat].includes(1)))) {
-    return { report: { complete: false, stop: 'incompatible with the other fixed sets' } };
-  }
-  if (!pass.rolls?.size) return null;
-  const lines = inputLogLines(edited);
-  lines.splice(lines.findIndex(l => l.startsWith('>player ')), 0, rng.atLine(Object.fromEntries(pass.rolls)));
-  return { proposal: lines };
-}
-
 export async function rebuildEdit(options) {
-  if (options.edited && options.maxProbes > 0) {
-    const repaired = await repairRolls(options);
-    if (repaired) return repaired;
-  }
-  const { inputLog, report } = await reconstruct(options);
+  const { inputLog, report } = await rebuildTeams(options);
   return { inputLog, report };
 }
 
-// A proposed dice repair gets exactly the same history check as the
-// original dice. Only a verified session can become a playable branch.
+// Only a verified session can become a playable branch.
 async function tryEdit(inputLog, battle, target, checkCurrent) {
   const probe = new Session();
   // Count every request, but only the last for each player will be sent.
@@ -992,7 +949,7 @@ async function tryEdit(inputLog, battle, target, checkCurrent) {
  * First try its recorded dice. If they no longer fit, ask the existing rebuild
  * to settle dice against the public history. An incomplete search proves nothing.
  */
-export async function editTeams(key, texts, token, { threads = 2, maxProbes = 4000, replaceable = [] } = {}, search = rebuildEdit) {
+export async function editTeams(key, texts, token, { maxProbes = 4000, replaceable = [] } = {}, search = rebuildEdit) {
   const s = session(key);
   const battle = s.battle;
   const unchanged = () => sessions.get(key) === s && !battle.ended && battle.inputLog.join('\n') === token;
@@ -1034,7 +991,7 @@ export async function editTeams(key, texts, token, { threads = 2, maxProbes = 40
     if (battle.turn < 2) return { ok: false, message: 'The edited teams did not reproduce team preview and the opening position. The original branch is unchanged.' };
     const options = {
       formatid: rulesOf(battle), packedTeams, playerNames: battle.sides.map(side => side.name),
-      observed: target, channel: 0, threads, maxProbes,
+      observed: target, channel: 0, maxProbes,
     };
     // A replacement on the bench can shift the draw indices before the
     // opening. Prefer the exact HP already on this branch when repairing
@@ -1048,23 +1005,14 @@ export async function editTeams(key, texts, token, { threads = 2, maxProbes = 40
       checkCurrent();
     }
     if (!built?.report.complete) {
-      built = await search({ ...options, token, edited, originalTeams: original.map(team => Teams.pack(team)) });
+      built = await search(options);
       checkCurrent();
     }
-    if (built.proposal) {
-      opened = await tryEdit(built.proposal, battle, target, checkCurrent);
-      if (!opened) {
-        built = await search(options);
-        checkCurrent();
-      }
-    }
-    if (!opened) {
-      if (!built.report.complete) return {
-        ok: false, message: `Could not verify the edited teams through turn ${battle.turn - 1} (search stopped: ${built.report.stop}). ` +
-          'This does not rule out the teams. The original branch is unchanged.',
-      };
-      opened = await branch(built.inputLog, battle.turn);
-    }
+    if (!built.report.complete) return {
+      ok: false, message: `Could not verify the edited teams through turn ${battle.turn - 1} (search stopped: ${built.report.stop}). ` +
+        'This does not rule out the teams. The original branch is unchanged.',
+    };
+    opened = await branch(built.inputLog, battle.turn);
   }
   if (!unchanged() || !ready()) {
     await close(opened.key);
@@ -1361,8 +1309,8 @@ async function verify(ctx, teams, search = true) {
       }
     } finally { s.stream.destroy(); }
     if (attempt || !search) break;
-    const built = await reconstruct({ formatid: ctx.formatid, packedTeams, playerNames: ctx.players,
-      observed: ctx.target, channel: ctx.channel, threads: 1, maxProbes: 600 });
+    const built = await rebuildTeams({ formatid: ctx.formatid, packedTeams, playerNames: ctx.players,
+      observed: ctx.target, channel: ctx.channel, maxProbes: 600 });
     if (!built.report.complete) break;
     lines = inputLogLines(built.inputLog);
   }

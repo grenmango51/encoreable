@@ -12,7 +12,6 @@ import * as inference from './inference/infer.mjs';
 import { freshKnowledge } from './inference/knowledge.mjs';
 import { simulatorLoadReport } from './oracle-choices.mjs';
 import { battleLines } from './protocol.mjs';
-import * as rebuild from './reconstruct.mjs';
 
 const require = createRequire(import.meta.url);
 const simulator = require.resolve('pokemon-showdown');
@@ -63,12 +62,9 @@ async function mockAudit() {
         complete: true, pokemon: [], joints: [], work: { events: 0 },
       };
     },
-  } });
-  mock.module(import.meta.resolve('./reconstruct.mjs'), { namedExports: {
-    ...rebuild,
-    async reconstructRecorded() {
+    async rebuildTeams() {
       if (++rebuilds === 2) require.cache[simulator].require(helper);
-      return { inputLog: null, attempts: 1, stop: 'fixture rebuild miss' };
+      return { report: { complete: false, stop: 'fixture rebuild miss' }, work: { probes: 1 } };
     },
   } });
 

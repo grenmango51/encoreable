@@ -34,7 +34,7 @@ export const played = (formatid, teams, lead, choices, channel, seed = '1,2,3,4'
   const inputLog = battle.inputLog.slice();
   battle.destroy();
   return { formatid, observed, channel, inputLog, sets: packed.map(team => Teams.unpack(team)), playerNames: ['A', 'B'],
-    sampleSeed: 1, threads: 1, battleDate: null };
+    sampleSeed: 1, battleDate: null };
 };
 // Both teams hidden, read off the log.
 export const readOff = game => sides.map(side => setsFromLog(game.observed, side, game.formatid, { standIn: true, channel: 0 }).sets);
@@ -42,7 +42,7 @@ export const readOff = game => sides.map(side => setsFromLog(game.observed, side
 export const parting = async options => {
   const packedTeams = hypotheses(options).teams.map((team, s) => Teams.pack(checkedTeam(options.formatid, team, sides[s], { trial: true })));
   const { report } = await reconstruct({ ...options, packedTeams, guessed: sides.filter((_, s) => !options.known[s]),
-    maxProbes: 96, maxVariants: 4, maxBacktracks: 0, maxDieBacktracks: 0, stopAtMismatch: true, fixedReadings: true });
+    maxProbes: 96, maxVariants: 4 });
   assert(!report.complete, 'the guess is not wrong');
   return report.diffs[0];
 };

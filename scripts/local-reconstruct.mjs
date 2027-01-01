@@ -62,8 +62,8 @@
  * announcing itself where the replay does not is ruled out, and the side is
  * inferred again under the next.
  *
- * Every source prints what its rebuild spent: rounds, rebuilds, probes and
- * backtracks (`inferSpreads`' `work`), and how many turns the evidence proved
+ * Every source prints what its rebuild spent: rounds, rebuilds and probes
+ * (`inferSpreads`' `work`), and how many turns the evidence proved
  * failed again on their own dice (its `warnings`), each named when there is
  * one source. `--counts <file>` holds those numbers between runs: each
  * source's differences against the counts the file has are printed as signed
@@ -81,12 +81,12 @@ import { createRequire } from 'module';
 
 import { battleLines } from './lib/protocol.mjs';
 import { listLogFiles, newestLogFile, posix as toPosix, writeReconstruction } from './lib/recordings.mjs';
-import { certifyRanges, combineGames, inferSpreads, inferenceRecord } from './lib/inference/infer.mjs';
+import { certifyRanges, combineGames, inferSpreads, inferenceRecord, rebuildTeams } from './lib/inference/infer.mjs';
 import { containsSpread, packedSpread, unpackKnowledge } from './lib/inference/knowledge.mjs';
 import { baseFormat, expandedFormat } from './lib/formats.mjs';
 import { closedPlayerView, closedUsageFor, formatGuesses, likelySpreads, outsideUsageFields, usualSpreads } from './lib/inference/usage.mjs';
 import { usageSpreads } from './lib/mimic.mjs';
-import { reconstruct, suppliedHpProblems, unpackTeams, verifiedReplay } from './lib/reconstruct.mjs';
+import { suppliedHpProblems, unpackTeams, verifiedReplay } from './lib/reconstruct.mjs';
 import {
   alignedTeam, bestOfFromLog, channelOf, chosenMoveLines, chosenMovesMissing, crossCheckLog, crossCheckSheet, loadSource, maxHpFromLog, sameSpecies, setsFromLog, setsFromSheet,
   playerOptionsFromInputLog, teamEvidence, teamsForSides, unreplayableChoices, withLogIdentity,
@@ -469,8 +469,9 @@ async function runOne({
     built = inference.built;
     packedTeams = playerOptionsFromInputLog(built.inputLog).map(p => p.team);
   } else {
-    built = await reconstruct({
+    built = await rebuildTeams({
       formatid: source.formatid,
+      battleDate: source.battleDate,
       packedTeams,
       playerNames: source.players,
       observed,
@@ -479,7 +480,6 @@ async function runOne({
       seedPlan,
       sampleSeed,
       maxProbes,
-      threads,
       onProgress: chatty,
     });
   }
@@ -499,7 +499,7 @@ async function runOne({
   const verdict = complete ? 'MATCH' : `PARTIAL (last verified turn opening ${proof.opening || 'none'})`;
   say(`  ${rung.toUpperCase()} ${label}`);
   say(`     ${verdict}  ${r.turns} turns  ${seconds}s  ` +
-      `forced ${r.forcedDraws}/${r.drawsSeen} draws  variants ${r.variantsUsed}  backtracks ${r.backtracks}`);
+      `forced ${r.forcedDraws}/${r.drawsSeen} draws`);
   say(`     input log replays to the same battle: ${selfConsistent ? 'yes' : 'NO'}`);
   if (accuracy && accuracy.readings) {
     say(`     opponent HP: ${accuracy.readings} readings, exact ${accuracy.exact} (${accuracy.exactPct}%), ` +
@@ -511,13 +511,13 @@ async function runOne({
         `so this battle is reproduced by forcing its draws rather than by matching choices.`);
   }
   const work = inference ? { ...inferenceWork, warnings: inferenceWarnings.length }
-    : { rebuilds: 1, probes: built.cost.probes, backtracks: built.cost.backtracks, dieBacktracks: built.cost.dieBacktracks };
+    : built.work;
   say(`     work: ${COUNTS.filter(([k]) => k in work).map(([k, name]) => `${name} ${work[k]}`).join(', ')}`);
   // Why the search ended, and every limit that cut it short on the way: an
   // answer reached past a limit is no proof that a bigger search finds nothing
   // more.
   const stop = inference ? inference.stop : r.stop;
-  const limits = inference ? [...inferenceLimits].sort() : built.cost.limits;
+  const limits = inference ? [...inferenceLimits].sort() : built.capped ? ['trials'] : [];
   say(`     stopped: ${stop}${limits.length ? `; limits hit: ${limits.join(', ')}` : '; no limit hit'}`);
   // A proved turn that failed again under its own dice and choices: the
   // evidence's guess does not fit its own proof. A whole suite prints only how
@@ -713,8 +713,7 @@ async function runOne({
  * `warnings`).
  */
 const COUNTS = [
-  ['rounds', 'rounds'], ['rebuilds', 'rebuilds'], ['fallback', 'fallback rebuilds'], ['probes', 'probes'],
-  ['backtracks', 'backtracks'], ['dieBacktracks', 'die backtracks'], ['warnings', 'warnings'],
+  ['rounds', 'rounds'], ['rebuilds', 'rebuilds'], ['probes', 'probes'], ['warnings', 'warnings'],
 ];
 
 /**
