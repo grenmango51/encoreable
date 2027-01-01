@@ -29,7 +29,7 @@ import { formatGuesses, formesShownAs, shownAbilities } from './inference/usage.
 import { blockedCopy, delayedEnergy, delayedTarget, inTodaysLines } from './older-logs.mjs';
 import { BLOCKED_ITEM, EXIT_NAME, revealedLeaving, BENCHED_NAME, keptName, SILENT_DELAY, delayWasSilent, SILENT_CHARGE, chargeWasSilent, DELAYED_ENERGY, EARLY_HINT, earlierHint, ONE_MORE, ROUNDED_DOWN, SECOND_IMMUNITY, secondImmunity, SHARE_FIRST, SILENT_FLASH, flashWasSilent, SILENT_GUARD, guardWasSilent } from './historical-printing.mjs';
 import { outOfOrder } from './shown-order.mjs';
-import { announcedMove, curedInOrder, illusionStays, permutations, unmaskIllusion, unsettledStays } from './protocol.mjs';
+import { announcedMove, curedInOrder, hpNumbers, illusionStays, permutations, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
 const require = createRequire(import.meta.url);
 const { Battle, Dex, Teams, TeamValidator, toID } = require('pokemon-showdown');
@@ -1034,9 +1034,11 @@ function callerNeedsMove(dex, formatid, callerName, moveName, queued = false) {
       const target = battle.getRandomTarget(user, active);
       if (queued && present) battle.queue.addChoice({ choice: 'move', pokemon: target, moveid: move.id });
       battle.sample = items => items.find(item => toID(item?.id ?? item) === move.id) ?? items[0];
-      const logged = battle.log.length;
+      // A called move can faint its user, dropping the active slot
+      // from its name before the callback returns.
+      const logged = battle.log.length, prefix = `|move|${user}|${move.name}|`;
       battle.singleEvent(queued ? 'TryHit' : 'Hit', active, {}, target, user, active);
-      return battle.log.slice(logged).some(line => line.startsWith(`|move|${user}|${move.name}|`)
+      return battle.log.slice(logged).some(line => line.startsWith(prefix)
         && line.includes(`|[from] move: ${caller.name}`));
     } catch {
       return false;
@@ -1405,7 +1407,7 @@ function beatUpOrder(formatid, dex, mons, size, lines, side) {
     const entry = kind === 'switch' || kind === 'drag';
     if (entry) shown.set(who, parseDetails(what));
     if (entry || kind === '-damage' || kind === '-heal') {
-      const [now, max = left.get(who)?.max] = token.split(' ')[0].split('/').map(Number);
+      const [now, max = left.get(who)?.max] = hpNumbers(token);
       if (use && kind === '-damage' && !own && !line.includes('|[from]')) {
         const { species, level } = shown.get(who), kept = [...screens], key = JSON.stringify([species, level, max, !!use.crit, kept]);
         if (!rolled.has(key)) rolled.set(key, beatUpRolls(formatid, dex, { species, level, max: max === 100 ? 0 : max }, !!use.crit, kept));

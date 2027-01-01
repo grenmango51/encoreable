@@ -268,6 +268,12 @@ export function heldBefore(lines, index) {
   if (heldHit(lines, index - count)) return count;
 }
 
+// The colour on a public percentage is evidence for replaying HP.
+// Only the numeric estimate used to order guesses can ignore it.
+export function hpNumbers(token) {
+  return token.split(' ')[0].replace(/(\/100)[gyr]$/, '$1').split('/').map(Number);
+}
+
 /**
  * How far the hits of a side's Beat Ups are from what a party that started in this
  * order deals: one by each member that has not fainted and has no status, in the order
@@ -317,7 +323,7 @@ export function beatUpOff(names, strengths, lines, side, scale = () => 1, screen
       use.able.shift();
       use.times = 1;
     } else if (enters || kind === '-damage' || kind === '-heal' || kind === '-sethp') {
-      const token = enters ? hp : what, [has, max] = token.split(' ')[0].split('/').map(Number), share = max ? 100 * has / max : 0;
+      const token = enters ? hp : what, [has, max] = hpNumbers(token), share = max ? 100 * has / max : 0;
       // A knockout, even one cut to leave 1 HP, only bounds the hit from below.
       if (use && who === use.target && kind === '-damage' && !line.includes('|[from]')) {
         const strength = strong.get(use.able.shift());

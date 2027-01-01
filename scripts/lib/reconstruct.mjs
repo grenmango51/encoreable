@@ -232,6 +232,11 @@ export function verifiedReplay(observed, replayed, details = false, full = repla
   } }) };
 }
 
+function leftSlot(lines, index, slot) {
+  return lines.slice(index + 1).some(l => l.startsWith('|swap|') ||
+    /^\|(?:switch|drag|replace|faint)\|/.test(l) && l.split('|')[2].startsWith(slot));
+}
+
 /**
  * What the players did in one turn, as far as a replay can show it.
  *
@@ -503,19 +508,26 @@ function recoverChargeTargets(plans) {
  * redirection. A lock can carry that choice over several turns.
  */
 function recoverRepeatedTargets(plans, segments) {
-  const last = new Map();
+  const last = new Map(), vacant = new Set();
   for (const [t, lines] of segments.entries()) {
     const instructed = new Set();
     for (const line of lines) {
       const [, kind, who, what, target] = line.split('|');
       if (kind === '-singleturn' && what === 'move: Instruct') instructed.add(who);
       if (['switch', 'drag', 'cant'].includes(kind)) instructed.delete(who);
-      if (['switch', 'drag'].includes(kind)) last.delete(who);
+      if (kind === 'faint') vacant.add(who?.slice(0, 3));
+      if (['switch', 'drag'].includes(kind)) {
+        vacant.delete(who?.slice(0, 3));
+        last.delete(who);
+      }
       if (kind !== 'move') continue;
       const action = Object.values(plans[t].actions).flat().find(x => x?.user === who && x.moveid === toID(what) && x.target === target);
       const before = last.get(who);
       if (!instructed.delete(who) && tagsOf(line).from !== 'lockedmove') last.set(who, action);
-      else if (before?.needsTarget && before.moveid === toID(what) && target?.includes(': ') && target.slice(0, 3) !== before.target?.slice(0, 3)) {
+      // A repeat can land elsewhere simply because the first hit
+      // knocked its target out. Keep the original target in that case.
+      else if (before?.needsTarget && before.moveid === toID(what) && target?.includes(': ') &&
+          !vacant.has(before.target?.slice(0, 3)) && target.slice(0, 3) !== before.target?.slice(0, 3)) {
         Object.assign(before, { aimed: target, landsOn: t });
       }
     }
@@ -4218,10 +4230,14 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     // reproduced, whatever the simulator is still waiting for.
     const divergence = lines => {
       const found = firstDivergence(wantHard, lines);
-      if (!found && plans[k].dragged) for (const { slot, actor, line } of plans[k].dragged) {
+      // Even if a later line differs, the matching entrance may have
+      // drawn the wrong teammate. Resolve that draw before fitting HP.
+      if (plans[k].dragged) for (const { slot, actor, line } of plans[k].dragged) {
+        const index = wantHard.indexOf(line);
+        if (index < 0 || found && (found.index <= index || leftSlot(lines, index, slot))) continue;
         const chosen = battle.getSide(identSide(slot)).active[identSlot(slot)];
         if (chosen && chosen.name !== identName(actor)) {
-          return { index: wantHard.indexOf(line), expected: actor, actual: slot + ': ' + chosen.name };
+          return { index, expected: actor, actual: slot + ': ' + chosen.name };
         }
       }
       const announced = abilityTurns.get(segments[k]);
@@ -5983,8 +5999,7 @@ function readTurns({ formatid, packedTeams, channel, guessed, forced, observed, 
       if (!line.startsWith('|drag|')) continue;
       const slot = line.split('|')[2].slice(0, 3);
       if (revealed[k][i] === line && !(planned && unmasked.disguises[identSide(slot)]?.length)) continue;
-      if (turn.slice(i + 1).some(l => l.startsWith('|swap|') ||
-          /^\|(?:switch|drag|replace|faint)\|/.test(l) && l.split('|')[2].startsWith(slot))) continue;
+      if (leftSlot(turn, i, slot)) continue;
       (fullPlans[k].dragged ||= []).push({ slot, actor: revealed[k][i].split('|')[2], line });
     }
   }
