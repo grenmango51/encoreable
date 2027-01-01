@@ -1,0 +1,66 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { fitHits, readHits } from '../inference/hit-fit.mjs';
+import { hypotheses, learnShares, unshownBy } from '../inference/replay-search.mjs';
+import { playedAgain } from '../inference/what-if.mjs';
+
+const { Battle, Dex, Teams } = createRequire(import.meta.url)('pokemon-showdown');
+const { extractChannelMessages } = createRequire(import.meta.url)('pokemon-showdown/dist/sim/battle.js');
+
+// Held to its own log a battle prints that log, and its own spreads put every hit and every order right. Each of these
+// has one thing in it that the reading once took for something else.
+const BATTLES = [
+  { why: 'An Encore gives the one it reaches another action to sort', formatid: 'gen9championsdoublesou', full: true, choices: [['move 1, move 1', 'move 1, move 1'], ['move 2 1, move 1', 'move 2, move 1']],
+    teams: [[{ species: 'Whimsicott', ability: 'Infiltrator', evs: { spe: 32 }, moves: ['Cotton Guard', 'Encore'] }, { species: 'Slowbro', ability: 'Oblivious', evs: { hp: 32 }, moves: ['Calm Mind'] }],
+      [{ species: 'Tyranitar', ability: 'Unnerve', evs: { hp: 32 }, moves: ['Protect', 'Dragon Dance'] }, { species: 'Metagross', ability: 'Clear Body', evs: { spe: 32 }, moves: ['Iron Defense'] }]] },
+  { why: 'Frisk names an item, which then is no line of that item', formatid: 'gen9doublesou', choices: [['move 1, move 1', 'move 1, move 1']],
+    teams: [[{ species: 'Landorus', ability: 'Sand Force', moves: ['Calm Mind'] }, { species: 'Furret', ability: 'Frisk', evs: { hp: 252 }, moves: ['Coil'] }],
+      [{ species: 'Camerupt', ability: 'Solid Rock', item: 'Life Orb', moves: ['Curse'] }, { species: 'Vigoroth', ability: 'Vital Spirit', item: 'Choice Scarf', evs: { spe: 252 }, moves: ['Bulk Up'] }]] },
+  { why: 'Trace names whom it copies, whose own ability comes later', formatid: 'gen9doublesou', choices: [['move 1, move 1', 'move 1, move 1']],
+    teams: [[{ species: 'Wo-Chien', ability: 'Tablets of Ruin', evs: { hp: 252 }, moves: ['Protect'] }, { species: 'Volcanion', ability: 'Water Absorb', moves: ['Protect'] }],
+      [{ species: 'Gardevoir', ability: 'Trace', item: 'Choice Scarf', evs: { spe: 252 }, moves: ['Calm Mind'] }, { species: 'Regidrago', ability: 'Dragon\'s Maw', moves: ['Protect'] }]] },
+  { why: 'The second to bring the same weather shows nothing, and only comes after the first', formatid: 'gen9doublesou', choices: [['move 1, move 1', 'move 1, move 1']],
+    teams: [[{ species: 'Ninetales-Alola', ability: 'Snow Warning', evs: { spe: 252 }, moves: ['Calm Mind'] }, { species: 'Basculin', ability: 'Reckless', moves: ['Agility'] }],
+      [{ species: 'Ninetales-Alola', ability: 'Snow Warning', evs: { spe: 4 }, moves: ['Calm Mind'] }, { species: 'Chi-Yu', ability: 'Beads of Ruin', evs: { spe: 252 }, moves: ['Nasty Plot'] }]] },
+  { why: 'Two as fast as one another that come in together are put in order by a draw', formatid: 'gen9doublesou', seeds: ['1,2,3,4', '1,2,3,5'], choices: [['move 1, move 1', 'move 1, move 1']],
+    teams: [[{ species: 'Rillaboom', ability: 'Grassy Surge', evs: { spe: 4 }, moves: ['Swords Dance'] }, { species: 'Carbink', ability: 'Sturdy', moves: ['Calm Mind'] }],
+      [{ species: 'Rillaboom', ability: 'Grassy Surge', evs: { spe: 4 }, moves: ['Swords Dance'] }, { species: 'Carbink', ability: 'Sturdy', moves: ['Calm Mind'] }]] },
+  { why: 'What a Life Orb costs comes after the hit that a berry weakened', formatid: 'gen9ou', choices: [['move 1', 'move 1']],
+    teams: [[{ species: 'Kingambit', ability: 'Defiant', item: 'Chople Berry', evs: { hp: 252, def: 252 }, moves: ['Swords Dance'] }],
+      [{ species: 'Breloom', ability: 'Technician', item: 'Life Orb', evs: { spe: 252 }, moves: ['Brick Break'] }]] },
+  { why: 'A Speed Swap gives each the Speed of the other', formatid: 'gen9nationaldex', choices: [['move 1', 'move 1'], ['move 2', 'move 1']],
+    teams: [[{ species: 'Alakazam', ability: 'Inner Focus', evs: { spe: 252 }, moves: ['Speed Swap', 'Calm Mind'] }], [{ species: 'Corviknight', ability: 'Pressure', evs: { spe: 4 }, moves: ['Bulk Up'] }]] },
+  { why: 'A weak hit is cut to fewer numbers than its share says', formatid: 'gen9ou', channel: 1, seeds: ['1,2,3,11', '1,2,3,12'], choices: [['move 1', 'move 1'], ['move 1', 'move 1'], ['move 1', 'move 1']],
+    teams: [[{ species: 'Arcanine-Hisui', ability: 'Rock Head', evs: { hp: 252, spd: 252 }, moves: ['Howl'] }],
+      [{ species: 'Salamence', ability: 'Intimidate', item: 'Life Orb', evs: { spa: 160 }, moves: ['Mud-Slap'] }]] },
+  { why: 'False Swipe leaves the last HP without a word of it', formatid: 'gen9ou', choices: Array(4).fill(['move 1', 'move 1']),
+    teams: [[{ species: 'Haxorus', ability: 'Mold Breaker', evs: { atk: 252, spe: 252 }, moves: ['False Swipe'] }],
+      [{ species: 'Barraskewda', ability: 'Propeller Tail', evs: { hp: 4 }, moves: ['Agility'] }]] },
+  { why: 'A chance can have a fraction', formatid: 'gen3ou', seeds: ['1,2,3,5', '1,2,3,7'], choices: Array(3).fill(['move 1', 'move 1']),
+    teams: [[{ species: 'Mawile', ability: 'Intimidate', evs: { hp: 252 }, moves: ['Mud-Slap'] }], [{ species: 'Tyranitar', ability: 'Sand Stream', moves: ['Rock Slide'] }]] },
+];
+
+export default async ({ played, bench }) => {
+  for (const { why, formatid, teams: shown, full, choices, channel = 0, seeds = ['1,2,3,4'] } of BATTLES) for (const seed of seeds) {
+    const teams = shown.map(team => (full ? [...team, ...bench] : team)), all = teams.map(team => `team ${team.map((_, i) => i + 1).join('')}`);
+    const game = played(formatid, teams, Dex.formats.getRuleTable(Dex.formats.get(formatid)).has('teampreview') ? all : [], choices, channel, seed);
+    const { inputLog, observed } = game, packed = game.sets.map(team => Teams.pack(team));
+    const sets = game.sets.map(team => team.map(set => ({ ...set, level: set.level || 100 })));
+    const { slots, training, turns, visible } = hypotheses({ formatid, known: [false, false], sets, observed });
+    const { log, pins } = await playedAgain({ built: { inputLog, pins: { subs: {} } } }, packed, visible, channel, true);
+    const lines = extractChannelMessages(log.join('\n'), [-1])[-1], shares = new Map();
+    // Where the hold put two as fast as one another in order, its dice go with the commands.
+    const ties = Object.entries(pins.subs).map(([at, face]) => `${at}=${face}`), dice = ties.length ? inputLog.toSpliced(1, 0, `>rng at ${ties.join(' ')}`) : inputLog;
+    learnShares(shares, lines, Dex.forFormat(formatid));
+    const read = await readHits({ sets, built: { inputLog: dice, pins, log: lines, held: true } }, slots, turns, channel, { turn: turns.length - 1, index: turns.at(-1).length }, {}, visible);
+    const still = text => text.filter(line => !line.startsWith('|t:|'));
+    assert.deepEqual(still(extractChannelMessages(read.log.join('\n'), [-1])[-1]), still(lines), why);
+    const model = new Battle({ formatid });
+    try {
+      const fit = fitHits(model, read.hits, sets, { training, near: true, steps: 0, fixed: () => true, ranks: read.ranks, paces: read.paces, chains: read.chains, splits: read.splits,
+        unshown: slot => unshownBy(formatid, sets[slot.s][slot.i], shares, slot, turns) });
+      assert.equal(fit.unfit + fit.unpaced + fit.length, 0, `${why}: ${JSON.stringify(fit.wrong.map(({ order, turn, index, whole }) => order || whole?.name || turns[turn][index]))}`);
+      assert(read.hits.length + read.paces.length, why);
+    } finally { model.destroy(); }
+  }
+};

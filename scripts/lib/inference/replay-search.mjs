@@ -388,9 +388,15 @@ export function unshownBy(formatid, set, shares, slot, turns) {
   const battle = new Battle({ formatid });
   const about = p => HP_FIELD[p[1]] && identSide(p[2]) === slot.side && identName(p[2]) === slot.name;
   const shown = [], names = [], times = [], gifts = [], afterEffect = [], tokens = new Map(), count = countCauses(battle.dex);
-  let before;
+  let before, body;
   for (const line of turns.flat()) {
     const p = line.split('|');
+    if (/^(?:switch|drag|replace|detailschange|-formechange)$/.test(p[1]) && identSide(p[2]) === slot.side && identName(p[2]) === slot.name) {
+      // A forme with more HP has another maximum, which is the one asked about (Terapagos).
+      const was = body;
+      body = battle.dex.species.get(p[3].split(',')[0]).baseStats.hp;
+      if (was && body !== was && !/^(?:switch|drag)$/.test(p[1])) for (const list of [shown, names, times, gifts, afterEffect]) list.length = 0;
+    }
     if (about(p)) {
       const left = shares.get(before);
       afterEffect.push(left !== undefined && p[1] === '-damage' && before.split('|')[2] === p[2] && left);
