@@ -30,7 +30,7 @@ export default async ({ played }) => {
   const model = new Battle({ formatid });
   try {
     for (const [set] of sets) set.level = 100;
-    const edits = fitHits(model, hits, sets, { training: trainingFor(formatid), fixed: () => false, health: true, chains, paces, steps: 512 });
+    const edits = fitHits(model, hits, sets, { training: trainingFor(formatid), fixed: () => false, chains, paces, steps: 512 });
     assert.equal(edits.unfit, 0);
     assert(edits.length);
     for (const { slot: { s, i }, patch } of edits) Object.assign(sets[s][i], patch);

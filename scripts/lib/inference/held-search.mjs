@@ -380,7 +380,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       const maxima = new Map(slots.filter(slot => slot.max && fullHp(sets[slot.s][slot.i]) === slot.max).map(slot => [slot, sets[slot.s][slot.i].evs.hp]));
       let patches;
       for (const [near, seed] of ways) {
-        const other = fitHits(model, read.hits, sets, { training, health: true, near, seed, brisk: true, unshown, maxima, gear, tastes, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
+        const other = fitHits(model, read.hits, sets, { training, near, seed, unshown, maxima, gear, tastes, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
           ranks: read.ranks, paces: read.paces, chains: read.chains, splits: read.splits });
         if (!patches || farOff(other) < farOff(patches)) patches = other;
         // Where no seed can leave fewer, the others need not be asked.

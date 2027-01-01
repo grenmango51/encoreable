@@ -24,7 +24,7 @@ export default async ({ played, bench, spare }) => {
   for (const [set] of sets) set.level = 50;
   try {
     const fit = fitHits(model, read.hits, sets, { training: trainingFor(formatid), fixed: () => false,
-      health: true, near: true, paces: read.paces });
+      near: true, paces: read.paces });
     assert.equal(fit.length, 1);
     for (const { slot, patch } of fit) Object.assign(sets[slot.s][slot.i], patch);
     const after = await reconstruct({ ...game, packedTeams: sets.map(team => Teams.pack(team)) });

@@ -47,7 +47,8 @@ export function holdAgain(battle, turns, channel, ties = false) {
  * `other` of what it gives says where an effect was made to choose the other of two stats, `at`
  * has the same amounts by the line of the replay, and `gaps` how much faster the first of two
  * was that the replay has act in that order (`after` has all that come before one). `covered` has the hits that a Substitute took, and
- * `sets` the HP it would have had where a move set it or where it came back in.
+ * `sets` the HP it would have had where a move set it or where it came back in. `singleEvent`
+ * is the one that answers by the HP they have.
  */
 export function holdTo(battle, sofar, channel, off, ties = false) {
   const naturals = Object.assign(new Map(), { other: new Set(), covered: new Map(), sets: new Map(), at: new Map(), gaps: new Map(), after: new Map() });
@@ -134,6 +135,7 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
     };
   }
   const { runEvent, singleEvent, eachEvent, speedSort, boost } = battle, { switchIn, getDamage } = battle.actions;
+  naturals.singleEvent = singleEvent;
   // What an effect raises after it compared stats (Download) goes by the spreads of those it read.
   battle.boost = function (boosts, target = this.event?.target, ...rest) {
     const [[stat, by] = [], ...more] = Object.entries(boosts), [, kind, who, other, times] = ahead().slice(0, 2).find(line => /^\|-(?:un)?boost\|/.test(line))?.split('|') || [];
@@ -147,16 +149,18 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
   // handler makes the same of it when one of those stats is far larger.
   battle.singleEvent = function (event, effect, state, user, target, move, ...rest) {
     const ask = () => singleEvent.call(this, event, effect, state, user, target, move, ...rest);
-    // So does one that only reaches a target with more HP than its user (Endeavor).
-    if (event === 'TryImmunity' && user?.hp && target?.hp) {
-      const own = ask(), line = ahead().find(line => /^\|-(?:immune|damage)\|/.test(line)), shown = line?.split('|')[2] === `${user}` ? !line.startsWith('|-immune|') : Boolean(own);
-      if (shown === Boolean(own)) return own;
-      const { hp } = target;
-      for (const other of [1, user.hp + 1]) {
-        target.hp = other;
-        try { const gives = ask(); if (Boolean(gives) === shown) return gives; } finally { target.hp = hp; }
+    // Whether one goes on at all can be up to the HP of its user and its target (Endeavor, Substitute).
+    if (event.startsWith('Try') && /\.hp\b/.test(String(effect?.[`on${event}`])) && user?.hp && ahead().length) {
+      const at = this.log.length, mons = [user, target].filter(mon => mon?.hp), line = ahead()[0];
+      const refused = /^\|-(?:immune|fail)\|/.test(line) && mons.some(mon => line.split('|')[2] === `${mon}`);
+      for (const [mon, as] of [[user, user.hp], ...mons.flatMap(mon => [[mon, 1], [mon, mon.maxhp]])]) {
+        const { hp } = mon;
+        mon.hp = as;
+        let gives;
+        try { gives = ask(); } finally { mon.hp = hp; }
+        if (refused === !(gives || gives === undefined)) return gives;
+        this.log.length = at;
       }
-      return own;
     }
     if (event !== 'ModifyMove' || !target || !move?.flags) return ask();
     const was = { ...move, flags: { ...move.flags } }, gave = ask(), [, shows] = /\|\[anim\] [^|]* (Physical|Special)(?:\||$)/.exec(ahead()[0]) || [];
@@ -248,7 +252,8 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
         const at = lines.findIndex(line => (shows.test(line) || stops(line)) && !/\[from\](?! ?lockedmove)/.test(line) && whose.some(name => line.replace(/^\|[^|]*/, '').startsWith(name)));
         return at < 0 ? Infinity : at;
       }, (x) => {
-        // What never shows comes after all that does.
+        // What never shows comes after all that does, but the action of one that is down already says nothing.
+        if (holderOf(x).fainted) return Infinity;
         const mon = holderOf(x), slot = `${mon.getSlot()}: `, at = lines.findIndex(line => line === `|faint|${mon}` || line.startsWith(`|-damage|${mon}|0`) || /^\|(?:drag|switch)\|/.test(line) && line.split('|')[2].startsWith(slot));
         return at < 0 ? lines.length : at;
       });
@@ -284,10 +289,15 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
       // Of two with the same effect on the field one can show nothing because the other came first.
       // Showdown prints bad poison as poison.
       const nameOf = effect => (effect?.id === 'tox' ? 'psn' : effect?.name);
-      // The lines about its holder that name nothing of what is put in order here.
-      const answers = x => lines.flatMap((line, i) => (line.startsWith('|-') && !line.endsWith('|[silent]') && line.split('|')[2] === `${holderOf(x)}` && !list.some(y => y.effect?.name && says(line, nameOf(y.effect))) ? [i] : []));
-      // What meets those that come in need not say its name (Toxic Spikes).
-      const meets = x => (x.state?.target?.pokemon && x.effect && !lines.some(line => line.includes(x.effect.name)) ? answers(x).find(at => !lines[at].includes('[from]')) ?? -1 : -1);
+      // The lines about its holder that name nothing of what is put in order here, nor are what an ability just said it raises.
+      const announced = i => /^\|-(?:un)?boost\|/.test(lines[i]) && lines.slice(0, i).findLast(line => !/^\|-(?:un)?boost\|/.test(line))?.endsWith('|boost');
+      const answers = x => lines.flatMap((line, i) => (line.startsWith('|-') && !line.endsWith('|[silent]') && !announced(i) && line.split('|')[2] === `${holderOf(x)}` && !list.some(y => y.effect?.name && says(line, nameOf(y.effect))) ? [i] : []));
+      // What meets those that come in need not say its name (Toxic Spikes), until somebody ends it.
+      const meets = x => {
+        if (!x.state?.target?.pokemon || !x.effect) return -1;
+        const named = lines.findIndex(line => line.includes(x.effect.name)), at = answers(x).find(i => !lines[i].includes('[from]')) ?? -1;
+        return named < 0 || at < named && !/^\|[^|]*\|p[12][a-d]: /.test(lines[named]) ? at : -1;
+      };
       const own = x => { const at = first(holderOf(x), nameOf(x.effect), x), bare = at < Infinity ? -1 : meets(x); return bare < 0 ? at : bare; }, same = x => Math.max(...list.filter(y => y !== x && y.effect?.id === x.effect?.id && holderOf(y) && holderOf(x)).map(own).filter(at => at < Infinity && !/^\|[^|]*\|p[12][a-d]: /.test(lines[at])));
       // All that its holder has at that point goes together, in the order it has by now. What shows of it tells where the rest was.
       const beside = x => {
@@ -295,8 +305,8 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
         const before = all.slice(0, k).findLast(shows), after = all.slice(k).find(shows);
         return before ? own(before) + 0.25 : after ? own(after) - 0.25 : Infinity;
       };
-      // It can print under another name (Perish Song), which is then the same one for all that have it. Or something else answers it (Poison Heal).
-      const shape = at => lines[at].split('|').toSpliced(2, 1).join('|').replace(/\|\d+(?:\/\d+)?[^|]*/, '');
+      // It can print under another name (Perish Song), which is then the same one for all that have it, whatever it counts. Or something else answers it (Poison Heal).
+      const shape = at => lines[at].split('|').toSpliced(2, 1).join('|').replace(/\|\d+(?:\/\d+)?[^|]*/, '').replace(/\d+/g, '');
       guessed.clear();
       place(list, alike, x => {
         const at = own(x), by = at < Infinity ? at : same(x) >= 0 ? same(x) + 0.5 : beside(x);

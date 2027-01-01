@@ -8,8 +8,7 @@ import { splitTurns } from '../reconstruct.mjs';
 const { Battle } = createRequire(import.meta.url)('pokemon-showdown');
 
 export default async ({ played, searchReplay }) => {
-  // The leads trade places between turns. Two more move choices
-  // were sorted at the same time but neither missed its place.
+  // The leads trade places between turns, so they are as fast as one another.
   const play = spe => played('gen9doublesou', [0, spe].map((speed, s) => [
     { species: 'Slowbro', ability: 'Regenerator', evs: { hp: 4, spe: speed }, moves: ['Calm Mind'] },
     s ? { species: 'Torkoal', ability: 'White Smoke', moves: ['Iron Defense'] } :
@@ -21,13 +20,12 @@ export default async ({ played, searchReplay }) => {
   const diff = { turn: 2, index: 0, expected: turns[2][0], actual: was[2][0] };
   assert.notEqual(diff.expected, diff.actual);
   const slots = trial.sets.flatMap((team, s) => team.map(({ name }, i) => ({ s, i, side: 'p' + (s + 1), name })));
-  const { paces, hits, reversed } = await readHits({ built: trial }, slots, turns, 0, diff);
-  assert.deepEqual(paces.filter(p => p.asked).map(p => [p.fast.slot, p.slow.slot]), [[slots[0], slots[2]]]);
-  assert.deepEqual(reversed.map(p => [p.fast.slot.s, p.slow.slot.s]), [[1, 0], [0, 1]]);
+  const { paces, hits } = await readHits({ built: trial }, slots, turns, 0, diff);
+  for (const [a, b] of [[0, 2], [2, 0]]) assert(paces.some(({ fast, slow }) => fast.slot === slots[a] && slow.slot === slots[b]));
   const { sets, formatid } = trial, model = new Battle({ formatid });
   try {
-    for (const [set] of sets) set.level = 100;
-    const fit = fitHits(model, hits, sets, { training: trainingFor(formatid), fixed: () => true, only: slots[2], paces: reversed, steps: 600 });
+    for (const set of sets.flat()) set.level = 100;
+    const fit = fitHits(model, hits, sets, { training: trainingFor(formatid), fixed: () => true, paces, steps: 600 });
     assert.equal(fit.unpaced, 0);
     for (const { slot, patch } of fit) Object.assign(sets[slot.s][slot.i], patch);
   } finally { model.destroy(); }

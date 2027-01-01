@@ -23,7 +23,7 @@ export default async ({ played }) => {
   const diff = { turn: 3, index, expected: after[3][index], actual: before[3][index] };
   assert.notEqual(diff.expected, diff.actual);
   const { hits } = await readHits({ built }, slots, after, 0, diff);
-  const hit = hits.find(h => h.key === `3|${index}`);
+  const hit = hits.find(h => h.key === `3|${index}` && h.target === slots[2]);
   assert.equal(hit?.raises.slot, slots[0]);
   assert(hit.takes[0] * hit.max > hit.top);
 };

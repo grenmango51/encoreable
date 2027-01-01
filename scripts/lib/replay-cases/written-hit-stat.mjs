@@ -24,6 +24,7 @@ export default async ({ played }) => {
   // An HP edit leaves the attack read after the stat change intact.
   const model = new Battle({ formatid });
   try {
+    for (const set of [...sets, ...other.sets].flat()) set.level = 100;
     const changed = [other.sets[0], sets[1]];
     const rolls = rollsFor(model, read, built.dice, changed, sets, trainingFor(formatid));
     assert(rolls);

@@ -26,7 +26,7 @@ export default async ({ played }) => {
   const model = new Battle({ formatid });
   try {
     for (const set of sets.flat()) set.level = 100;
-    const fit = (rows, steps = 0) => fitHits(model, rows, sets, { training: trainingFor(formatid), fixed: () => true, health: true, chains, steps });
+    const fit = (rows, steps = 0) => fitHits(model, rows, sets, { training: trainingFor(formatid), fixed: () => true, chains, steps });
     assert.equal(fit(hits).unfit, 0);
     // With these maxima each target alone can match the displayed
     // remainder, but the two targets need different whole numbers.

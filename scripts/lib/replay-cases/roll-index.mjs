@@ -58,7 +58,7 @@ export default async ({ played }) => {
   }
   const model = new Battle({ formatid });
   try {
-    const pins = rollsFor(model, { ...history, jointRolls: true }, replay.dice, sets, sets, trainingFor(formatid));
+    const pins = rollsFor(model, history, replay.dice, sets, sets, trainingFor(formatid));
     assert.deepEqual(pins?.subs, {});
     assert(asked && asked <= shares.length * ROLLS, String(asked));
     // Changing only HP reuses the transformations recorded on the
@@ -66,7 +66,7 @@ export default async ({ played }) => {
     for (const set of sets.flat()) set.level = 100;
     const changed = sets.map(team => team.map(set =>
       ({ ...set, evs: { ...set.evs, hp: 236 } })));
-    const retry = rollsFor(model, { ...history, jointRolls: true }, replay.dice, changed, sets, trainingFor(formatid));
+    const retry = rollsFor(model, history, replay.dice, changed, sets, trainingFor(formatid));
     assert(Object.keys(retry.subs).length);
     assert(rows <= hits.length, String(rows));
     const after = await reconstruct({ ...other, seed: '1,2,3,6', packedTeams: changed.map(team => Teams.pack(team)),

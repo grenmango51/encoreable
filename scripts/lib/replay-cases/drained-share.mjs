@@ -28,7 +28,7 @@ export default async ({ played }) => {
       const fit = (a, b) => {
         sets[0][0].evs.hp = a;
         sets[1][0].evs.hp = b;
-        return fitHits(model, hits, sets, { training: trainingFor(formatid), fixed: () => true, health: true, chains, splits, steps: 0 });
+        return fitHits(model, hits, sets, { training: trainingFor(formatid), fixed: () => true, chains, splits, steps: 0 });
       };
       assert.equal(fit(68, 116).unfit, 0);
       assert(fit(hp, other).unfit > 0);

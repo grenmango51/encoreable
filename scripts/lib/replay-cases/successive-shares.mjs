@@ -26,7 +26,7 @@ export default async ({ played }) => {
   sets[1][1].ivs.hp = 31;
   const model = new Battle({ formatid });
   try {
-    const fit = fitHits(model, hits, sets, { training: trainingFor(formatid), fixed: () => false, health: true, near: true,
+    const fit = fitHits(model, hits, sets, { training: trainingFor(formatid), fixed: () => false, near: true,
       chains, splits, steps: 512 });
     assert.equal(fit.unfit, 0);
     for (const { slot: { s, i }, patch } of fit) Object.assign(sets[s][i], patch);

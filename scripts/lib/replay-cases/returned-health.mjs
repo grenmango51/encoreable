@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
-import { readHits } from '../inference/hit-fit.mjs';
+import { createRequire } from 'node:module';
+import { fitHits, readHits } from '../inference/hit-fit.mjs';
 import { splitTurns } from '../reconstruct.mjs';
 import { battleLines } from '../protocol.mjs';
+import { trainingFor } from '../replay-teams.mjs';
+
+const { Battle } = createRequire(import.meta.url)('pokemon-showdown');
 
 export default async ({ played }) => {
   // The guessed item and smaller maximum fit the first two drains.
@@ -18,10 +22,13 @@ export default async ({ played }) => {
   assert.deepEqual(was.slice(0, 5), turns.slice(0, 5));
   assert.match(turns[5][index], /-damage.*Leech Seed/);
   const slots = guess.sets.flatMap((team, s) => team.map(({ name }, i) => ({ s, i, side: 'p' + (s + 1), name })));
-  const diff = { turn: 5, index, expected: turns[5][index], actual: was[5][index] };
-  const read = await readHits({ built: guess }, slots, turns, 0, diff);
-  const real = await readHits({ built: truth }, slots, turns, 0, diff);
-  const missed = read.missedHP('p1 Tornadus');
-  const max = r => r.lines.find(l => l.who === 'p1 Tornadus').max;
-  assert(missed(max(read)) > missed(max(real)));
+  const { formatid } = guess, model = new Battle({ formatid }), training = trainingFor(formatid);
+  const unfit = [];
+  for (const built of [guess, truth]) {
+    for (const set of built.sets.flat()) set.level = 100;
+    const { hits, chains } = await readHits({ built }, slots, turns, 0, { turn: 5, index });
+    unfit.push(fitHits(model, hits, built.sets, { training, fixed: () => true, chains, steps: 0 }).unfit);
+  }
+  model.destroy();
+  assert(unfit[0] > unfit[1], unfit.join());
 };

@@ -26,9 +26,9 @@ export default async ({ played }) => {
   const model = new Battle({ formatid }), training = trainingFor(formatid);
   try {
     for (const set of [...sets.flat(), ...trial.sets.flat()]) set.level = 100;
-    const fit = team => fitHits(model, read.hits, team, { training, fixed: () => true, health: true, chains: read.chains, steps: 0 });
+    const fit = team => fitHits(model, read.hits, team, { training, fixed: () => true, chains: read.chains, steps: 0 });
     assert(fit(trial.sets).unfit > 0);
     assert.equal(fit(sets).unfit, 0);
-    assert(rollsFor(model, { ...read, jointRolls: true }, [], sets, trial.sets, training));
+    assert(rollsFor(model, read, [], sets, trial.sets, training));
   } finally { model.destroy(); }
 };

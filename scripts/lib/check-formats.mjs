@@ -3859,7 +3859,7 @@ if (mine()) {
   const index = real.turns[4].indexOf(jab(real.turns[4]));
   const read = await readHits({ built: { inputLog: guess.inputLog } }, slots, real.turns, 0, { turn: 4, index });
   const model = new Battle({ formatid });
-  const fit = fitHits(model, read.hits, guessSets, { training, fixed: () => false, health: true, near: true,
+  const fit = fitHits(model, read.hits, guessSets, { training, fixed: () => false, near: true,
     paces: read.paces, chains: read.chains, splits: read.splits, seed: 1 });
   model.destroy();
   assert(fit.length, `the hit after a shared HP change stayed unfit: ${fit.unfit}`);
@@ -5711,7 +5711,7 @@ if (mine()) {
   const formatid = 'gen3ou', model = new Battle({ formatid }), validator = TeamValidator.get(formatid), training = { ...trainingFor(formatid), ivsOf: (set, stat) => legalIvs(validator, set, stat, 31) };
   const set = { species: 'Tyranitar', name: 'Tyranitar', level: 100, ability: 'Sand Stream', item: 'Leftovers', nature: 'Adamant', moves: ['Rock Slide', 'Hidden Power Bug'],
     evs: { hp: 252, atk: 252, def: 0, spa: 0, spd: 0, spe: 4 }, ivs: { hp: 29, atk: 30, def: 30, spa: 31, spd: 30, spe: 31 } }, slot = { s: 0, i: 0, side: 'p1', name: 'Tyranitar', max: null };
-  const found = fitHits(model, [], [[set], []], { training, fixed: () => true, health: true, chains: [{ slot, max: 402, body: 'Tyranitar', items: [] }], unshown: () => max => Number(max !== 404) });
+  const found = fitHits(model, [], [[set], []], { training, fixed: () => true, chains: [{ slot, max: 402, body: 'Tyranitar', items: [] }], unshown: () => max => Number(max !== 404) });
   const { evs, ivs } = found[0].patch, type = model.dex.getHiddenPower(ivs).type;
   model.destroy();
   assert.deepEqual([found.unfit, evs.hp, ivs.hp, type], [0, 252, 31, 'Bug'], JSON.stringify(found));
@@ -5722,7 +5722,7 @@ if (mine()) {
   const training = { ...base, ivsOf: (set, stat) => legalIvs(validator, set, stat, 31), settled: set => ({ ...set, ivs: ivsLeftOpen(validator, set, 31) || set.ivs }) };
   const highest = { hp: 31, atk: 31, def: 31, spa: 31, spd: 31, spe: 31 }, set = { species: 'Salamence', name: 'Salamence', level: 100, ability: 'Intimidate', item: 'Leftovers', nature: 'Adamant',
     moves: ['Dragon Dance', 'Hidden Power Flying'], evs: { hp: 64, atk: 252, def: 0, spa: 0, spd: 0, spe: 140 }, ivs: highest }, slot = { s: 0, i: 0, side: 'p1', name: 'Salamence', max: null };
-  const found = fitHits(model, [], [[set], []], { training, fixed: () => true, health: true, chains: [{ slot, max: 346, body: 'Salamence', items: [] }], unshown: () => max => Number(max !== 360) });
+  const found = fitHits(model, [], [[set], []], { training, fixed: () => true, chains: [{ slot, max: 346, body: 'Salamence', items: [] }], unshown: () => max => Number(max !== 360) });
   const { evs, ivs } = found[0].patch;
   model.destroy();
   assert.deepEqual([found.unfit, evs.hp, ivs], [0, 120, { hp: 30, atk: 30, def: 30, spa: 30, spd: 30, spe: 31 }], JSON.stringify(found));
@@ -5734,7 +5734,7 @@ if (mine()) {
   const formatid = 'gen9ou', validator = TeamValidator.get(formatid), training = { ...trainingFor(formatid), ivsOf: (set, stat) => legalIvs(validator, set, stat, 31) }, model = new Battle({ formatid });
   const set = { species: 'Raging Bolt', name: 'Raging Bolt', level: 100, ability: 'Protosynthesis', item: 'Leftovers', nature: 'Modest', moves: ['Thunderclap'], evs: { hp: 0, atk: 0, def: 0, spa: 252, spd: 4, spe: 252 } };
   const slot = { s: 0, i: 0, side: 'p1', name: 'Raging Bolt', max: null };
-  const all = Array.from({ length: 8 }, (_, seed) => fitHits(model, [], [[set], []], { training, fixed: () => true, health: true, seed, chains: [{ slot, max: 391, body: 'Raging Bolt', items: [] }], unshown: () => max => Number(max > 387) }));
+  const all = Array.from({ length: 8 }, (_, seed) => fitHits(model, [], [[set], []], { training, fixed: () => true, seed, chains: [{ slot, max: 391, body: 'Raging Bolt', items: [] }], unshown: () => max => Number(max > 387) }));
   model.destroy();
   for (const found of all) assert(!found.unfit && found[0].patch.ivs.hp === 20 && !validator.validateSet({ ...set, ...found[0].patch }, {}), JSON.stringify(found));
 }
@@ -5742,7 +5742,7 @@ if (mine()) {
 if (mine()) {
   const formatid = 'gen9ou', training = trainingFor(formatid), model = new Battle({ formatid }), slot = { s: 0, i: 0, side: 'p1', name: 'Tyranitar', max: null };
   const set = { species: 'Tyranitar', name: 'Tyranitar', level: 100, ability: 'Sand Stream', item: 'Leftovers', nature: 'Adamant', moves: ['Rock Slide'], evs: { hp: 246, atk: 252, def: 4, spa: 0, spd: 0, spe: 6 } };
-  const all = Array.from({ length: 20 }, (_, seed) => fitHits(model, [], [[set], []], { training, fixed: () => true, health: true, seed, chains: [{ slot, max: 402, body: 'Tyranitar', items: [] }], unshown: () => max => Number(max !== 404),
+  const all = Array.from({ length: 20 }, (_, seed) => fitHits(model, [], [[set], []], { training, fixed: () => true, seed, chains: [{ slot, max: 402, body: 'Tyranitar', items: [] }], unshown: () => max => Number(max !== 404),
     paces: [{ fast: { by: 1, value: 150 }, slow: { slot, by: 1, value: 159, species: 'Tyranitar' } }] }));
   model.destroy();
   for (const found of all) assert(!found.unpaced && Object.values(found[0].patch.ivs || {}).every(Number.isInteger), JSON.stringify(found));
@@ -5777,10 +5777,10 @@ if (mine()) {
   const [held, free] = [fit(), fit(read.paces)];
   // A maximum the caller sets stays, and the rest pays for it.
   const bulky = [[{ ...sets[0][0], evs: bare({ hp: 4, atk: 252, spe: 252 }) }], sets[1]];
-  const [{ patch: set }] = fitHits(model, read.hits, bulky, { training, fixed: () => true, health: true, paces: read.paces, maxima: new Map([[slots[0], 128]]) });
+  const [{ patch: set }] = fitHits(model, read.hits, bulky, { training, fixed: () => true, paces: read.paces, maxima: new Map([[slots[0], 128]]) });
   assert(set.evs.hp === 128 && Object.values(set.evs).reduce((sum, v) => sum + v) <= training.budget, JSON.stringify(set));
   // Where one maximum in 64 prints every line, it goes straight to that one though no hit names it.
-  const likely = { training, fixed: () => true, health: true, paces: read.paces, unshown: slot => max => Number(slot === slots[0] && max !== 361) };
+  const likely = { training, fixed: () => true, paces: read.paces, unshown: slot => max => Number(slot === slots[0] && max !== 361) };
   for (let seed = 1; seed <= 8; seed++) {
     const found = fitHits(model, read.hits, sets, { ...likely, seed, steps: 1500 }), { hp } = found.find(({ slot }) => slot === slots[0]).patch.evs;
     assert(hp === 152 && found.unfit === 0, `${seed}: ${hp} ${found.unfit}`);
@@ -5943,7 +5943,7 @@ for (const [formatid, name, teams, wrong, choices, seed] of [
   }
   // Nor does any line of theirs come off when the HP is followed from hit to hit.
   const model = new Battle({ formatid }), sets = teams.map((team, s) => checkedTeam(formatid, team.map(set => ({ nature: 'Serious', item: '', ...set })), sides[s]));
-  const { unfit } = fitHits(model, hits, sets, { training: trainingFor(formatid), fixed: () => false, health: true, chains, steps: 0 });
+  const { unfit } = fitHits(model, hits, sets, { training: trainingFor(formatid), fixed: () => false, chains, steps: 0 });
   model.destroy();
   assert(chains.length >= 1 && unfit === 0, `${name} ${unfit} of ${chains.length}`);
 }
@@ -5975,7 +5975,7 @@ if (mine()) {
   const { hits } = await readHits({ built: { inputLog: game.inputLog } }, slots, turns, 0, { turn: end, index: turns[end].length }), asked = new Set();
   assert(hits.length === 3 && hits.every(hit => hit.max === maxhp) && hpAt(game, brought, set, set.evs.hp) < maxhp, `${hits.length} ${maxhp}`);
   for (const hit of hits) { const { room } = hit.exact; hit.exact.room = max => { asked.add(max); return room(max); }; }
-  fitHits(game, hits, teams, { training, fixed: () => false, health: true });
+  fitHits(game, hits, teams, { training, fixed: () => false });
   assert(asked.has(maxhp) && asked.size > 5 && Math.min(...asked) === least, `${[...asked]} ${least}`);
   game.destroy();
 }
@@ -6017,7 +6017,7 @@ for (const [user, move] of [
     assert(hits.some(({ key, exact }) => key === hit.exact.of && exact), `${move} ${hit.exact.of}`);
   }
   // The real spread explains every line, and no other roll of the hit has to.
-  const pay = fitHits(model, hits, [[setOf(user.evs)], [{ species: 'Garchomp', level: 100, nature: 'Serious', evs: bare({ hp: 252, spd: 4 }) }]], { training, fixed: () => true, health: true, near: true, steps: 0 });
+  const pay = fitHits(model, hits, [[setOf(user.evs)], [{ species: 'Garchomp', level: 100, nature: 'Serious', evs: bare({ hp: 252, spd: 4 }) }]], { training, fixed: () => true, near: true, steps: 0 });
   model.destroy();
   assert.equal(pay.unfit, 0, JSON.stringify(real.turns.slice(1)));
 }
@@ -6070,7 +6070,7 @@ if (mine()) {
     const apart = read.chains.map(({ items, ...chain }) => ({ ...chain, items: items.map(({ meets, ...item }) => item) }));
     for (let a = 4; a <= 252; a += 16) for (let b = 4; b <= 252; b += 16) {
       const sets = real.sets.map((team, s) => team.map(set => ({ ...set, evs: { ...set.evs, hp: s ? b : a } })));
-      const [one, other] = [read.chains, apart].map(chains => !fit({ ...real, sets }, { ...read, chains }, { health: true, steps: 0 }).unfit);
+      const [one, other] = [read.chains, apart].map(chains => !fit({ ...real, sets }, { ...read, chains }, { steps: 0 }).unfit);
       assert(other || !one);
       if (a === 4 && b === 100) assert(one);
       counts[0] += one;
@@ -6089,7 +6089,7 @@ if (mine()) {
       const read = await real.read(), apart = read.chains.map(({ items, ...chain }) => ({ ...chain, items: items.map(({ ofRest, ...item }) => item) }));
       for (let a = 4; a <= 252; a += 8) for (let b = 4; b <= 252; b += 8) {
         const sets = real.sets.map((team, s) => team.map(set => ({ ...set, evs: { ...set.evs, hp: s ? b : a } })));
-        const [one, two] = [read.chains, apart].map(chains => !fit({ ...real, sets }, { ...read, chains }, { health: true, steps: 0 }).unfit);
+        const [one, two] = [read.chains, apart].map(chains => !fit({ ...real, sets }, { ...read, chains }, { steps: 0 }).unfit);
         assert(two || !one);
         if (a === hp && b === other) assert(one, `${a} ${b}`);
         counts[0] += one;
@@ -6111,7 +6111,7 @@ if (mine()) {
       const read = await readHits({ built: { inputLog: real.inputLog } }, slots, real.turns, 0, { turn: real.end, index: real.turns.at(-1).length });
       for (const hp of [0, 100, 252]) {
         const sets = real.sets.map(team => team.map(set => ({ ...set, evs: { ...set.evs, hp } })));
-        for (let seed = 1; seed <= 6; seed++) found += !fit({ ...real, sets }, read, { health: true, steps: 300, seed }).unfit;
+        for (let seed = 1; seed <= 6; seed++) found += !fit({ ...real, sets }, read, { steps: 300, seed }).unfit;
       }
     }
     assert(found >= 50, String(found));
@@ -6148,7 +6148,7 @@ if (mine()) {
     ], [[1, 1], [1, 1], [2, 0], [2, 0], [2, 1], [1, 0], [2, 0], [2, 1]].map(([n, other]) => [`move ${n}`, other ? 'move 1' : 'switch 2']),
     { bench: [{ species: 'Blissey', ability: 'Natural Cure', evs: { hp: 4 }, moves: ['Protect'] }] });
     const shown = ({ observed }) => observed.filter(line => /^\|(?:switch|-damage|-heal)\|p2a: Snorlax/.test(line)), real = play(hp), guess = play(252);
-    const [found] = fit(guess, await guess.read(real.turns), { health: true });
+    const [found] = fit(guess, await guess.read(real.turns));
     assert.deepEqual(shown(play(found?.patch.evs.hp ?? 252)), shown(real), `${hp} ${JSON.stringify(found)}`);
   }
   // What a Shell Bell gives goes by what the hit before it dealt: at the real spreads every line comes
@@ -6162,7 +6162,7 @@ if (mine()) {
       { species: 'Blissey', ability: 'Natural Cure', evs: { hp: 252, def: 252, ...other }, moves: ['Seismic Toss', 'Soft-Boiled', 'Endure'] },
     ], choices.map(both => both.map(n => `move ${n}`)));
     const real = play({}, {}), guess = play(one, other), read = await guess.read(real.turns);
-    const left = fit({ ...guess, sets: real.sets }, read, { health: true, steps: 0 }).unfit;
+    const left = fit({ ...guess, sets: real.sets }, read, { steps: 0 }).unfit;
     assert(!left && real.observed.some(line => /^\|-heal\|p1a: /.test(line)), `${user.species} ${left}`);
   }
   // Where few steps leave a hit wrong, it is put right by what costs the others the least.
@@ -6177,7 +6177,7 @@ if (mine()) {
       const slots = real.sets.flatMap((team, s) => team.map(({ name }, i) => ({ s, i, side: sides[s], name, max: null })));
       const read = await readHits({ built: { inputLog: real.inputLog } }, slots, real.turns, 0, { turn: real.end, index: real.turns.at(-1).length });
       const sets = real.sets.map(team => team.map(set => ({ ...set, nature: 'Serious', evs: bare({}) })));
-      for (let seed = 1; seed <= 6; seed++) found += !fit({ ...real, sets }, read, { health: true, near: true, steps: 60, seed }).unfit;
+      for (let seed = 1; seed <= 6; seed++) found += !fit({ ...real, sets }, read, { near: true, steps: 60, seed }).unfit;
     }
     assert(found >= 16, String(found));
   }
@@ -6197,7 +6197,7 @@ if (mine()) {
     const [slot, other] = guess.slots;
     other.pinned = true;
     const read = await guess.read(real.turns, { turn: 1, index, expected, actual });
-    assert(read.overtaken && read.paces.length === 1, JSON.stringify([expected, actual, read.paces]));
+    assert(read.paces.some(({ fast, slow }) => fast.slot === slot && slow.slot === other), JSON.stringify([expected, actual, read.paces]));
     const [was, found] = [fit(guess, read, { steps: 0 }), fit(guess, read)];
     assert(was.unpaced === 1 && found.unpaced === 0 && play(0, found.find(x => x.slot === slot).patch.evs.spe).turns[1][index] === expected, JSON.stringify([was, found]));
   }
@@ -6218,7 +6218,7 @@ if (mine()) {
       { species: 'Snorlax', ability: 'Thick Fat', item: 'Leftovers', evs: { hp }, moves: ['Curse'] },
     ], again(['move 1', 'move 1'], 4));
     const real = play(252), guess = play(96), read = await guess.read(real.turns);
-    const found = fit(guess, read, { health: true }), hp = found.find(x => x.slot === guess.slots[1])?.patch.evs.hp;
+    const found = fit(guess, read), hp = found.find(x => x.slot === guess.slots[1])?.patch.evs.hp;
     const shown = ({ turns }) => turns.flat().filter(line => /^\|-(?:damage|heal)\|/.test(line));
     assert.notDeepEqual(shown(guess), shown(real));
     assert.deepEqual([found.unfit, shown(play(hp ?? 96))], [0, shown(real)], `${move} ${hp}`);
@@ -6234,7 +6234,7 @@ if (mine()) {
     // Each has only the real maximum and the one asked for as likely ones.
     const maxima = new Map([[slots[0], 100], [slots[1], 40]]), other = play([100, 40]).maxima;
     const unshown = slot => max => Number(![real.maxima[slot.s], other[slot.s]].includes(max));
-    const at = [0, 1].map(steps => fit(guess, read, { health: true, maxima, unshown, ...(steps ? {} : { steps: 0 }) }));
+    const at = [0, 1].map(steps => fit(guess, read, { maxima, unshown, ...(steps ? {} : { steps: 0 }) }));
     const hp = slots.map(slot => at[1].find(x => x.slot === slot)?.patch.evs.hp);
     assert(at[0].unfit > 0 && at[1].unfit === 0 && hp.every(x => x === 252), JSON.stringify([at.map(x => x.unfit), hp]));
   }
@@ -6245,7 +6245,7 @@ if (mine()) {
       { species: 'Blissey', ability: 'Natural Cure', evs: { hp: hp[1], spa: 4 }, moves: ['Seismic Toss'] },
     ], [1, 3, 3, 2, 3, 2].map(n => [`move ${n}`, 'move 1']));
     const guess = play(100, 200), read = await guess.read(play(60, 252).turns);
-    for (const seed of [1, 2, 3]) assert.equal(fit(guess, read, { health: true, near: true, seed }).unfit, 0, `${seed}`);
+    for (const seed of [1, 2, 3]) assert.equal(fit(guess, read, { near: true, seed }).unfit, 0, `${seed}`);
   }
   // Half of what is left, taken once off all of it, is printed as 50% of an even maximum only.
   {
@@ -6253,7 +6253,7 @@ if (mine()) {
       { species: 'Snorlax', ability: 'Thick Fat', evs: { hp }, moves: ['Curse'] }], [['move 1', 'move 1']]);
     const guess = play(8), real = play(4), read = await guess.read(real.turns);
     assert.deepEqual([real, guess].map(x => x.maxima[1] % 2), [0, 1], JSON.stringify([real.maxima, guess.maxima]));
-    const at = [0, 1].map(steps => fit(guess, read, { health: true, ...(steps ? {} : { steps: 0 }) }).unfit);
+    const at = [0, 1].map(steps => fit(guess, read, { ...(steps ? {} : { steps: 0 }) }).unfit);
     assert(at[0] > 0 && at[1] === 0, JSON.stringify(at));
   }
   // A drain comes from the roll of its hit. At the guess one roll leads the Blissey from 90% to 79% and
@@ -6263,7 +6263,7 @@ if (mine()) {
     const play = (hp, spa, hp2, spd, n) => duel([{ species: 'Venusaur', ability: 'Overgrow', evs: { hp, spa, spe: 4 }, moves: ['Giga Drain'] },
       { species: 'Blissey', ability: 'Natural Cure', evs: { hp: hp2, spd, spe: 4 }, moves: ['Seismic Toss'] }], again(['move 1', 'move 1'], n));
     const real = play(84, 172, 116, 196, 2), guess = play(84, 132, 116, 224, 2), read = await guess.read(real.turns);
-    const at = [fit(real, await real.read(), { health: true, steps: 0 }), fit(guess, read, { health: true, steps: 0 }), fit(guess, read, { health: true })].map(x => x.unfit);
+    const at = [fit(real, await real.read(), { steps: 0 }), fit(guess, read, { steps: 0 }), fit(guess, read)].map(x => x.unfit);
     assert(at[0] === 0 && at[1] > 0 && at[2] === 0, JSON.stringify(at));
     const drains = (await play(84, 172, 116, 196, 5).read()).hits.filter(hit => hit.exact?.of).map(hit => hit.exact.amounts(1).map(x => new Set([x].flat()).size));
     assert(drains.length > 2 && drains.flat().every(n => n === 1), JSON.stringify(drains));
@@ -6275,7 +6275,7 @@ if (mine()) {
       { species: 'Raichu', ability: 'Lightning Rod', level: 40, evs: { hp: hp2, spa: 252 }, moves: ['Thunderbolt'] }], again(['move 1', 'move 1'], 3), { seed: '1,2,3,1' });
     const real = play(4, 4), guess = play(24, 48), read = await guess.read(real.turns);
     assert(real.turns.flat().includes('|-heal|p1a: Venusaur|81/100|[from] drain|[of] p2a: Raichu'));
-    const at = [fit(real, await real.read(), { health: true, steps: 0 }), fit(guess, read, { health: true, steps: 0 }), fit(guess, read, { health: true })].map(x => x.unfit);
+    const at = [fit(real, await real.read(), { steps: 0 }), fit(guess, read, { steps: 0 }), fit(guess, read)].map(x => x.unfit);
     assert(at[0] === 0 && at[1] > 0 && at[2] === 0, JSON.stringify(at));
   }
   // What a drain or a recoil takes off a Substitute that breaks is a share of the maximum HP of its
@@ -6285,7 +6285,7 @@ if (mine()) {
       { species: 'Palossand', ability: 'Water Compaction', evs: { hp, spe: 4 }, moves: ['Night Shade', 'Substitute'] }],
     [[1, 1], [1, 1], [1, 2], [2, 2], [2, 2], [2, 1]].map(both => both.map(n => `move ${n}`)));
     const real = play(252), guess = play(132), read = await guess.read(real.turns);
-    const at = [fit(real, await real.read(), { health: true, steps: 0 }), fit(guess, read, { health: true, steps: 0 }), fit(guess, read, { health: true })].map(x => x.unfit);
+    const at = [fit(real, await real.read(), { steps: 0 }), fit(guess, read, { steps: 0 }), fit(guess, read)].map(x => x.unfit);
     assert(at[0] === 0 && at[1] > 0 && at[2] === 0, `${move} ${JSON.stringify(at)}`);
   }
   // One passed on is a quarter of the one that made it (Shed Tail), whatever hit was shown before.
@@ -6294,7 +6294,7 @@ if (mine()) {
       { species: 'Cyclizar', ability: 'Regenerator', evs: { hp, spe: 4 }, moves: ['Protect', 'Shed Tail'] }],
     [['move 1', 'move 1'], ['move 1', 'move 2'], ['', 'switch 2'], ['move 2', 'move 1']], { formatid: 'gen9anythinggoes', bench: [{ ...behind, evs: { hp: 252 } }] });
     const real = play(252), guess = play(4), read = await guess.read(real.turns);
-    const at = [fit(real, await real.read(), { health: true, steps: 0 }), fit(guess, read, { health: true, steps: 0 }), fit(guess, read, { health: true })].map(x => x.unfit);
+    const at = [fit(real, await real.read(), { steps: 0 }), fit(guess, read, { steps: 0 }), fit(guess, read)].map(x => x.unfit);
     assert(at[0] === 0 && at[1] > 0 && at[2] === 0, `${behind.species} ${JSON.stringify(at)}`);
   }
   // An Alomomola whose Defense a Download found to be the lower one takes these hits from Choice Specs

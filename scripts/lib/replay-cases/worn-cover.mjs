@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
-import { readHits } from '../inference/hit-fit.mjs';
+import { createRequire } from 'node:module';
+import { fitHits, readHits } from '../inference/hit-fit.mjs';
 import { battleLines } from '../protocol.mjs';
 import { splitTurns } from '../reconstruct.mjs';
+import { trainingFor } from '../replay-teams.mjs';
+
+const { Battle } = createRequire(import.meta.url)('pokemon-showdown');
 
 export default async ({ played, parting, searchReplay }) => {
   // The first drain prints the same HP on two spreads. The second
@@ -17,17 +21,18 @@ export default async ({ played, parting, searchReplay }) => {
   const read = async (hp, own, spa, seed, prior = [2]) => {
     const { game, slots, turns, turn } = history(play(hp, own, spa, seed, prior), 2 + prior.length);
     const index = turns[turn].findIndex(x => x.includes('[from] drain'));
-    const { hits, lines } = await readHits({ built: game }, slots, turns, 0,
-      { turn, index, expected: turns[turn][index], actual: turns[turn][index] });
-    const heal = x => x.turn === turn && x.index === index;
-    return { game, slots, turns, turn, hit: hits.find(heal), healed: lines.find(heal)?.by };
+    return { game, turns, ...await readHits({ built: game }, slots, turns, 0, { turn, index }) };
   };
   const a = await read(60, 0, 0), b = await read(188, 60, 40);
   assert.deepEqual(a.turns.slice(0, 3), b.turns.slice(0, 3));
   assert.notDeepEqual(a.turns[3], b.turns[3]);
-  const ratio = b.hit.given.value / a.hit.given.value;
-  assert(!a.hit.exact.amounts(ratio).flat().includes(b.healed));
-  assert(a.hit.exact.amounts(ratio, [], 1, b.hit.max).flat().includes(b.healed));
+  const { formatid } = a.game, model = new Battle({ formatid }), training = trainingFor(formatid);
+  for (const set of [a, b].flatMap(({ game }) => game.sets.flat())) set.level = 100;
+  const unfit = ({ hits, chains }, sets) => fitHits(model, hits, sets, { training, fixed: () => true, chains, steps: 0 }).unfit;
+  const at = [a, b].map(read => [a, b].map(({ game }) => unfit(read, game.sets)));
+  model.destroy();
+  assert.deepEqual([at[0][0], at[1][1]], [0, 0], JSON.stringify(at));
+  assert(at[0][1] && at[1][0], JSON.stringify(at));
 
   // The first hit leaves the same 80% in both trials. The known
   // attacker's recoil distinguishes the exact HP after the first hit.

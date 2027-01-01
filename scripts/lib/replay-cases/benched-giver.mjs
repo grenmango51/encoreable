@@ -4,8 +4,8 @@ import { battleLines } from '../protocol.mjs';
 import { splitTurns } from '../reconstruct.mjs';
 
 export default async ({ played, searchReplay }) => {
-  // The recipient leaves at 15% and comes back at 15%. A guess at the
-  // donor's maximum fills it on return, but the replay leaves it short.
+  // The recipient leaves at 15% and comes back at 15%. Under a guess at the
+  // donor's maximum the heal would fill it, but the replay leaves it short.
   const play = hp => played('gen9ou', [
     [{ species: 'Hoopa-Unbound', ability: 'Magician', item: 'Heavy-Duty Boots', nature: 'Adamant',
       evs: { hp: 4, atk: 252 }, moves: ['Drain Punch', 'Knock Off'] },
@@ -21,8 +21,7 @@ export default async ({ played, searchReplay }) => {
   const read = built => readHits({ built }, slots, turns, 0, { turn: 4, index });
   const { lines, chains } = await read(full);
   const end = lines.at(-1), wanted = (await read(game)).lines.at(-1);
-  assert.equal(end.now, end.max);
-  assert(end.healed.amount > end.now - end.last.now);
+  assert(end.now < end.max && end.healed.amount > end.max - end.last.now);
   assert.equal(end.gift.slot, slots[1]);
   assert.equal(end.transfer(wanted.gift.max), wanted.by);
   assert.equal(chains.find(c => c.slot === slots[0]).items.at(-1).key, `4|${index}`);
