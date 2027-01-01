@@ -11,10 +11,10 @@ import { battleLines } from './protocol.mjs';
 
 const { extractChannelMessages } = createRequire(import.meta.url)('pokemon-showdown/dist/sim/battle.js');
 
-// The line that shows an action as it is taken. One that hurts itself in its confusion never names its move.
-const SHOWS = [[/switch$/, /^\|switch\|/], [/^terastallize$/, /^\|-terastallize\|/], [/^megaEvo/, /^\|-(?:mega|burst)\|/], [/^runDynamax$/, /^\|-start\|[^|]*\|(?:Dyna|Giganta)max/], [/^move$/, /^\|(?:move\||cant\||-activate\|[^|]*\|confusion\b)/]];
+// The line that shows an action as it is taken.
+const SHOWS = [[/switch$/, /^\|switch\|/], [/^terastallize$/, /^\|-terastallize\|/], [/^megaEvo/, /^\|-(?:mega|burst)\|/], [/^runDynamax$/, /^\|-start\|[^|]*\|(?:Dyna|Giganta)max/], [/^(?:beforeTurn|priorityCharge)Move$/, /^\|-singleturn\|/], [/^move$/, /^\|(?:move|cant)\|/]];
 const SOFT = /^\|(?:tier|rated|rule|showteam|teampreview)\b/;
-const ACTIONS = /^(?:move|switch|instaswitch|megaEvo.?|terastallize|runDynamax)$/;
+const ACTIONS = /^(?:move|beforeTurnMove|priorityChargeMove|switch|instaswitch|megaEvo.?|terastallize|runDynamax)$/;
 const holderOf = x => [x, x.pokemon, x.effectHolder].find(mon => mon?.getActionSpeed);
 const alike = (a, b) => (a.order || 0) === (b.order || 0) && (a.priority || 0) === (b.priority || 0);
 
@@ -100,7 +100,8 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
     };
     const next = (kind, within = 1) => ahead().slice(0, within).find(line => line.startsWith(`|${kind}|${mon}|`));
     mon.damage = function (amount, ...rest) {
-      const hp = amount > 0 && this.hp ? nearest(this, next('-damage'), Math.max(this.hp - Math.trunc(amount), 0)) : undefined;
+      // A hit for nothing still shows how much it took where that went by the HP of both, but not where something took it all (Disguise).
+      const line = next('-damage'), hp = this.hp && line && (amount > 0 || amount === 0 && hpOf(line) !== shown(this, this.hp)) ? nearest(this, line, Math.max(this.hp - Math.trunc(amount), 0)) : undefined;
       if (hp === undefined) return damage.call(this, amount, ...rest);
       const own = raised?.mon === this ? raised.value : amount;
       raised = null;
@@ -146,6 +147,17 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
   // handler makes the same of it when one of those stats is far larger.
   battle.singleEvent = function (event, effect, state, user, target, move, ...rest) {
     const ask = () => singleEvent.call(this, event, effect, state, user, target, move, ...rest);
+    // So does one that only reaches a target with more HP than its user (Endeavor).
+    if (event === 'TryImmunity' && user?.hp && target?.hp) {
+      const own = ask(), line = ahead().find(line => /^\|-(?:immune|damage)\|/.test(line)), shown = line?.split('|')[2] === `${user}` ? !line.startsWith('|-immune|') : Boolean(own);
+      if (shown === Boolean(own)) return own;
+      const { hp } = target;
+      for (const other of [1, user.hp + 1]) {
+        target.hp = other;
+        try { const gives = ask(); if (Boolean(gives) === shown) return gives; } finally { target.hp = hp; }
+      }
+      return own;
+    }
     if (event !== 'ModifyMove' || !target || !move?.flags) return ask();
     const was = { ...move, flags: { ...move.flags } }, gave = ask(), [, shows] = /\|\[anim\] [^|]* (Physical|Special)(?:\||$)/.exec(ahead()[0]) || [];
     if (!shows || shows === move.category) return gave;
@@ -231,7 +243,9 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
         const mon = holderOf(x), [out, shows] = SHOWS.find(([choice]) => choice.test(x.choice)), slot = `|${mon.getSlot()}: `;
         // One in disguise can drop it before it acts.
         const real = lines.find(line => line.startsWith(`|replace${slot}`)), whose = out.test('switch') ? [slot] : [`|${mon}|`, ...real ? [`|${real.split('|')[2]}|`] : []];
-        const at = lines.findIndex(line => shows.test(line) && !/\[from\](?! ?lockedmove)/.test(line) && whose.some(name => line.replace(/^\|[^|]*/, '').startsWith(name)));
+        // What comes before a move can stop it without a word of it (confusion, Bide).
+        const stops = line => x.choice === 'move' && line.startsWith('|-activate|') && this.dex.conditions.get(line.split('|')[3]?.replace(/^move: /, '')).onBeforeMove;
+        const at = lines.findIndex(line => (shows.test(line) || stops(line)) && !/\[from\](?! ?lockedmove)/.test(line) && whose.some(name => line.replace(/^\|[^|]*/, '').startsWith(name)));
         return at < 0 ? Infinity : at;
       }, (x) => {
         // What never shows comes after all that does.

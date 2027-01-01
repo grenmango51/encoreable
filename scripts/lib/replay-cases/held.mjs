@@ -20,6 +20,11 @@ export default async () => {
     ['gen9championsdoublesou:dev:15', 'an action that never shows comes after all that do'],
     ['gen3ou:dev:17', 'so does one whose user a switch of its own took out'],
     ['gen9championsbssregmd:dev:5', 'one that hurts itself in its confusion never names its move'],
+    ['gen3ou:dev:186', 'nor does one that bides its time'],
+    ['gen3ou:dev:145', 'who begins to focus first is a matter of Speed'],
+    ['gen9championsou:dev:168', 'whether an Endeavor reaches its target goes by the HP of both'],
+    ['gen9championsnationaldex:dev:162', 'and it can do as little as 1'],
+    ['gen9championsnationaldex:dev:176', 'but a Disguise takes all of a hit'],
     ['gen9doublesou:dev:7', 'a count of Perish Song names no Perish Song'],
     ['gen9ou:dev:22', 'Poison Heal answers the poison'],
     ['gen9championsdoublesou:dev:22', 'a half that is marked stays on its side'],
@@ -36,6 +41,9 @@ export default async () => {
     const others = recipe.sides.map(team => team.map(set => ({ ...set, nature: rng.sample(natures), evs: randomSpread(rng, budget, cap) })));
     const again = (team, want, held) => playedAgain({ built: { inputLog, pins: { subs: {} } } }, team.map(x => Teams.pack(x)), want, 0, held);
     const want = linesOf((await again(recipe.sides, [], false)).log);
-    for (const teams of [recipe.sides, others]) assert.deepEqual(linesOf((await again(teams, want, true)).log), want, `${id}: ${why}`);
+    for (const teams of [recipe.sides, others]) {
+      const got = linesOf((await again(teams, want, true)).log).flat(), parts = got.findIndex((line, i) => line !== want.flat()[i]);
+      assert(parts < 0 && got.length === want.flat().length, `${id}: ${why}. ${want.flat()[parts]} / ${got[parts]}`);
+    }
   }
 };
