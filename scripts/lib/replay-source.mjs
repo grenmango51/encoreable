@@ -28,6 +28,7 @@ import { abilitiesByStatus, broughtForward, completeRoster, eventIVsWhenPlayed, 
 import { formatGuesses, formesShownAs, shownAbilities } from './inference/usage.mjs';
 import { blockedCopy, delayedEnergy, delayedTarget, inTodaysLines } from './older-logs.mjs';
 import { BLOCKED_ITEM, EXIT_NAME, revealedLeaving, BENCHED_NAME, keptName, SILENT_DELAY, delayWasSilent, SILENT_CHARGE, chargeWasSilent, DELAYED_ENERGY, EARLY_HINT, earlierHint, DISGUISED_HINT, disguisedHint, ONE_MORE, ROUNDED_DOWN, SECOND_IMMUNITY, secondImmunity, SHARE_FIRST, SILENT_FLASH, flashWasSilent, SILENT_GUARD, guardWasSilent } from './historical-printing.mjs';
+import { LAST_DELAY, lastDelay } from './historical-printing.mjs';
 import { outOfOrder } from './shown-order.mjs';
 import { announcedMove, curedInOrder, hpNumbers, illusionStays, permutations, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
@@ -288,6 +289,7 @@ export function formatWhenPlayed(formatid, lines, id = '', uploadtime) {
     ...(earlierHint(lines, date) ? [toID(EARLY_HINT)] : []),
     ...(disguisedHint(lines, date) ? [toID(DISGUISED_HINT)] : []),
     ...(delayWasSilent(lines, date) ? [toID(SILENT_DELAY)] : []),
+    ...(lastDelay(lines, date) ? [toID(LAST_DELAY)] : []),
     ...(date >= Date.UTC(2025, 2, 9) && date < Date.UTC(2025, 2, 15) &&
       lines.some(l => /^\|-activate\|[^|]+\|item: [^|]+\|\[blocked\]$/.test(l)) ? [toID(BLOCKED_ITEM)] : []),
     ...(chargeWasSilent(lines, date) ? [toID(SILENT_CHARGE)] : []),
