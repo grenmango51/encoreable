@@ -4652,6 +4652,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     const guessedHeal = (slot, sets) => slot?.items.length && !slot.pinned &&
       validator.dex.items.get(sets[slot.s][slot.i].item).onTryHeal;
+    // The ability that fitted the hits can expose an earlier
+    // secondary. Keep the fit while trying protection from an item.
+    const protectAfterFit = (trial, start) => {
+      if (done()) return false;
+      const holder = shownBy(String(difference(trial).actual).split('|')[2]);
+      return holder && trial.sets[holder.s][holder.i].ability !== start.sets[holder.s][holder.i].ability &&
+        trySparing(trial, [], start);
+    };
     const chase = async (from = [{ trial: best, moved: [] }]) => {
       if (!from.length) return false;
       const begun = trials(), limit = begun + (from[0].moved.length ? 160 : 320) * budgetScale;
@@ -4674,6 +4682,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (better(trial.score, next.score)) next = trial;
         if (further()) return true;
         if (readable(trial)) made.push({ trial, moved });
+        else if (await protectAfterFit(trial, best)) return true;
         // Right about this hit, it can uncover what another item or ability told of there.
         const { actual, turn, index } = difference(trial);
         if (Number.isFinite(trial.score[2]) || turn !== diff.turn || index !== diff.index || uncovered.has(actual)) return false;
@@ -8014,6 +8023,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (better(played.score, next.score)) next = played;
           if (further()) return played;
           if (readable(played)) return solveHits(played);
+          if (await protectAfterFit(played, start)) return next;
           // Fitting the hits can cost one of the two its Speed item.
           // Try restoring that order through the other holder instead.
           const pair = actorsOf(difference(played));
