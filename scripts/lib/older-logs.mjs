@@ -1074,7 +1074,11 @@ function bitten(lines) {
     const changed = foe && previous.target === target && between.find(l => l.startsWith(`|-terastallize|${target}|`));
     if (foe ? previous.target === target && !changed : previous.target !== target) continue;
     if (!foe && !between.some(l => ENTERED.test(l) || l.startsWith('|faint|'))) continue;
-    if (between.some(l => l !== changed && (EVOLVED.test(l) || /^\|(?:switch|drag|replace|swap|faint|-formechange)\|/.test(l) ||
+    // The second foe can enter the other slot after the first hit.
+    // Only the user carried a hold across that entrance.
+    const arrival = foe && previous.target?.slice(0, 3) !== target?.slice(0, 3) &&
+      between.findLast(l => ENTERED.test(l) && l.split('|')[2] === target);
+    if (between.some(l => l !== changed && l !== arrival && (EVOLVED.test(l) || /^\|(?:switch|drag|replace|swap|faint|-formechange)\|/.test(l) ||
         /\|(?:typechange|typeadd|trapped)(?:\||$)/.test(l)) && [user, target].includes(l.split('|')[2]))) continue;
     earlier.delete(user);
     told.set(at, foe ? [lines[previous.at], lines[at]] : [lines[at], lines[previous.at]]);
