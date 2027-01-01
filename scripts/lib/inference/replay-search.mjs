@@ -5957,7 +5957,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const refitShare = async (read, end) => {
       const dealt = end.shared?.dealt, target = dealt?.slot, user = end.slot;
       if (!training.evs || !target || !user || target === user || [target, user].some(x => x.pinned || x.max)) return false;
-      if (!(end.shared.sign * (parseFloat(want[3]) - parseFloat(got[3])) > 0)) return false;
+      const change = parseFloat(want[3]) - parseFloat(got[3]);
+      // A smaller target can pay for a smaller drain, but only if
+      // something softens the hit. Try the opposite HP endpoints
+      // with an item on the defence Showdown read, then refit both.
+      const defence = end.shared.hit.reads[1];
+      if (end.shared.sign > 0 && change < 0 && target.items.length && defence?.slot === target) {
+        const key = 'onModify' + validator.dex.stats.shortNames[defence.stat], set = best.sets[target.s][target.i];
+        const maxima = new Map([[target, 0], [user, training.cap]]);
+        for (const item of validator.dex.items.all()) {
+          if (!item[key] || item.name === set.item || !canHold(validator, set, item)) continue;
+          if (done() || await refitHeld([target], item.name, { maxima })) return true;
+        }
+      }
+      if (!(end.shared.sign * change > 0)) return false;
       const previous = read.hits.filter(h => h.target === target && h.source && h.source !== user && h.turn < end.turn)
         .map(h => h.source);
       const by = previous.find((slot, i) => !slot.pinned && slot.items.length && slot.abilities.length > 1 && previous.indexOf(slot) !== i);
