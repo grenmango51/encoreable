@@ -22,7 +22,13 @@ const playedBefore = (lines, date) => {
 const beforeMoving = (lines, at, user) => {
   const first = [`|-activate|${user}|confusion`, `|-end|${user}|confusion`, `|-activate|${user}|move: Attract|`,
     `|-curestatus|${user}|slp|[msg]`, `|-curestatus|${user}|frz|[msg]`, `|-curestatus|${user}|frz|[from] move: `, `|-formechange|${user}|Aegislash`, `|-prepare|${user}|Chilly Reception|[premajor]`];
-  while (first.some(start => lines[at - 1]?.startsWith(start))) at--;
+  while (first.some(start => lines[at - 1]?.startsWith(start))) {
+    // An immediate cure belongs to the Berry, even when its holder
+    // moves next. Keep the two lines together across a delayed boost.
+    if (lines[at - 1] === `|-end|${user}|confusion` && lines[at - 3] === `|-start|${user}|confusion` &&
+        lines[at - 2].startsWith(`|-enditem|${user}|`) && lines[at - 2].endsWith('|[eat]')) break;
+    at--;
+  }
   return at;
 };
 const from = (lines, start, test) => {
@@ -1467,8 +1473,12 @@ function hosted(lines) {
     // hazards. Today both phases use the same SwitchIn ordering.
     // Keep each item's messages together in the order of the hazards.
     if (entered.size === 2 && ranks[3].length) {
-      const hazards = ranks[0].map(line => /^\|-activate\|([^|]+)\|move: ([^|]+)$/.exec(line)).filter(Boolean);
-      if (hazards.length === 2 && hazards[0][2] === hazards[1][2] && Dex.conditions.get(hazards[0][2]).onSwitchIn) {
+      // Different hazards can announce themselves by damage or an
+      // activation. Ask Showdown if their callbacks have equal priority.
+      const hazards = ranks[0].map(line => /^\|-(?:activate|damage)\|([^|]+)\|(?:move: |[^|]+\|\[from\] )([^|]+)$/.exec(line)).filter(Boolean);
+      const events = hazards.map(([, , name]) => Dex.conditions.get(name))
+        .filter(effect => effect.onSwitchIn).map(effect => Battle.prototype.resolvePriority({ effect }, 'onSwitchIn'));
+      if (hazards.length === 2 && hazards[0][1] !== hazards[1][1] && events.length === 2 && !Battle.prototype.comparePriority(...events)) {
         const items = ranks[3], first = energy.exec(items[0])?.[1];
         const split = energyEnd(items, 0, first);
         if (first === hazards[1][1] && energy.exec(items[split])?.[1] === hazards[0][1]) {

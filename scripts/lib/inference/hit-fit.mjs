@@ -1002,6 +1002,16 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         return max => {
           if (!cache.has(max)) {
             const before = wholes(x.last, max), after = x.shown[1] ? wholes(x, max) : [0, 0];
+            // Guide the fit by the positions the simulator reached
+            // inside each display. Two strikes on one recipient share
+            // the HP between them. The heal itself is still to be fitted.
+            const near = (range, hp) => {
+              if (range) range[0] = range[1] = Math.max(range[0], Math.min(range[1], Math.round(hp * max / x.max)));
+            };
+            if (line.turn === lastTurn && line.index === firstIndex) {
+              near(before, x.last.now);
+              if (i) near(after, x.now);
+            }
             cache.set(max, before && after && between(before, after));
           }
           return cache.get(max);
@@ -1438,30 +1448,34 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
     for (const [n, line] of lines.entries()) {
       const k = all.indexOf(line.who);
       if (k < 0 || met.has(line)) continue;
-      const { last, now } = line, next = new Map(), maxOf = line => (under ? under.max(line) : line.max), roomOf = line => (under ? line.shown : line.room), max = maxOf(line), room = roomOf(line);
-      const add = (hp, changes, from, die, face, others) => {
+      const { last, now } = line, next = new Map();
+      const maxOf = line => under ? under.max(line) : line.max, roomOf = line => under ? line.shown : line.room;
+      const max = maxOf(line), room = roomOf(line);
+      const pair = paired.get(line), other = pair ? all.indexOf(pair.other.who) : -1;
+      const add = (hp, changes, from, die, face, left) => {
         if (!shows(hp, max, room)) return;
         const hps = from ? from.hps.slice() : all.map(() => null);
         hps[k] = hp;
-        for (const [i, hp] of others || []) hps[i] = hp;
+        if (left != null) hps[other] = left;
         // Longer chains can otherwise multiply every later state
         // by the HP choices of teammates that never figure again.
         if (ends) for (let i = 0; i < ends.length; i++) if (ends[i] <= n) hps[i] = null;
-        const open = all.length > 1 ? [...from?.open || [], ...(die ? [[die, face]] : [])].filter(([die], i, all) => until.get(die) > n && all.findIndex(x => x[0] === die) === i) : null;
-        const key = hps.length > 1 ? `${hps} ${open.map(([die, face]) => `${die.i}:${face}`)}` : hp;
+        // Keep only rolls with a later reader. A repeated read
+        // already has its face, so never record a die twice.
+        let open = from?.open;
+        if (open?.some(([d]) => until.get(d) <= n)) open = open.filter(([d]) => until.get(d) > n);
+        if (die && until.get(die) > n && !open?.some(([d]) => d === die)) open = [...open || [], [die, face]];
+        let key = hps.length > 1 ? hps.join() : hp;
+        if (open) for (const [d, f] of open) key += ' ' + d.i + ':' + f;
         if (!(next.get(key)?.changes <= changes)) next.set(key, { hps, changes, from, die, face, open });
       };
-      // Whether a state leaves a roll free to be that one, and what it adds to the changes.
-      const free = (state, die, face) => { const set = state.open?.find(x => x[0] === die); return set ? set[1] === face : !refused.has(`${die.i} ${face + (die.offset ?? 0)}`); };
-      const more = (state, die, face) => Number(face !== die.value && !state.open?.some(x => x[0] === die));
-      // The fewest for all that the others can have, where it goes on from any HP.
-      const any = () => {
-        if (!states || all.length < 2) return [states ? fewest(states) : undefined];
-        const best = new Map();
-        for (const state of states.values()) { const key = `${state.hps.toSpliced(k, 1)} ${state.open.map(([die, face]) => `${die.i}:${face}`)}`; if (!(best.get(key)?.changes <= state.changes)) best.set(key, state); }
-        return best.values();
+      // A new starting HP forgets the old value. The same state key
+      // still keeps the cheapest way here for every other participant.
+      const reset = (lo, hi = lo) => {
+        for (const before of states?.values() || [undefined]) {
+          for (let hp = lo; hp <= hi; hp++) add(hp, before?.changes || 0, before);
+        }
       };
-      const pair = paired.get(line), other = pair ? all.indexOf(pair.other.who) : -1;
       const survives = !now && room?.[0] > 0 && (line.hit || line.shared);
       // A drain that filled the bar in the trial can leave room on
       // another roll of the same hit, even at the original maximum.
@@ -1474,49 +1488,22 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
         const whole = maxOf(pair.other);
         for (const [one, two] of pair.amounts(state.hps[k], state.hps[other])) {
           const left = Math.max(0, Math.min(two, whole));
-          if (one != null && shows(left, whole, roomOf(pair.other))) add(Math.min(one, max), changes, state, die, face, [[other, left]]);
+          if (one != null && shows(left, whole, roomOf(pair.other))) add(Math.min(one, max), changes, state, die, face, left);
         }
       });
       // Under a proposed spread, the final hit may need another roll
       // to finish the target. Carry its share with each such roll.
+      let roll;
       if (together && !(under && change && !now)) {
         for (const state of states.values()) share(state, state.changes);
       } else if (under) {
-        const from = Math.max(1, Math.ceil((room?.[0] ?? now / line.max) * max - 1e-6));
-        if (now && full || line.held || !now && !change) for (const before of any()) add(line.held || !now ? now : max, before?.changes || 0, before);
+        if (now && full || line.held || !now && !change) reset(line.held || !now ? now : max);
         else if (!states || !change || line.max !== last.max) {
           // From any HP before it, to any that prints the line.
-          for (const before of any()) for (let hp = from; hp <= Math.max(from, Math.floor((room?.[1] ?? 0) * max + 1e-6)); hp++) add(hp, before?.changes || 0, before);
+          const from = Math.max(1, Math.ceil((room?.[0] ?? now / line.max) * max - 1e-6));
+          reset(from, Math.max(from, Math.floor((room?.[1] ?? 0) * max + 1e-6)));
         }
-        // Under one spread a rolled hit or its share has the same
-        // amounts at every starting HP. An unrolled change may instead
-        // ask for the current HP, so keep those separate.
-        const die = change?.[0], ranges = [];
-        const range = (face, hp) => {
-          const values = [change[1](face, hp)].flat();
-          return [Math.min(...values), Math.max(...values)];
-        };
-        // The rolls that knock it out are those that take all that is left.
-        for (const state of change ? states?.values() || [] : []) {
-          const hp = state.hps[k];
-          if (hp === null) continue;
-          const fixed = die && state.open?.find(x => x[0] === die)?.[1];
-          const end = !die ? 1 : fixed == null ? die.count ?? ROLLS : fixed + 1;
-          for (let face = fixed ?? 0; face < end; face++) {
-            if (die && !free(state, die, face)) continue;
-            const changes = state.changes + (die ? more(state, die, face) : 0);
-            const [least, most] = die ? (ranges[face] ??= range(face, hp)) : range(face, hp);
-            // A proposed spread can reproduce a recorded knockout
-            // even when the trial left the target alive.
-            if ((!now || room?.[1] === 0) && hp + least <= 0) {
-              if (together) share(state, changes, die, face);
-              else add(0, changes, state, die, face);
-            }
-            for (let by = least; by <= most; by++) {
-              if ((now || survives) && !full && !line.held && hp + by > 0) add(Math.min(max, hp + by), changes, state, die, face);
-            }
-          }
-        }
+        roll = change;
       } else if (line.spent && states && last) {
         // What was left of it here is what the drain or the recoil went by. What
         // came of it tells the share only to a rounding, except for the HP played.
@@ -1535,15 +1522,46 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
         for (const state of states.values()) add(Math.min(max, state.hps[k] + line.by), state.changes, state);
       } else if (!states || !last || max !== last.max || full || !now && !(survives && change) || line.kind === '-sethp') {
         // From any HP before it. The rolls that led there still count.
-        for (const before of any()) add(now, before?.changes || 0, before);
-      }
-      else for (const state of states.values()) {
-        const hp = state.hps[k];
-        if (!change) add(line.held ? now : hp + now - last.now, state.changes, state);
-        else for (let face = 0; face < (change[0].count ?? ROLLS); face++) {
-          if (!free(state, change[0], face)) continue;
-          for (const by of change[1](face)) {
-            if (hp + by > 0) add(Math.min(max, hp + by), state.changes + more(state, change[0], face), state, change[0], face);
+        reset(now);
+      } else if (!change) {
+        for (const state of states.values()) add(line.held ? now : state.hps[k] + now - last.now, state.changes, state);
+      } else roll = change;
+      if (roll && states) {
+        // A die gives the same amounts at every starting HP on this
+        // line. An unrolled callback can read the starting HP itself.
+        const [die, by] = roll, rows = [];
+        const amounts = (face, hp) => {
+          const values = by(face, hp);
+          if (!under) return values;
+          // A spread offers a range. For the original hit keep the
+          // individual alternatives, which need not be consecutive.
+          if (typeof values === 'number') return [values, values];
+          const range = [values].flat();
+          return [Math.min(...range), Math.max(...range)];
+        };
+        for (const state of states.values()) {
+          const hp = state.hps[k];
+          if (hp === null && under) continue;
+          const fixed = die && state.open?.find(x => x[0] === die)?.[1];
+          const end = !die ? 1 : fixed == null ? die.count ?? ROLLS : fixed + 1;
+          for (let face = fixed ?? 0; face < end; face++) {
+            // The first use owns both the refusal and the change cost.
+            const first = die && fixed == null;
+            if (first && refused.size && refused.has(die.i + ' ' + (face + (die.offset ?? 0)))) continue;
+            const changes = state.changes + (first && face !== die.value ? 1 : 0);
+            const values = die ? (rows[face] ??= amounts(face, hp)) : amounts(face, hp);
+            if (under && (!now || room?.[1] === 0) && hp + values[0] <= 0) {
+              if (together) share(state, changes, die, face);
+              else add(0, changes, state, die, face);
+            }
+            if (under) {
+              if ((!now && !survives) || full || line.held) continue;
+              for (let delta = values[0]; delta <= values[1]; delta++) {
+                if (hp + delta > 0) add(Math.min(max, hp + delta), changes, state, die, face);
+              }
+            } else for (const delta of values) {
+              if (hp + delta > 0) add(Math.min(max, hp + delta), changes, state, die, face);
+            }
           }
         }
       }
@@ -2376,7 +2394,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   const printing = state => state.printing ??= (() => {
     let every = [];
     for (let hp = 0; hp <= cap; hp += step) every.push(hp);
-    if (every.every(hp => missing(state, hp))) for (let hp = state.least; hp < 0; hp += step) every.push(hp);
+    if (state.hits.some(part => part.shortfall) || every.every(hp => missing(state, hp))) for (let hp = state.least; hp < 0; hp += step) every.push(hp);
     const fewest = Math.min(...every.map(hp => missing(state, hp)));
     return every.filter(hp => missing(state, hp) === fewest);
   })();
