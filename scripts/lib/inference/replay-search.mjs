@@ -388,30 +388,42 @@ function hpChanges(model, species, current, training, most = Infinity) {
     if (value === original || candidates.get(value)?.cost <= cost) return;
     candidates.set(value, { max: value, patch, cost, distance: Math.abs(value - original) });
   };
-  for (let hp = 0; hp <= training.cap; hp++) {
-    const evs = invest(set.evs, 'hp', hp, training.budget);
-    const cost = STAT_IDS.reduce((sum, s) => sum + Math.abs(evs[s] - set.evs[s]), 0);
-    add(hpAt(model, species, set, hp), { evs }, cost);
-  }
+  const spreads = (patch, cost) => {
+    for (let hp = 0; hp <= training.cap; hp++) {
+      const value = hpAt(model, species, set, hp, patch.ivs?.hp);
+      // Moving investment costs at least the change to HP itself.
+      // Joint edits only fill maxima the simpler trials haven't reached.
+      const prior = candidates.get(value);
+      if (value === original || prior && (patch.ivs || prior.cost <= cost + Math.abs(hp - investment))) continue;
+      const evs = invest(set.evs, 'hp', hp, training.budget);
+      const change = STAT_IDS.reduce((sum, s) => sum + Math.abs(evs[s] - set.evs[s]), 0);
+      add(value, { ...patch, evs }, cost + change);
+    }
+  };
+  spreads({}, 0);
   if (training.evs) {
-    // A guessed move can cost the last HP IV. Ask the validator
-    // again without optional guesses for the missing values.
-    const legal = training.ivsOf(set, 'hp', most === Infinity);
-    const moves = !legal.includes(training.ivCap) && withoutFillers(current);
-    const shorter = moves && { moves, hpType: undefined };
-    const extra = shorter && training.ivsOf({ ...set, ...shorter }, 'hp', most === Infinity);
-    for (const hp of extra ? new Set([...legal, ...extra]) : legal) {
-      const patch = { ivs: { ...set.ivs, hp } };
-      if (extra && !legal.includes(hp)) Object.assign(patch, shorter);
-      const cost = 1 + Math.abs(hp - (set.ivs?.hp ?? training.ivCap));
-      add(hpAt(model, species, set, investment, hp), patch, cost);
-      // When an earlier hit lowered the IV as well as the investment,
-      // either change alone can miss the maximum a later transfer needs.
-      if (most === Infinity) for (const end of [0, training.cap]) {
-        const value = hpAt(model, species, set, end, hp);
-        if (value === original || candidates.has(value)) continue;
-        add(value, { ...patch, evs: invest(set.evs, 'hp', end, training.budget) }, cost + Math.abs(end - investment));
+    const own = set.ivs?.hp ?? training.ivCap;
+    const offer = (ivs, change) => {
+      for (const hp of ivs) {
+        const patch = { ivs: { ...set.ivs, hp }, ...change };
+        const cost = 1 + Math.abs(hp - own);
+        const value = hpAt(model, species, set, investment, hp);
+        if (!change || !candidates.has(value)) add(value, patch, cost);
+        // With gaps between permitted IVs, even trying all of them at
+        // zero investment can skip a low maximum. Also vary investment
+        // at the two ends of the list to fill in missing maxima.
+        if (most === Infinity && hp !== own && (hp === ivs[0] || hp === ivs.at(-1))) spreads(patch, cost);
       }
+    };
+    const legal = training.ivsOf(set, 'hp', most === Infinity);
+    offer(legal);
+    // A guessed move may cost the last HP IV. Keep it wherever
+    // possible and ask the validator again for the missing values.
+    const moves = !legal.includes(training.ivCap) && withoutFillers(current);
+    if (moves) {
+      const change = { moves, hpType: undefined };
+      const extra = training.ivsOf({ ...set, ...change }, 'hp', most === Infinity);
+      offer(extra.filter(hp => !legal.includes(hp)), change);
     }
   }
   return [...candidates.values()].sort((a, b) => a.distance - b.distance || a.cost - b.cost)
