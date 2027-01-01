@@ -2102,9 +2102,9 @@ function connectedHistory(read, diff) {
     ['switch', 'drag'].includes(end.kind) && end.by > 0 ||
     end.step > 1 && (end.last?.turn < end.turn || ['switch', 'drag'].includes(end.last?.kind)) ||
     end.kind === '-heal' && end.now < end.max && end.line && /^(\d+)\/\1$/.test(hpToken(end.line.split('|'))));
-  // Two hits on the same target can share their damage stats but
-  // only one reads Speed for power. Keep both in the same fit.
-  const mixed = read.lines.some(l => l.who === end.who && l.hit?.pace) &&
+  // Hits on one target can need different inputs, from two attackers
+  // or from a Speed read that only one of the attacks makes.
+  const mixed = read.twoAttackers || read.lines.some(l => l.who === end.who && l.hit?.pace) &&
     read.lines.some(l => l.who === end.who && l.hit && !l.hit.pace);
   // An unchanged display can require a different earlier roll,
   // even before a switch or a transfer.
@@ -5994,6 +5994,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (await refitHeld([], null, { through: index, near: true }) || done()) return true;
         }
         if (index <= diff.index || !turn.slice(first + 1, index).some(hp)) {
+          // Either hit can be the first mismatch. When the turn opens
+          // with two hits on one recipient, fit both rolls against one
+          // spread before changing the target or either attacker alone.
+          const begin = turn.findIndex(hp);
+          if (direct && begin >= 0 && begin < index && !turn.slice(begin + 1, index).some(hp) &&
+              [begin, index].every(i => turn[i].startsWith(`|-damage|${want[2]}|`) && !tagsOf(turn[i]).from)) {
+            const read = index > first ? await readThrough(best, index) : await hitsOf(best, diff);
+            const end = read?.lines.at(-1), prior = end?.last;
+            if (end?.slot && !end.slot.pinned && end.hit && prior?.hit && prior.turn === diff.turn &&
+                prior.index === begin && end.hit.source !== prior.hit.source &&
+                await tryHistory({ ...read, twoAttackers: true })) return true;
+          }
           // A spread attack ties its recipients through the same set.
           // Try their rolls and maxima together, including any later
           // change on the last one, before moving either in isolation.
