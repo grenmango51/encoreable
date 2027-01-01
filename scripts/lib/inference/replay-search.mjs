@@ -5620,6 +5620,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // The item that fitted an earlier order may be the one we
         // just replaced. Refit that order with the protection in place.
         let solved = trial;
+        // The old item can have hidden a secondary on an earlier hit.
+        // Try the attacker's modifier with the new protection in place.
+        if (patch.item && better(base.score, trial.score) && shownBy(String(difference(trial).actual).split('|')[2]) === by &&
+            await tryModified(trial, base)) return true;
         // Sparing the second recipient can expose the two actions in
         // the wrong order without advancing the matched line at all.
         if ((better(base.score, trial.score) || before.length && level(base.score, trial.score)) &&
