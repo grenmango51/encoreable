@@ -1866,7 +1866,7 @@ function usualMaxima(log) {
 // unlabelled hit can be of any size. This only says where to look first: a share
 // read wrong costs a few trials. What a Leech Seed took from another one can be told
 // as `given`: the maximum and the share by `drainedBy`.
-export function unshownBy(formatid, set, shares, slot, turns) {
+export function unshownBy(formatid, set, shares, slot, turns, returned) {
   const battle = new Battle({ formatid });
   const about = p => HP_FIELD[p[1]] && identSide(p[2]) === slot.side && identName(p[2]) === slot.name;
   const shown = [], names = [], times = [], gifts = [], afterEffect = [], tokens = new Map(), count = countCauses(battle.dex);
@@ -1880,7 +1880,7 @@ export function unshownBy(formatid, set, shares, slot, turns) {
       const [name, time] = count(p, line);
       names.push(name);
       times.push(time);
-      gifts.push(drainedBy(before, line, tokens, shares));
+      gifts.push(drainedBy(before, line, tokens, shares) || returned?.(before, line));
     } else count(p);
     if (HP_FIELD[p[1]] && /^p[12]/.test(p[2]) && !hpToken(p).startsWith('0')) tokens.set(`${identSide(p[2])} ${identName(p[2])}`, hpToken(p));
     before = line;
@@ -1937,7 +1937,8 @@ export function unshownBy(formatid, set, shares, slot, turns) {
       if (simple || gift) {
         // Any less simple share would blur whether half of an odd maximum is cut
         // down or up. The last of its HP can be less than a whole share.
-        const amounts = gift ? lastOf(gifts[i].last, gift).map(got) : simple.amount ? [simple.amount] :
+        const amounts = gift && gifts[i].shares ? gifts[i].shares(gift.max) :
+          gift ? lastOf(gifts[i].last, gift).map(got) : simple.amount ? [simple.amount] :
           simple.parts.map(by => Math.max(1, Math.floor(max * by + 1e-9)) * (simple.grows ? times[i] : 1)), most = Math.max(...amounts);
         hidden = all.filter(hp => held.some(from => {
           const moved = (hp - from) * sign;
@@ -5826,8 +5827,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       // A fresh Substitute can fix the maker's maximum. Check it
       // against earlier shares before moving either maximum alone.
-      if ((from === 'drain' || from === 'Recoil') && turns[diff.turn][diff.index - 1]?.startsWith('|-end|') &&
-          (await hitsOf(best, diff)).lines.at(-1)?.remainder?.earlier.length === 0) {
+      const cover = (from === 'drain' || from === 'Recoil') && turns[diff.turn][diff.index - 1]?.startsWith('|-end|') &&
+        (await hitsOf(best, diff)).lines.at(-1);
+      if (cover?.remainder?.earlier.length === 0) {
+        await solvePaired(best, cover);
+        if (further() || done()) return true;
         await solveHits(best, [[true, true]]);
         if (further() || done()) return true;
       }
@@ -8117,7 +8121,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // A transfer can tie one maximum to several others. Use the
     // loss step from the same simulator history as the roll fit.
-    const solvePaired = async start => {
+    const solvePaired = async (start, cover) => {
       if (!Number.isFinite(start.score[2])) return;
       const read = await hitsOf(start, diff);
       const transfers = read.lines.filter(line => line.transfer && !line.delayed && line.slot && line.gift?.slot && line.gift.step);
@@ -8133,16 +8137,26 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (![...getters].some(to => !to.pinned && !to.max)) continue;
           const { gift } = gains.at(-1), portion = gift.stay.steps[gift.step - 1];
           if (!portion) continue;
+          // If the recipient made the Substitute that paid for a
+          // return hit, score both directions at the same maxima.
+          const backTo = cover?.remainder.maker;
+          if (cover && (cover.slot !== by || !getters.has(backTo.slot))) continue;
+          const returned = cover && ((before, line) => before === turns[diff.turn][diff.index - 1] &&
+            tagsOf(line).from === tagsOf(diff.expected).from &&
+            { who: backTo.who, shares: hp => cover.remainder.sharesOf(cover.remainder.size(hp)) });
+          const items = backTo && !backTo.slot.pinned && backTo.slot.items.length ?
+            await changingItems(validator, start, backTo.slot, gains.find(l => l.slot === backTo.slot).turn, ['TryHeal'], (a, b) => a > b) : [];
           const [theirs, ...each] = [by, ...getters].map((slot) => {
             const set = start.sets[slot.s][slot.i], species = bodyIn(model, slot, set), all = [];
             const now = hpAt(model, species, set, set.evs.hp), free = !slot.pinned && !slot.max;
             // An item guessed for what it got before can be what is too much now.
-            const bare = slot !== by && guessedHeal(slot, start.sets) ? [{ item: '' }] : [];
-            for (const lost of [{}, ...bare]) {
-              const wrong = unshownBy(formatid, { ...set, ...lost }, shares, slot, turns);
+            const gear = slot !== by && guessedHeal(slot, start.sets) ? [{ item: '' }] : [];
+            if (slot === backTo?.slot) gear.push(...items.map(item => ({ item })));
+            for (const lost of [{}, ...gear]) {
+              const wrong = unshownBy(formatid, { ...set, ...lost }, shares, slot, turns, slot === by ? returned : undefined);
               for (const patch of [{}, ...free ? nearbyHp(formatid, set, training, Infinity) : []]) {
                 const next = { ...set, ...patch }, max = hpAt(model, species, next, next.evs.hp), changed = { ...patch, ...lost };
-                all.push({ slot, wrong, max, patch: Object.keys(changed).length ? changed : undefined, off: Math.abs(max / now - 1) });
+                all.push({ slot, check: wrong, max, patch: Object.keys(changed).length ? changed : undefined, off: Math.abs(max / now - 1) });
               }
             }
             return all;
@@ -8169,11 +8183,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const missed = read.missedHP(key);
           for (const one of theirs) {
             const loss = portion(one.max), amount = Math.abs(Array.isArray(loss) ? loss[0] : loss);
-            const wrong = one.wrong(one.max) + missed(one.max);
+            const wrong = (cover ? 0 : one.check(one.max)) + missed(one.max);
             if (!gifts.has(amount)) gifts.set(amount, []);
             gifts.get(amount).push({ ...one, wrong, amount });
           }
-          const donors = [...gifts.values()].flatMap(choices => {
+          const donors = cover ? [...gifts.values()].flat() : [...gifts.values()].flatMap(choices => {
             const near = choices.reduce(nearer);
             const high = back && choices.reduce((top, x) => x.wrong === near.wrong && x.max > top.max ? x : top, near);
             return high && high !== near ? [near, high] : [near];
@@ -8183,8 +8197,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           // for other donors. Ties are guesses, never exclusions.
           const all = donors.map(one => {
             const given = new Map([[key, one]]);
-            const parts = [one, ...each.map(choices =>
-              choices.map(x => ({ ...x, wrong: x.wrong(x.max, given) })).reduce(nearer))];
+            const score = x => {
+              const back = x.slot === backTo?.slot ? one.check(one.max, new Map([[backTo.who, x]])) : 0;
+              return { ...x, wrong: x.check(x.max, given) + back };
+            };
+            const parts = [one, ...each.map(choices => choices.map(score).reduce(nearer))];
             const patches = parts.filter(x => x.patch).map(x => [x.slot, x.patch]);
             return { patches, wrong: parts.reduce((n, x) => n + x.wrong, 0), off: parts.reduce((n, x) => n + x.off, 0) };
           });
