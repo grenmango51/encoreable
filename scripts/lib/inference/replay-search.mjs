@@ -3441,7 +3441,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (d.turn === diff.turn && d.index < diff.index && d.actual === diff.expected && d.actual?.startsWith('|-')) {
         // At upkeep, fit the simulator's Speeds after any boosts
         // before trying other spreads that undo the preceding hits.
-        if (closing(d)) await placed({ trial, moved: [] });
+        if (closing(d)) {
+          console.error('CLOSE', d.turn,d.index,d.actual,JSON.stringify(trial.sets.map(t=>t.map(x=>[x.species,x.nature,x.item,x.ability,x.evs,x.ivs]))));
+          await placed({ trial, moved: [] }); console.error('END-CLOSE');
+        }
         if (further() || await tryOrder(trial)) return true;
       }
       // Restoring priority can put this user ahead of a stopped
@@ -3847,6 +3850,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const paced = await paces(trial, d.turn, { ended: !tie && over && !closing, moves: lines.every(opensMoveAct), closing, entry }, actors);
         if (!paced) return reached;
         const { tables, tied } = paced;
+        console.error('PAIR', d.turn,d.index,who,tied,tables.map(tab=>[tab[0],tab.at(-1)]),actors.map(a=>[a.slot?.name,known.get(a.slot)?.now]));
         for (const [k, { slot }] of actors.entries()) if (slot && paced.changed[k]) formes.add(slot);
         // Told the same twice, the Speeds are not what is wrong, but for two equally fast
         // whose effects then come in an order that no dice change (Leftovers after Grassy Terrain).
@@ -3877,6 +3881,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const speeds = tiedGroup || sharedHeal && orderedSpeeds([...pairs, opposite], known, true, held) ||
             !reverse && orderedSpeeds(pairs, known, false, held) || orderedSpeeds(pairs, known, true, held) ||
             orderedSpeeds(pairs.map(x => ({ ...x, strict: false })), known, true, held);
+          console.error('CHANGES',held?.name,[...speeds||[]].map(([slot,x])=>slot.name+' '+x.value).join('|'));
           let { sets } = base;
           const changed = [], disturbed = [];
           if (!speeds && !held) for (const slot of known.keys()) crossed.add(slot);
