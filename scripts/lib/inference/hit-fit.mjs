@@ -1763,17 +1763,19 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
   };
   const states = new Map(), linked = [];
   const stateOf = slot => {
-    if (!slot || slot.pinned) return null;
+    // Of a pinned one what it has invested stays as it is. Its nature can still be any, unless that is pinned too.
+    const locked = Boolean(slot?.pinned);
+    if (!slot || locked && fixed(slot)) return null;
     if (!states.has(slot)) {
-      const guess = sets[slot.s][slot.i], given = training.settled?.(guess) ?? guess, own = kindOf(given.nature), held = maxima?.has(slot);
-      const least = -under, set = raised(slot, given), legal = new Map();
+      const guess = sets[slot.s][slot.i], given = !locked && training.settled?.(guess) || guess, own = kindOf(given.nature), held = locked || maxima?.has(slot);
+      const least = locked ? 0 : -under, set = locked ? given : raised(slot, given), legal = new Map();
       // The highest that the type allows takes nothing off, and a lower one as much as it is below that, as far as the investment makes up for it.
       const invested = (s, ev) => {
         const iv = set.ivs?.[s] ?? training.ivCap, top = least && partsAt({ slot, set, legal }, s, 0)[0], less = top > iv ? ev - ev % step - (top - iv) * step : ev;
         return less < 0 ? ev - ev % step - (training.ivCap - iv) * step : less;
       };
       const evs = Object.fromEntries(STAT_IDS.map(s => [s, invested(s, set.evs[s] || 0)])), first = { ...evs };
-      if (held) {
+      if (held && !locked) {
         evs.hp = invested('hp', maxima.get(slot));
         let excess = spent(evs, { slot, set, legal });
         for (const s of STAT_IDS.filter(s => s !== 'hp').sort((a, b) => evs[b] - evs[a])) {
@@ -1782,8 +1784,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
           excess -= take;
         }
       }
-      states.set(slot, { slot, set, given, own, held, least, first, evs, nature: own, legal, tables: new Map(), hits: [], chains: [],
-        worn: 0, gear: [null, ...gear?.get(slot) || []],
+      states.set(slot, { slot, set, given, own, held, locked, least, first, evs, nature: own, legal, tables: new Map(), hits: [], chains: [],
+        worn: 0, gear: [null, ...!locked && gear?.get(slot) || []],
         natures: fixed(slot) ? [own] : [...kinds.values()].filter(kind => (paces || kind.signs.spe === own.signs.spe) && (tastes?.get(slot)?.has(kind.name) ?? true)) });
     }
     return states.get(slot);
@@ -2509,7 +2511,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
   // One held at a maximum can still have any other that prints as many lines.
   const alike = state => state.alike ??= (() => {
     // Without a display test the caller has already chosen the pair.
-    if (!state.chains.length) return [state.evs.hp];
+    if (state.locked || !state.chains.length) return [state.evs.hp];
     const every = [], own = missing(state, state.evs.hp);
     for (let hp = Math.min(0, state.evs.hp); hp <= cap; hp += step) every.push(hp);
     return every.filter(hp => missing(state, hp) <= own);
@@ -2525,7 +2527,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
       if (!reaches.has(table)) reaches.set(table, new Map());
       if (!reaches.get(table).has(key)) {
         const ends = [];
-        for (const nature of state.natures) for (const v of state.held && stat === 'hp' ? alike(state) : [state.least, cap]) ends.push(table({ ...state.evs, [stat]: v }, nature));
+        for (const nature of state.natures) for (const v of state.locked ? [state.evs[stat]] : state.held && stat === 'hp' ? alike(state) : [state.least, cap]) ends.push(table({ ...state.evs, [stat]: v }, nature));
         reaches.get(table).set(key, [Math.min(...ends), Math.max(...ends)]);
       }
       return reaches.get(table).get(key);
@@ -2638,6 +2640,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
   };
   // Changes these together, unless it costs more than this heat allows.
   const change = (changes, heat) => {
+    if (changes.some(([state, evs]) => state.locked && evs !== state.evs)) return;
     if (changes.length === 1) {
       const [state, evs, nature, worn = state.worn] = changes[0];
       const prevEvs = state.evs, prevNature = state.nature, prevWorn = state.worn;
@@ -2862,7 +2865,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
       if (next) change([[state, next, nature]], heat);
       continue;
     }
-    if (random() < 0.15) change([[state, evs, pick(state.natures)]], heat);
+    if (state.locked || random() < 0.15) change([[state, evs, pick(state.natures)]], heat);
     else {
       const to = stat === 'hp' && random() < 0.5 ? pick(printing(state)) : random() < 0.3 ? anywhere(state.least) :
         evs[stat] + (random() < 0.5 ? -step : step) * (1 + Math.floor(random() ** 2 * cap / step / 3));
@@ -2898,12 +2901,12 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
       const [ends, mended] = pick(asked), free = ends.filter(({ state, stat }) => !(stays.get(state)?.[stat] > k));
       if (!free.length) continue;
       const { state, stat } = pick(free), { evs, nature, worn } = state, was = around(state);
-      const values = stat === 'hp' ? maximaOf(state) : state.least && random() < 0.2 ? [...every, ...every.slice(1, training.ivCap + 1).map(v => -v)] : every;
+      const values = state.locked ? [evs[stat]] : stat === 'hp' ? maximaOf(state) : state.least && random() < 0.2 ? [...every, ...every.slice(1, training.ivCap + 1).map(v => -v)] : every;
       let next = null, low = Infinity;
-      for (const kind of new Set([nature, pick(state.natures), pick(state.natures)])) for (const gear of new Set([worn, Math.floor(random() * state.gear.length)])) {
+      for (const kind of new Set(state.locked ? state.natures : [nature, pick(state.natures), pick(state.natures)])) for (const gear of new Set([worn, Math.floor(random() * state.gear.length)])) {
         for (const v of values) {
           if (v === evs[stat] && (stat === 'hp' || kind === nature && gear === worn)) continue;
-          const other = stat === 'hp' && random() < 0.5 ? levelled(state, v, alone) : paid(state, stat, v);
+          const other = state.locked ? evs : stat === 'hp' && random() < 0.5 ? levelled(state, v, alone) : paid(state, stat, v);
           if (!other) continue;
           chaseTrials++;
           Object.assign(state, { evs: other, nature: kind, worn: gear });
