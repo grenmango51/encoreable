@@ -1278,10 +1278,10 @@ export function coveredHistory(lines, who) {
 
 /**
  * Other rolls for the hits of a trial, by the number of their die: the fewest
- * changes that leave every Pokemon with an HP that prints all its lines. The first
+ * changes among the paths visited that print the requested HP lines. The first
  * roll that prints a hit right can leave a point too many for a heal long after it.
  * `refused` holds the ones a play could not keep. Nothing where the trial has them
- * all, or where no rolls do. `under` says what the same hits do at other spreads.
+ * all, or where the search found none. `under` gives the hits at other spreads.
  */
 export function fittingRolls(lines, dice, refused = new Set(), under = null) {
   const last = lines.at(-1), live = last?.cover && last.cover.amount < last.cover.behind;
@@ -1388,15 +1388,21 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
     const own = groups.get(who), other = groups.get(previous.who);
     if (other && other !== own) for (const x of [...other]) { own.push(x); groups.set(x, own); }
   }
-  // The fewest changes to the rolls behind the HP of one Pokemon, or of those tied to it, with
-  // some of them given. Undefined where no rolls do it.
+  // Keep the HP of each participant and the faces of shared rolls
+  // together until their last use, including a later copy of earlier HP.
   const known = new Map(), changeAt = line => { if (!known.has(line)) known.set(line, changeOf(line)); return known.get(line); };
-  const follow = (all, given, most = Infinity) => {
-    // Each HP they can have after a line, with the fewest changes that lead there, and what the
-    // rolls came to that another of them still has to go by (a recoil).
-    let states = null;
-    const until = new Map(), met = new Set();
-    if (all.length > 1) lines.forEach((line, n) => { if (all.includes(line.who) && line.last && !line.held) { const die = changeAt(line)?.[0]; if (die) until.set(die, n); } });
+  const follow = (all, most = Infinity) => {
+    let states = null, capped = false;
+    const until = new Map(), met = new Set(), lastUse = new Map();
+    if (all.length > 1) lines.forEach((line, n) => {
+      if (!all.includes(line.who)) return;
+      lastUse.set(line.who, n);
+      const other = paired.get(line)?.other;
+      if (other) lastUse.set(other.who, n);
+      const die = line.last && !line.held && changeAt(line)?.[0];
+      if (die) until.set(die, n);
+    });
+    const ends = all.length > 2 && all.map(who => lastUse.get(who));
     for (const [n, line] of lines.entries()) {
       const k = all.indexOf(line.who);
       if (k < 0 || met.has(line)) continue;
@@ -1406,12 +1412,15 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
         const hps = from ? from.hps.slice() : all.map(() => null);
         hps[k] = hp;
         for (const [i, hp] of others || []) hps[i] = hp;
+        // Longer chains can otherwise multiply every later state
+        // by the HP choices of teammates that never figure again.
+        if (ends) for (let i = 0; i < ends.length; i++) if (ends[i] <= n) hps[i] = null;
         const open = all.length > 1 ? [...from?.open || [], ...(die ? [[die, face]] : [])].filter(([die], i, all) => until.get(die) > n && all.findIndex(x => x[0] === die) === i) : null;
         const key = hps.length > 1 ? `${hps} ${open.map(([die, face]) => `${die.i}:${face}`)}` : hp;
         if (!(next.get(key)?.changes <= changes)) next.set(key, { hps, changes, from, die, face, open });
       };
       // Whether a state leaves a roll free to be that one, and what it adds to the changes.
-      const free = (state, die, face) => { const set = state.open?.find(x => x[0] === die); return set ? set[1] === face : !(given.has(die) && given.get(die) !== face || refused.has(`${die.i} ${face + (die.offset ?? 0)}`)); };
+      const free = (state, die, face) => { const set = state.open?.find(x => x[0] === die); return set ? set[1] === face : !refused.has(`${die.i} ${face + (die.offset ?? 0)}`); };
       const more = (state, die, face) => Number(face !== die.value && !state.open?.some(x => x[0] === die));
       // The fewest for all that the others can have, where it goes on from any HP.
       const any = () => {
@@ -1505,9 +1514,20 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
           }
         }
       }
-      if (!next.size) { under?.conflict?.(line); return; }
-      if (next.size > most) return null;
+      if (!next.size) {
+        if (!capped) under?.conflict?.(line);
+        return;
+      }
       states = next;
+      if (next.size > most) {
+        // Keep the cheapest path and sample across the other costs.
+        // This only orders proposals for replay. A capped walk can
+        // neither establish a conflict nor guarantee a minimum.
+        const ranked = [...next.values()].sort((a, b) => a.changes - b.changes);
+        const stride = ranked.length / most;
+        states = Array.from({ length: most }, (_, i) => ranked[Math.floor(i * stride)]);
+        capped = true;
+      }
     }
     const rolls = new Map();
     let at = states && fewest(states);
@@ -1517,58 +1537,39 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
   // A retry for linked hits needs every HP history to fit at once.
   // An unchanged set of rolls can work at a new maximum.
   if (under?.jointRolls) {
-    const rolls = follow([...groups.keys()], new Map(), 3000);
+    const rolls = follow([...groups.keys()], 3000);
     if (!rolls) return null;
     return pinsFor([...rolls]);
   }
-  // One that no rolls suit under these spreads says nothing about its own.
-  const none = new Map(), alone = new Map([...new Set(groups.values())].flatMap(all => {
-    const rolls = follow(all, none, all.length > 2 ? 3000 : Infinity);
+  // Other histories can still supply rolls if one has no proposal.
+  const plans = new Map([...new Set(groups.values())].flatMap(all => {
+    const rolls = follow(all, all.length > 2 ? 3000 : Infinity);
     if (rolls || all.length < 2) return rolls ? [[all, rolls]] : [];
     // Some rolls can still suit one of them by itself.
     return all.flatMap(who => {
-      const own = [who], rolls = follow(own, none);
+      const own = [who], rolls = follow(own);
       groups.set(who, own);
       return rolls ? [[own, rolls]] : [];
     });
   }));
-  // A drain, a recoil or a Counter ties the roll of one Pokemon to the HP of another, so that
-  // roll has to suit both.
-  const tied = new Map(), both = new Map();
+  // A single die can tie several HP histories together. Join the
+  // whole component before choosing its rolls, including shares that
+  // only connect through another holder.
   for (const { hit, back, shared: share, who } of lines) {
-    const shared = back || !hit && share, die = shared?.hit?.die, struck = die && struckBy.get(shared.hit);
-    if (struck && struck !== who && [struck, who].every(x => alone.has(groups.get(x)))) tied.set(die, [struck, who]);
+    const shared = back || !hit && share;
+    if (!shared?.hit?.die) continue;
+    const a = groups.get(struckBy.get(shared.hit)), b = groups.get(who);
+    if (a === b || !plans.has(a) || !plans.has(b)) continue;
+    for (const member of b) groups.set(member, a);
+    a.push(...b);
+    plans.delete(b);
+    plans.set(a, null);
   }
-  // Those with the most of them are followed together, as long as few enough HP go together.
-  for (const pair of tied.values()) { const key = pair.toSorted().join('|'); both.set(key, { pair, times: (both.get(key)?.times || 0) + 1 }); }
-  for (const { pair } of [...both.values()].sort((a, b) => b.times - a.times)) {
-    const apart = pair.map(who => groups.get(who)), all = apart.flat();
-    if (apart[0] === apart[1]) continue;
-    const rolls = follow(all, none, 3000);
-    if (rolls === undefined) return null;
-    if (!rolls) continue;
-    for (const own of apart) alone.delete(own);
-    for (const who of all) groups.set(who, all);
-    alone.set(all, rolls);
+  for (const [all, single] of plans) {
+    const rolls = single || follow(all, 3000);
+    if (!rolls) return null;
+    for (const [die, face] of rolls) faces.set(die, face);
   }
-  for (const [die, pair] of tied) { const all = pair.map(who => groups.get(who)); if (all[0] === all[1]) tied.delete(die); else tied.set(die, all); }
-  let left = 600;
-  const settle = (dice, given, found) => {
-    if (!dice.length) return found;
-    const [die, ...rest] = dice;
-    const wanted = [die.value, ...tied.get(die).map(who => found.get(who).get(die)), ...Array(die.count ?? ROLLS).keys()];
-    for (const face of new Set(wanted)) {
-      if (face === undefined) continue;
-      if (left-- <= 0) return;
-      const both = new Map(given).set(die, face), next = new Map(found);
-      if (!tied.get(die).every(who => { const rolls = follow(who, both); return rolls && next.set(who, rolls); })) continue;
-      const settled = settle(rest, both, next);
-      if (settled) return settled;
-    }
-  };
-  const settled = settle([...tied.keys()], none, alone);
-  if (!settled) return null;
-  for (const rolls of settled.values()) for (const [die, face] of rolls) faces.set(die, face);
   const other = [...faces].filter(([die, face]) => face !== die.value);
   return other.length ? pinsFor(other) : null;
 }
