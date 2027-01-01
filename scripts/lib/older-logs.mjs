@@ -1174,6 +1174,47 @@ function returned(lines) {
   return out;
 }
 
+// Until Showdown 8d16eb4a1 (9 January 2023) an ability that speaks up as its holder
+// switches in did so before the hazards there. Now one that they knock out says nothing.
+function spokenFirst(lines) {
+  if (!playedBefore(lines, Date.UTC(2023, 0, 10))) return lines;
+  const out = [...lines];
+  for (let i = 0; i < out.length; i++) {
+    const [, who, ability] = /^\|-activate\|(p[1-4][a-d]: [^|]+)\|ability: ([^|]+)$/.exec(out[i]) || [];
+    if (!who || !Dex.abilities.get(ability).onSwitchIn) continue;
+    let end = i + 1;
+    while (['-damage', '-status', '-activate', '-unboost'].some(kind => out[end]?.startsWith(`|${kind}|${who}|`)) && !/\|\[from\] (?:item|ability): /.test(out[end])) end++;
+    const [shown] = out.splice(i, 1);
+    if (!out[end - 2].includes('|0 fnt')) out.splice(end - 1, 0, shown);
+  }
+  return out;
+}
+
+// Until feb9974e6 (16 June 2023, a little later on the tournament server) a move that
+// leaves a hazard where it hits did so before anything answered the hit.
+function hazardFirst(lines) {
+  if (!playedBefore(lines, Date.UTC(2023, 5, 19))) return lines;
+  const out = [...lines], answers = line => line.split('|').slice(2).some(part => {
+    const name = part.replace(/^(?:\[from\] ?)?(?:(?:ability|item): )?/, '');
+    return [Dex.abilities.get(name), Dex.items.get(name)].some(effect => effect.exists && (effect.onDamagingHit || effect.onSourceDamagingHit));
+  });
+  let target;
+  for (let i = 0; i < out.length; i++) {
+    if (NEXT_ACTION.test(out[i])) {
+      const [, move, aim] = /^\|move\|[^|]*\|([^|]*)\|(p[1-4])[a-d]: /.exec(out[i]) || [];
+      target = aim && Dex.moves.get(move).onAfterHit && aim;
+    }
+    if (!target || !out[i].startsWith(`|-sidestart|${target}: `)) continue;
+    let end = i + 1;
+    for (let at = end; out[at] && (out[at].startsWith('|replace|') || !NEXT_ACTION.test(out[at])); at++) if (answers(out[at])) end = at + 1;
+    // What such an ability does to stats or to a side has lines of its own.
+    while (end > i + 1 && /^\|-(?:boost|unboost|sidestart)\|/.test(out[end])) end++;
+    out.splice(end - 1, 0, ...out.splice(i, 1));
+    target = undefined;
+  }
+  return out;
+}
+
 // A Terastallized Pokemon was also given its type in a line that nobody saw, each time it
 // came in and at the end of a turn, until 21 December 2022. The switch
 // details followed on 27 December (a9933742e). Some tournament games
@@ -1663,7 +1704,12 @@ function trimmed(lines) {
   return lines.map(line => line.split('|').map(part => part.replace(/^((?:\[of\] )?(p[1-4])[a-d]?: )(.*)$/, (all, head, side, name) => (names.has(`${side} ${name}`) ? head + names.get(`${side} ${name}`) : all))).join('|'));
 }
 
-const danced = lines => lines.map((line, i) => dancedAlong(lines, i));
+// One server does not say that Dancer acts before the move it copies.
+const danced = lines => lines.flatMap((line, i) => {
+  const who = /^\|move\|([^|]*)\|.*\|\[from\] ?ability: Dancer(?:\||$)/.exec(line)?.[1], shown = `|-activate|${who}|ability: Dancer`;
+  const since = who && lines.slice(lines.slice(0, i).findLastIndex(line => NEXT_ACTION.test(line)) + 1, i);
+  return since && !since.includes(shown) ? [shown, line] : [dancedAlong(lines, i)];
+});
 
 // Until 24 November 2026 a move that only traps failed on a Ghost, without a word of whom it was
 // meant for. Today it says that the Ghost is immune. One in disguise does not look like a Ghost:
@@ -2097,5 +2143,5 @@ function powered(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, namedPlayers, named, bred, leftOpen, crowned, returned, masked, ended, caught, genderImmunity, prepared, powered, hosted, stirred, waited, afterSuppression, simultaneousBoost, balloonFirst, counted, balloonOnEntry, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, blockedDrain, refusedHeal, full, syrupOnce, fallen, missedAfterSwitch, gen3, takesFirst, bothProtected, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, namedPlayers, named, bred, leftOpen, crowned, returned, spokenFirst, hazardFirst, masked, ended, caught, genderImmunity, prepared, powered, hosted, stirred, waited, afterSuppression, simultaneousBoost, balloonFirst, counted, balloonOnEntry, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, blockedDrain, refusedHeal, full, syrupOnce, fallen, missedAfterSwitch, gen3, takesFirst, bothProtected, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }
