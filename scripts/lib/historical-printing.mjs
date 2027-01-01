@@ -279,21 +279,38 @@ export const earlierHint = (lines, date) => date < Date.UTC(2026, 10, 24, 18, 37
       lines[i + 1]?.startsWith('|-fail|') && lines.includes('|gametype|doubles')) &&
     traps(Dex.moves.get(line.split('|')[3])));
 
+// Before acd02f8ef the immunity hint was hidden under Illusion
+// and printed even if the status itself would have failed.
+export const DISGUISED_HINT = 'Disguised Hint Mod';
+export const disguisedHint = (lines, date) => date < Date.UTC(2024, 0, 3, 5, 49, 13) &&
+  lines.includes('|gen|9') && lines.includes('|gametype|singles') && lines.some((line, i) => line.startsWith('|-immune|') &&
+    (lines[i - 1]?.startsWith('|-hint|') && lines[i - 1].includes('Prankster') ||
+     lines[i - 1]?.startsWith('|move|') && Dex.moves.get(lines[i - 1].split('|')[3]).category === 'Status'));
+
 function earlyHint(battle) {
+  const hidden = battle.ruleTable.has(toID(DISGUISED_HINT));
   const { hitStepTryImmunity } = battle.actions;
   battle.actions.hitStepTryImmunity = function (targets, pokemon, move) {
     const at = battle.log.length;
     const result = hitStepTryImmunity.apply(this, arguments);
-    if (targets.length === 1 && battle.log.length === at + 1 && battle.log[at].startsWith('|-immune|') && traps(move)) {
+    if (targets.length !== 1 || battle.log.length === at || !battle.log.at(-1)?.startsWith('|-immune|')) return result;
+    const trap = traps(move) && battle.ruleTable.has(toID(EARLY_HINT));
+    if (hidden && targets[0].illusion) {
+      if (battle.log.length === at + 2 && battle.log[at].startsWith('|-hint|') && battle.log[at].includes('Prankster')) battle.log.splice(at, 1);
+      return result;
+    }
+    const status = hidden && move.status && move.pranksterBoosted && !move.onTryImmunity;
+    if (battle.log.length === at + 1 && (trap || status)) {
       const earlier = Object.create(battle);
       earlier.log = [];
-      const [passed] = hitStepTryImmunity.call({ battle: earlier, dex: this.dex }, targets, pokemon, { ...move, onTryImmunity: undefined });
+      const [passed] = hitStepTryImmunity.call({ battle: earlier, dex: this.dex }, targets, pokemon,
+        { ...move, onTryImmunity: undefined, ...status ? { status: undefined } : {} });
       const [hint, immune] = earlier.log;
       if (hint?.startsWith('|-hint|') && immune === battle.log[at]) battle.log.splice(at, 0, hint);
       // When the ordinary check passed, the trap used to fail without
       // naming a target. With just one foe the reader restores its name.
       // With two, leave the choice open and print the old failure.
-      if (passed && pokemon.foes().length > 1 && battle.log[battle.lastMoveLine]?.startsWith('|move|')) {
+      if (trap && passed && pokemon.foes().length > 1 && battle.log[battle.lastMoveLine]?.startsWith('|move|')) {
         battle.log.pop();
         battle.attrLastMove('[still]');
         battle.add('-fail', pokemon);
@@ -302,6 +319,11 @@ function earlyHint(battle) {
     return result;
   };
 }
+
+Dex.data.Rulesets[toID(DISGUISED_HINT)] = {
+  effectType: 'Rule', name: DISGUISED_HINT, desc: 'Shows the immunity hint only outside a disguise',
+  onBegin() { if (!this.ruleTable.has(toID(EARLY_HINT))) earlyHint(this); },
+};
 
 Dex.data.Rulesets[toID(EARLY_HINT)] = {
   effectType: 'Rule', name: EARLY_HINT, desc: 'Prints the earlier immunity hint or unnamed failure on a trapping move',
@@ -313,7 +335,7 @@ export function printAsBefore(battle) {
   if (battle.ruleTable.has(toID(EXIT_NAME))) exitName(battle);
   if (battle.ruleTable.has(toID(BENCHED_NAME))) benchName(battle);
   if (battle.ruleTable.has(toID(SECOND_IMMUNITY))) showSecond(battle);
-  if (battle.ruleTable.has(toID(EARLY_HINT))) earlyHint(battle);
+  if (battle.ruleTable.has(toID(EARLY_HINT)) || battle.ruleTable.has(toID(DISGUISED_HINT))) earlyHint(battle);
   if (battle.ruleTable.has(toID(DELAYED_ENERGY))) delayEnergy(battle);
   if (battle.ruleTable.has(toID(SILENT_FLASH))) silentFlash(battle);
   if (battle.ruleTable.has(toID(SILENT_DELAY))) silentDelay(battle);
