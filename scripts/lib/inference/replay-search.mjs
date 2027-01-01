@@ -6280,7 +6280,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (!trial) continue;
           if (better(trial.score, next.score)) next = trial;
           const step = { trial, moved: [`${slot.side}:${slot.i}:ability`] };
-          if (!further()) await inPlace(model, step);
+          // The outgoing Pokémon may have needed a different ability
+          // to move first earlier. Refit the hits it made with that
+          // ability before comparing the replacement Speeds again.
+          const paced = !further() && await inPlace(model, step);
+          const ordered = paced?.trial || trial;
+          if (switching && !further() && readable(ordered)) {
+            const fitted = await solveHits(ordered);
+            if (fitted && !further()) await inPlace(model, { ...step, trial: fitted });
+          }
           // The faster actor can still be behind an ability that changed
           // the other move's priority. Try the two abilities together.
           if (!further() && actors[0] === slot && actorsOf(difference(trial))[0] === slot) await ranked(model, step, 1);
