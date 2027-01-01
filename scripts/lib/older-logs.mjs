@@ -291,6 +291,18 @@ const COST = /^\|-damage\|([^|]*)\|[^|]*\|\[from\] ?(?:steelbeam|mindblown)$/i;
 function paidLast(lines) {
   const out = lines.slice();
   for (let i = 0; i < out.length; i++) {
+    // Between 954c7e8fd and 1058f2d31 the cost was already paid
+    // in the new order, but the log called it ordinary recoil.
+    if (out[i].endsWith('|[from] Recoil') && playedBefore(lines, Date.UTC(2026, 6, 15, 17, 30, 29)) &&
+        !playedBefore(lines, Date.UTC(2026, 6, 15, 16, 27, 45))) {
+      let at = i - 1;
+      while (at >= 0 && !OVER.test(out[at])) at--;
+      const [, kind, who, name] = out[at]?.split('|') || [];
+      if (kind === 'move' && out[i].startsWith(`|-damage|${who}|`) && Dex.moves.get(name).mindBlownRecoil) {
+        out[i] = out[i].replace(/Recoil$/, Dex.conditions.get(name).id);
+      }
+      continue;
+    }
     const user = COST.exec(out[i])?.[1];
     if (!user) continue;
     const of = line => line.split('|')[2];
