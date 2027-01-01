@@ -327,7 +327,7 @@ export async function turnsAgain(trial, turns, first, last, channel) {
       for (const { id } of mon.moveSlots) battle.singleEvent('DisableMove', battle.dex.getActiveMove(id), null, mon);
     }
   };
-  const play = (changes, at = 0, other = {}, ask, past = false, then) => {
+  const play = (changes, at = 0, other = {}, ask, past = false, then, begins = false) => {
     const { used, places, commands: done } = steps[at], battle = reopen(steps[at]);
     const left = new Map([...thrown].map(([key, values]) => [key, values.slice(used.get(key) || 0)]));
     const odd = [], { log } = battle, thrownAt = [];
@@ -396,6 +396,8 @@ export async function turnsAgain(trial, turns, first, last, channel) {
         const [, side, text] = /^>(p[12]) (.*)$/.exec(command), parts = text.split(', ');
         if (battle.ended || battle.turn > last) break;
         const deciding = battle.turn === last && battle.requestState === 'move';
+        // What could be chosen is asked before the trial's own choices, which stand in the place of the refused ones.
+        if (begins && deciding) break;
         const aim = k => (battle.requestState === 'move' ? aimed.get(`${battle.turn}|${side}:${k}`) : undefined);
         for (const [k, part] of parts.entries()) if (aim(k)) parts[k] = `${part.replace(/ [+-]?[12]$/, '')} ${aim(k)}`;
         const others = deciding ? [...parts.keys()].filter(k => chosen.has(`${side}:${k}`)) : [];
@@ -443,7 +445,7 @@ export async function turnsAgain(trial, turns, first, last, channel) {
   });
   /** Whether each of `wants` could choose so with these changes as the last of these turns begins: a move by its id, or to leave with none. */
   const offers = (changes, wants, ask) => {
-    if (first < last) return Boolean(play(changes, 0, {}, ask, false, (battle, party) => battle.turn === last && canChoose(battle, party, wants))?.then);
+    if (first < last) return Boolean(play(changes, 0, {}, ask, false, (battle, party) => battle.turn === last && canChoose(battle, party, wants), true)?.then);
     const battle = reopen(steps[0]), party = new Map(battle.sides.flatMap(side => side.pokemon).map((mon, k) => [mon, steps[0].places[k]]));
     const find = pid => [...party].find(([, other]) => other === pid)[0];
     try {
