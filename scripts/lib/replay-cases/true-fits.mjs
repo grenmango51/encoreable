@@ -50,6 +50,14 @@ const BATTLES = [
   { why: 'So can the recoil off a Substitute', formatid: 'gen9ou', choices: [['move 2', 'move 2'], ...Array(4).fill(['move 1', 'move 2'])],
     teams: [[{ species: 'Staraptor', ability: 'Reckless', item: 'Life Orb', evs: { atk: 252 }, moves: ['Brave Bird', 'Agility'] }],
       [{ species: 'Blissey', ability: 'Natural Cure', item: 'Leftovers', nature: 'Bold', evs: { hp: 252, def: 252, spe: 4 }, moves: ['Charm', 'Substitute'] }]] },
+  { why: 'One that was brought back begins again from nothing', formatid: 'gen9ou', choices: [['move 1', 'move 1'], ['', 'switch 2'], ['move 2', 'move 1'], ['', 'switch 2'], ['move 3', 'switch 2'], ['move 3', 'move 1']],
+    teams: [[{ species: 'Breloom', ability: 'Effect Spore', evs: { atk: 252, spe: 252 }, moves: ['Close Combat', 'Swords Dance', 'Mud-Slap'] }],
+      [{ species: 'Tyranitar', ability: 'Unnerve', moves: ['Dragon Dance'] }, { species: 'Rabsca', ability: 'Synchronize', moves: ['Revival Blessing'] }]] },
+  { why: 'Two with the same ability say nothing of their Speeds where one hit takes both', formatid: 'gen9doublesou', choices: [['move 1, move 1', 'move 1, move 1']],
+    teams: [[{ species: 'Volcanion', ability: 'Water Absorb', evs: { spe: 252 }, moves: ['Heat Wave'] }, { species: 'Blissey', ability: 'Healer', moves: ['Calm Mind'] }],
+      [{ species: 'Bellibolt', ability: 'Damp', moves: ['Charge'] }, { species: 'Kingdra', ability: 'Damp', evs: { spe: 252 }, moves: ['Dragon Dance'] }]] },
+  { why: 'What a recoil costs goes by the HP that a Focus Sash had a hit take', formatid: 'gen9championsou', channel: 1, seeds: ['1,2,3,5'], full: true, choices: [['move 1', 'move 1'], ['move 2', 'move 2']],
+    teams: [[{ species: 'Swampert', ability: 'Torrent', evs: { hp: 32, atk: 32 }, moves: ['Wave Crash', 'Counter'] }, { species: 'Ditto', ability: 'Imposter', evs: { hp: 32 }, moves: ['Transform'] }], [{ species: 'Mamoswine', ability: 'Oblivious', item: 'Focus Sash', evs: { atk: 32 }, moves: ['Stealth Rock', 'Earthquake'] }, { species: 'Ditto', ability: 'Imposter', evs: { hp: 32 }, moves: ['Transform'] }]] },
 ];
 
 export default async ({ played, bench, heldTo, refused }) => {

@@ -754,7 +754,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       }
       let [least, most] = [1, max];
       for (const { shown: [from, to], step: at, held, most: left, after } of rows) {
-        const [low, high] = [0, 1].map(k => sums[step][k] - sums[at][k]).sort((a, b) => a - b), only = after ? after(max) : [1, max];
+        const [low, high] = [0, 1].map(k => sums[step][k] - sums[at][k]).sort((a, b) => a - b), only = !to ? [0, 0] : after ? after(max) : [1, max];
         if (!only) return null;
         least = Math.max(least, (held ? 1 : Math.max(only[0], Math.ceil(from * max - 1e-6))) + low);
         most = Math.min(most, (held ? 1 : Math.min(only[1], Math.floor(to * max + 1e-6), left?.(max) ?? Infinity)) + high);
@@ -2294,7 +2294,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
       const rows = chains.map((chain, k) => chain.wholes.get(wholes[k]));
       let states = new Set([0]), before = some[0];
       for (let at = 0; at < lines.length; at++) {
-        const { k, i, part, gain, portion, meets, lasts, rest, ofRest, from } = lines[at];
+        const { k, i, part, gain, portion, meets, lasts, last, rest, ofRest, from, with: whose } = lines[at];
         const { span, by } = rows[k][i], next = new Set(), whole = wholes[k];
         // The two visible HP changes use one pair of exact values,
         // including the rolls of earlier drains in this same history.
@@ -2306,7 +2306,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
         for (const state of states) {
           const was = Math.floor(state / place) % 4096, given = Math.floor(state / rollsAt), left = second ? 0 : given;
           const add = (hp, roll) => next.add(state % rollsAt + (hp - was) * place + roll * rollsAt);
-          if (!span || span[1] < 1) { add(lasts ? was : 0, left); continue; }
+          if (!span || span[1] < 1 || lasts && last) { add(lasts ? was : 0, left); continue; }
           // With the HP of its user followed too, the power is known.
           const power = lender >= 0 && Math.floor(state / 4096 ** lender) % 4096, each = power ? aloneAt(part, power, wholes[lender]) : all;
           const shows = hp => hp >= span[0] && hp <= span[1];
@@ -2321,7 +2321,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
           }
           const had = rest && Math.floor(state / rest) % 4096, same = from && Math.floor(state / from) % 4096;
           if (same) { if (shows(same)) add(same, left); } else if (was && had) {
-            for (const some of ofRest.sharesOf(had)) { const hp = gain ? Math.min(whole, was + some) : was - some; if (shows(hp)) next.add(state + (hp - was) * place - had * rest + (left - given) * rollsAt); }
+            for (const some of ofRest.sharesOf(had)) { const hp = gain ? Math.min(whole, was + some) : was - some; if (shows(hp)) next.add(state + (hp - was) * place - (had - whose.last) * rest + (left - given) * rollsAt); }
           } else if (was && portion) { const hp = was + portion(was); if (shows(hp)) add(hp, left); }
           else if (was && part) {
             const pinned = second && given && given <= each.length;

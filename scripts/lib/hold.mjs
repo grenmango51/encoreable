@@ -319,7 +319,8 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
       const nameOf = effect => (effect?.id === 'tox' ? 'psn' : effect?.name);
       // The lines about its holder that name nothing of what is put in order here, nor are what an ability just said it raises.
       const announced = i => /^\|-(?:un)?boost\|/.test(lines[i]) && lines.slice(0, i).findLast(line => !/^\|-(?:un)?boost\|/.test(line))?.endsWith('|boost');
-      const answers = x => lines.flatMap((line, i) => (line.startsWith('|-') && !line.endsWith('|[silent]') && !announced(i) && line.split('|')[2] === `${holderOf(x)}` && !list.some(y => y.effect?.name && says(line, nameOf(y.effect))) ? [i] : []));
+      // A loss without a cause is that of a hit.
+      const answers = x => lines.flatMap((line, i) => (line.startsWith('|-') && !line.endsWith('|[silent]') && !/^\|-damage\|[^|]*\|[^|]*$/.test(line) && !announced(i) && line.split('|')[2] === `${holderOf(x)}` && !list.some(y => y.effect?.name && says(line, nameOf(y.effect))) ? [i] : []));
       // What meets those that come in need not say its name (Toxic Spikes), until somebody ends it.
       const meets = x => {
         if (!x.state?.target?.pokemon || !x.effect) return -1;
