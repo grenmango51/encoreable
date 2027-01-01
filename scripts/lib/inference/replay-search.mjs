@@ -3760,6 +3760,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return { ...patch, evs: next.evs, ...(training.evs && { ivs: next.ivs }) };
     };
+    const tryLowerPriority = async (base, slot, line) => {
+      if (!slot || slot.pinned || line[1] !== 'move') return false;
+      const { dex } = validator, set = base.sets[slot.s][slot.i];
+      const shown = dex.moves.get(line[3]), optional = set.boxes?.standIns;
+      if (!shown.exists || !optional?.some(m => dex.moves.get(m).id === shown.id)) return false;
+      const required = set.moves.filter(m => !optional.includes(m));
+      const pool = replayMovePool(dex, formatid, dex.species.get(set.species).id);
+      const later = [...pool].map(m => dex.moves.get(m))
+        .filter(m => m.exists && m.priority < shown.priority && !required.includes(m.name))
+        .sort((a, b) => a.priority - b.priority);
+      for (const move of later) {
+        if (await tryChange(slot, { moves: [...required, move.name] }, base)) return true;
+      }
+      return false;
+    };
     const fitOrder = async (model, { trial: base, moved, tie = false, keep }) => {
       const speedOf = set => model.statModify(model.dex.species.get(set.species).baseStats, { ...set, ivs: { spe: set.ivs?.spe ?? training.ivCap } }, 'spe');
       const known = new Map(), pairs = [], formes = new Set();
@@ -3875,10 +3890,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (changed.length === before) return;
           }
           const played = changed.length && await test(sets, trial, 'speeds', base);
-          // The Speed needed for the closing effects can put a
-          // stopped choice ahead of an earlier action on this turn.
-          if (played && closing && base === best && played.score[0] === diff.turn && played.score[1] < diff.index) {
+          // The Speed needed for closing effects or replacements
+          // can put a hidden choice ahead of the move that stopped it.
+          if (played && (closing || switching && over) && base === best && played.score[0] === diff.turn && played.score[1] < diff.index) {
             const stop = difference(played), actors = actorsOf(stop);
+            if (actors.length && await tryLowerPriority(played, actors[1], stop.actual.split('|'))) return;
             if (actors.length && stop.actual.startsWith('|cant|') &&
                 await tryStopped(played, [stop.expected, stop.actual].map(l => l.split('|')), actors)) return;
           }
@@ -4175,22 +4191,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const stopped = turns[d.turn].slice(0, d.index).findLast(l => l.startsWith(`|cant|${lines[0][2]}|`));
         if (stopped && !stopped.split('|')[4] && await tryPriority(base, actors[0], true, stopped.split('|'))) return true;
       }
-      if (actions && actors[1] && !actors[1].pinned && lines[1][1] === 'move') {
-        const slot = actors[1], set = base.sets[slot.s][slot.i];
-        const { dex } = validator;
-        const shown = dex.moves.get(lines[1][3]);
-        const optional = set.boxes?.standIns;
-        if (shown.exists && optional?.some(m => dex.moves.get(m).id === shown.id)) {
-          const required = set.moves.filter(m => !optional.includes(m));
-          const pool = replayMovePool(dex, formatid, dex.species.get(set.species).id);
-          const later = [...pool].map(m => dex.moves.get(m))
-            .filter(m => m.exists && m.priority < shown.priority && !required.includes(m.name))
-            .sort((a, b) => a.priority - b.priority);
-          for (const move of later) {
-            if (await tryChange(slot, { moves: [...required, move.name] }, base)) return true;
-          }
-        }
-      }
+      if (actions && await tryLowerPriority(base, actors[1], lines[1])) return true;
       // A forced choice can change which action appears first. Replace
       // the assumed item and try the moves the log actually showed,
       // without optional fillers. Recheck both actors' earlier order.
