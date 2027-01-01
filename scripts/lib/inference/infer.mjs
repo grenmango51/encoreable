@@ -41,7 +41,7 @@ import {
 } from './knowledge.mjs';
 import { broughtSpecies, closedPlayerView, closedUsageFor, closedUsageShares, formatAbilities, formatGuesses, requiredItems, shownAbilities, withinUsageCut } from './usage.mjs';
 import { effectMatchesLooked, installClosedLookups, itemEquivMap, rosterIndexOf } from './equipment.mjs';
-import { searchReplay } from './replay-search.mjs';
+import { searchReplay, workings } from './replay-search.mjs';
 import { NATURE_ITSELF, NATURE_STATS, creditReused, evidencePass as readEvidence, readingEvents, reusedRowEvents } from './evidence.mjs';
 import { applyJoints, indexJoints, projectSharedAttacks, projectTeamConsistency } from './joints.mjs';
 import { clearCensus, count, eventsNow, takeCensus, useEvents } from './census.mjs';
@@ -3770,7 +3770,7 @@ async function inferClosed(options) {
   // it held, and of the few abilities a species has, every one. The log says
   // nothing about what a Pokemon that stayed on the bench holds.
   // The search takes whatever mends a line, so what people do run is first tried in its place: one with which the
-  // battle plays as it is, and then one that needs other spreads or dice.
+  // battle plays as it is, and then one that a second team plays.
   const rare = (teams, s, i) => ['ability', 'item'].filter(field => teams[s][i].boxes?.[field] === 'assumed' &&
     !available(s, i, field, teams).some(x => toID(x) === toID(teams[s][i][field])));
   const rareIn = teams => fielded.reduce((n, { s, i }) => n + rare(teams, s, i).length, 0);
@@ -3779,8 +3779,15 @@ async function inferClosed(options) {
       const shares = closedUsageShares(usage, dex, options.sets[s][i], field) || {}, { item, ability } = currentSets[s][i];
       const usual = available(s, i, field, currentSets).sort((a, b) => (shares[toID(b)] ?? 0) - (shares[toID(a)] ?? 0));
       let own = null;
-      for (const limits of [{ maxTrials: 1 }, CLASS_PLAY]) for (const value of own ? [] : usual) {
-        own ||= await playback.playedWith(`p${s + 1}`, i, { item, ability, [field]: value }, limits, sets => rareIn(sets) < rareIn(currentSets));
+      for (const maxTrials of [1, 2]) {
+        const kinds = new Set();
+        for (const value of own ? [] : usual) {
+          // A spread is fitted for one of each kind. What does the same here needs the same.
+          const kind = workings((field === 'item' ? dex.items : dex.abilities).get(value));
+          if (own || maxTrials > 1 && kinds.has(kind)) continue;
+          kinds.add(kind);
+          own = await playback.playedWith(`p${s + 1}`, i, { item, ability, [field]: value }, { ...CLASS_PLAY, maxTrials }, sets => rareIn(sets) < rareIn(currentSets));
+        }
       }
       count(`closed rare ${field} ${own ? 'not needed' : 'needed'}`);
       if (!own) continue;
