@@ -3,7 +3,7 @@
 // have been chosen has to be asked before the stand-in is played, or the lock is never seen to be one turn too long.
 export const battles = [14, 26, 41].map(seed => ({
   formatid: 'gen9ou',
-  known: [true, true],
+  known: true,
   maxTrials: 8,
   probes: 64,
   teams: [

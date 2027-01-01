@@ -541,6 +541,11 @@ export function weighing(again, inputs, wrong) {
   };
   const singles = inputs(again.asked), abilities = singles.filter(({ changes: [x, y] }) => !y && x.field === 'ability');
   for (const x of singles) if (x.changes[0].field !== 'type') weigh(x);
+  // A choice that never showed can put its user ahead of another whose choice did not show either, and only both together be right.
+  const choices = singles.filter(({ changes: [x, y] }) => !y && x.choice), settles = ({ helps, parts }) => helps && !parts;
+  if (![...found.values()].some(settles)) for (const { changes: [one, more] } of [...found.values()].filter(x => x.helps && x.changes[0].choice).slice(0, 4)) {
+    for (const { step, changes: [other] } of choices) if (!more && who(one) !== who(other)) weigh({ changes: [one, other], step: Math.min(step, choices.find(x => x.changes[0] === one)?.step ?? 0) });
+  }
   // What the IVs make of a move can be one of the few types that an ability goes by (Thick Fat).
   for (const type of singles) if (type.changes[0].field === 'type') for (const { changes, step } of abilities) {
     const alone = again.play(type.changes, type.step, {}, undefined, true), both = [...type.changes, ...changes], to = alone && again.play(both, Math.min(step, type.step), {}, undefined, true);
