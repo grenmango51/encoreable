@@ -1575,13 +1575,20 @@ function fallen(lines) {
   if (lines.includes('|gen|9')) {
     const singles = lines.includes('|gametype|singles');
     for (let i = 2; i < lines.length; i++) {
-      if (!lines[i].endsWith('|move: Destiny Bond') || !lines[i - 2].startsWith('|faint|')) continue;
-      if (!singles) {
-        const move = lines.slice(0, i - 2).findLast(l => /^\|(?:move|turn|switch)\|/.test(l));
-        if (!move?.startsWith('|move|') || lines[i - 2] !== `|faint|${move.split('|')[2]}`) continue;
-      }
+      if (!lines[i].endsWith('|move: Destiny Bond')) continue;
       const holder = /^\|faint\|(.+)$/.exec(lines[i - 1])?.[1];
-      if (holder && lines[i] === `|-activate|${holder}|move: Destiny Bond`) lines = lines.toSpliced(i--, 1);
+      if (!holder || lines[i] !== `|-activate|${holder}|move: Destiny Bond`) continue;
+      // Contact damage can leave the attacker at zero before its
+      // faint is announced. Since 437926906 that is enough.
+      let before = lines[i - 2];
+      if (/^\|detailschange\|.*\|\[silent\]$/.test(before)) before = lines[i - 3];
+      const fallen = /^\|faint\|(.+)$/.exec(before)?.[1];
+      if (!singles || !fallen) {
+        const move = lines.slice(0, i - 2).findLast(l => /^\|(?:move|turn|switch)\|/.test(l));
+        const source = fallen || /^\|-damage\|([^|]+)\|0 fnt(?:\||$)/.exec(before)?.[1];
+        if (!source || source === holder || !move?.startsWith(`|move|${source}|`)) continue;
+      }
+      lines = lines.toSpliced(i--, 1);
     }
   }
   // Another server leaves out what a Pokemon without HP is, or tells its status instead.
