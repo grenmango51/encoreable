@@ -316,10 +316,16 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
       if (!each && (comparator || !this.effect?.id)) return;
       const answers = x => x?.name && (each ? x[`on${each}`] : x.onStart);
       // One that just came in has started nothing yet, which its own first lines are still to come from (Trace).
-      const names = mon => (each === 'Update' && !mon.isStarted ? [] : [mon.getAbility?.(), mon.getItem?.(), ...Object.keys(mon.volatiles || {}).map(id => this.dex.conditions.get(id))].filter(answers).map(x => x.name));
+      const has = mon => [mon.getAbility?.(), mon.getItem?.(), ...Object.keys(mon.volatiles || {}).map(id => this.dex.conditions.get(id))];
+      const names = mon => (each === 'Update' && !mon.isStarted ? [] : has(mon).filter(answers).map(x => x.name));
       // A line about somebody else names whose it is behind that (Hospitality).
       // What something else did to it is no answer of its own (Frisk, which names its item).
-      const own = mon => { const all = names(mon), at = lines.findIndex(line => [`|${mon}|`, `|[of] ${mon}|`].some(whose => `${line}|`.includes(whose)) && all.some(name => line.includes(name) && (causeOf(line) ?? name) === name)); return at < 0 ? Infinity : at; };
+      const own = mon => {
+        const all = names(mon), at = lines.findIndex(line => [`|${mon}|`, `|[of] ${mon}|`].some(whose => `${line}|`.includes(whose)) && all.some(name => line.includes(name) && (causeOf(line) ?? name) === name));
+        // Once something else it has printed a line, which has no answer to this, this is over (a Booster Energy behind a Terrain).
+        const over = each && lines.slice(0, at).some(line => about(line, mon) && has(mon).some(x => x?.name && !answers(x) && says(line, x.name)));
+        return at < 0 || over ? Infinity : at;
+      };
       // Everybody is asked for an update after almost anything, so there it takes two in a row.
       const soon = each === 'Update' ? 4 : Infinity, prints = list.map(own).filter(at => at < soon);
       if (prints.includes(0) && (each !== 'Update' || prints.length > 1)) place(list, () => true, mon => (own(mon) < soon ? own(mon) : Infinity));

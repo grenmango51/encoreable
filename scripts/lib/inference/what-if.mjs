@@ -432,7 +432,13 @@ export async function turnsAgain(trial, turns, first, last, channel) {
   };
   const canChoose = (battle, party, wants) => [...wants].every(([pid, id]) => {
     const [mon] = [...party].find(([, other]) => other === pid);
-    if (!id) { mon.trapped = false; battle.runEvent('TrapPokemon', mon); return !mon.trapped; }
+    if (!id) {
+      mon.trapped = false;
+      battle.runEvent('TrapPokemon', mon);
+      // Showdown keeps one that is locked into a move only as it puts the request together.
+      mon.getMoveRequestData();
+      return !mon.trapped;
+    }
     return mon.getMoveRequestData().moves.some(move => move.id === id && !move.disabled) && !mon.moveSlots.some(slot => slot.id === id && slot.disabled);
   });
   /** Whether each of `wants` could choose so with these changes as the last of these turns begins: a move by its id, or to leave with none. */
@@ -579,11 +585,19 @@ function distinct(found) {
 
 const who = x => (x.side === undefined ? `${x.value}|${x.nth}` : `${x.side}:${x.i}`), same = (a, b) => a.length === b.length && a.every((x, k) => who(x) === who(b[k]) && x.field === b[k].field && String(x.value) === String(b[k].value) && x.choice === b[k].choice), clash = (a, b) => a.some(x => b.some(y => who(x) === who(y) && x.field === y.field));
 
+// How long something lasts was drawn when it began.
+const lasting = again => again.dice.filter(die => die.turn < again.last && die.i !== undefined && typeof die.value === 'number').flatMap(({ by: turn, i, key, nth, value, items, step }) => {
+  // Champions takes it from a list of lengths, and not one between two.
+  if (items) return items.length <= 8 && items.every(Number.isInteger) ? [...new Map(items.map((length, to) => [length, to]))].filter(([length]) => length !== items[value]).map(([, to]) => ({ step, changes: [{ field: 'die', value: key, nth, to, i, turn, face: to }] })) : [];
+  const [, low, end] = /\|random\|(\d+)\|(\d*)/.exec(key) || [], [from, to] = end ? [Number(low), Number(end)] : [0, Number(low)];
+  return to - from > 1 && to - from <= 8 ? Array.from({ length: to - from }, (_, k) => from + k).filter(face => face !== value).map(face => ({ step, changes: [{ field: 'die', value: key, nth, to: face, i, turn, face }] })) : [];
+}).slice(-24);
+
 /** The changes with which Showdown offers the choices it refused: one alone, one for each of them or two together. */
 export function offering(again, inputs, wants) {
   const reads = [], asks = changes => again.offers(changes, wants);
   if (again.offers([], wants, (pid, event) => reads.push({ pid, event, step: 0 }))) return { found: [], plays: 1 };
-  const singles = inputs(reads.concat([...wants.keys()].map(pid => ({ pid, event: '#item:*', step: 0 })))), soon = singles.filter(x => !x.late);
+  const singles = [...lasting(again), ...inputs(reads.concat([...wants.keys()].map(pid => ({ pid, event: '#item:*', step: 0 }))))], soon = singles.filter(x => !x.late);
   let plays = 1 + singles.length;
   // A guessed item that has to go is a likelier cause than another ability.
   const bare = ({ changes: [{ field, value }] }) => field === 'item' && !value, serving = wants => singles.filter(x => again.offers(x.changes, wants)).sort((a, b) => bare(b) - bare(a));
@@ -702,14 +716,7 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
   const dice = again.dice.filter(die => die.turn === again.last && (/\|(?:chance|sample)\|/.test(die.key) || die.key.includes('|random|100||'))).slice(-10)
     .flatMap(({ key, nth, value, outcomes, step }) => (typeof value === 'number' && !key.includes('|sample|') ? [value < 50 ? 99 : 0] : outcomes.filter(x => x !== value))
       .map(to => ({ step, changes: [{ field: 'die', value: key, nth, to }] })));
-  // How long something lasts was drawn when it began.
-  const lasting = again.dice.filter(die => die.turn < again.last && die.i !== undefined && typeof die.value === 'number').flatMap(({ by: turn, i, key, nth, value, items, step }) => {
-    // Champions takes it from a list of lengths, and not one between two.
-    if (items) return items.length <= 8 && items.every(Number.isInteger) ? [...new Map(items.map((length, to) => [length, to]))].filter(([length]) => length !== items[value]).map(([, to]) => ({ step, changes: [{ field: 'die', value: key, nth, to, i, turn, face: to }] })) : [];
-    const [, low, end] = /\|random\|(\d+)\|(\d*)/.exec(key) || [], [from, to] = end ? [Number(low), Number(end)] : [0, Number(low)];
-    return to - from > 1 && to - from <= 8 ? Array.from({ length: to - from }, (_, k) => from + k).filter(face => face !== value).map(face => ({ step, changes: [{ field: 'die', value: key, nth, to: face, i, turn, face }] })) : [];
-  }).slice(-24);
-  const singles = onlyOrder ? ordering().map(x => ({ ...x, step: 0 })) : [...aims, ...dice, ...lasting, ...inputs(again.asked)], soon = singles.filter(x => !x.late);
+  const singles = onlyOrder ? ordering().map(x => ({ ...x, step: 0 })) : [...aims, ...dice, ...lasting(again), ...inputs(again.asked)], soon = singles.filter(x => !x.late);
   const isLess = ({ changes: [{ field, value }] }) => field === 'ability' || field === 'item' && !value, less = singles.filter(isLess);
   // The trial already had each die fall every way that shows, so one alone comes last.
   const isDie = ({ changes: [x, y] }) => !y && x.field === 'die';

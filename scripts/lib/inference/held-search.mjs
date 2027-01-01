@@ -251,10 +251,16 @@ export function heldSearch({ options, slots, training, validator, turns, visible
   };
   // Where there is no preview the first turn can be played again at the earliest.
   const begins = validator.ruleTable.has('teampreview') ? 0 : 1;
+  const namesOf = (d, sets) => d.refused.map(pid => { const set = sets[pid[1] - 1][pid.slice(3)]; return `${pid.slice(0, 2)} ${set.name || set.species}`; });
+  const nameIn = line => line.split('|')[2].replace(/^(p[12])[a-d]?:/, '$1');
   // The turn on which one whose choice was refused took the moves of another.
   const copiedAt = (d, sets) => {
-    const names = d.refused.map(pid => { const set = sets[pid[1] - 1][pid.slice(3)]; return `${pid.slice(0, 2)} ${set.name || set.species}`; });
-    const turn = visible.slice(0, d.turn).findLastIndex(lines => lines.some(line => line.startsWith('|-transform|') && names.includes(line.split('|')[2].replace(/^(p[12])[a-d]?:/, '$1'))));
+    const names = namesOf(d, sets), turn = visible.slice(0, d.turn).findLastIndex(lines => lines.some(line => line.startsWith('|-transform|') && names.includes(nameIn(line))));
+    return turn < 0 ? undefined : turn;
+  };
+  // The turn on which one of them began the move it was still going on with on the turn before. It can tire of it without a word.
+  const lockedAt = (d, sets) => {
+    const names = namesOf(d, sets), line = (visible[d.turn - 1] || []).find(line => /^\|move\|.*\[from\] ?lockedmove/.test(line) && names.includes(nameIn(line))), turn = line ? begunAt(line, d.turn) : -1;
     return turn < 0 ? undefined : turn;
   };
   const cameIn = (name, turn) => Math.max(0, turns.slice(0, turn + 1).findLastIndex(lines => lines.some(line => /^\|(?:switch|drag|replace)\|/.test(line) && line.split('|')[2].replace(/^(p[12])[a-d]/, '$1') === name)));
@@ -334,7 +340,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     };
     if (base.built.report.complete || done()) return far;
     // Showdown refused a choice, or what was chosen in its place then played: ask which change has it offered.
-    const ways = [...d.refused?.length ? new Set([d.turn, copiedAt(d, base.sets)]) : []].map(first => async () => {
+    const ways = [...d.refused?.length ? new Set([d.turn, copiedAt(d, base.sets), lockedAt(d, base.sets)]) : []].map(first => async () => {
       const again = first !== undefined && await turnsAgain(base, visible, first, d.turn, channel);
       if (!again) return;
       const lines = visible[d.turn] || [], shown = d.refused.map(pid => lines.find(line => /^\|(?:move|cant)\|/.test(line) && again.whose(line.split('|')[2]) === pid) ||

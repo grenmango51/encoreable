@@ -225,8 +225,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         return modifyDamage.call(this, base, ...args);
       };
       b.actions.getDamage = function (source, target, ...rest) {
+        // Some go past a Substitute (Infiltrator).
+        const cover = b.event?.id === 'TryPrimaryHit' ? target?.volatiles?.substitute : null;
         const outer = current, mine = current = { source, target, turn: b.turn, at: b.log.length, hp: target?.hp, max: target?.maxhp,
-          behind: target?.volatiles?.substitute?.hp, maker: target?.volatiles?.substitute?.madeBy, used: rest[0], reads: [], cuts: [], left: [source, target].map(mon => mon && { mon, hp: mon.hp, max: mon.maxhp }) };
+          behind: cover?.hp, maker: cover?.madeBy, used: rest[0], reads: [], cuts: [], left: [source, target].map(mon => mon && { mon, hp: mon.hp, max: mon.maxhp }) };
         // Some amounts go by the HP the two have and not by a stat (Endeavor).
         const [move] = rest, { damageCallback } = move || {};
         // One that never takes the last HP says nothing of that (False Swipe).
@@ -538,6 +540,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     // be the line we want, even when it names the same target.
     const damage = Map.groupBy(lines.filter(l => l.kind === '-damage'), l => l.turn);
     for (const hit of hits) {
+      // What a Substitute took is on no line of its holder.
+      if (hit.behind) continue;
       const who = `${hit.target.side.id} ${hit.target.name}`;
       const line = damage.get(hit.turn)?.find(x => x.at >= hit.at && x.who === who);
       if (line && hit.spares && hit.amount >= hit.hp) line.held ??= /\|1\/\d/.test(line.line) ? 'both' : 'here';
@@ -1098,6 +1102,15 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         line.remainder.maker = { who, max, slot, body: bodyAt(slot, max) };
       }
     }
+    // Nor does any line show what a Substitute has left: the hits on it have a history of their own, in which
+    // the one that broke it took all that the others had left. One whose rest gave a share has it with that line.
+    const covers = [...Map.groupBy(under, ({ hit }) => hit.maker)].filter(([maker, all]) => maker && !lines.some(line => line.remainder && line.cover.maker === maker) &&
+      all.every(({ hit }, i) => hit.behind === (i ? all[i - 1].hit.behind - tookBy(all[i - 1].hit) : maker.initial))).map(([maker, all]) => {
+      const slot = holders.get(maker.who), { max, initial } = maker;
+      const base = { who: maker, max: initial, substitute: { size: shareStep(max, initial), maker: { who: maker.who, max, slot, body: bodyAt(slot, max) } } };
+      let last = { ...base, at: all[0].hit.at, now: initial };
+      return [last, ...all.map(({ hit, broke }) => last = { ...base, at: hit.at, last, hit, now: broke ? 0 : Math.max(1, hit.behind - tookBy(hit)) })];
+    });
     // A single recovery paid for by several hits, and a recoil off them, depends on every
     // target's maximum. A knockout contributes only the HP it had left.
     for (const line of lines) {
@@ -1197,7 +1210,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         ...(equal && { copied: `${equal.turn}|${equal.index}` }), ...(meets && { meets }), ...(ofRest && { ofRest }), ...(ones && (hit.exact.rest || passed || !ones.length || own.some(x => ones.includes(x))) ? { key: hit.key } : portion ? { portion } :
         !hit && share && [share(max)].flat().sort((a, b) => a - b).every((x, i, all) => (i ? x >= by : x <= by) || all.length === 1 && x === by) && { share }) });
     }
-    return { log: raw, hits: found, lines, ranks, paces: [...paces.values()], chains, splits, tasted: [...tasted.values()] };
+    return { log: raw, hits: found, lines, covers, ranks, paces: [...paces.values()], chains, splits, tasted: [...tasted.values()] };
   } finally { stream.destroy(); await drain; }
 }
 
@@ -1599,7 +1612,9 @@ function fittingRolls(lines, dice, { max: maxOf, change: changeOf, flex }) {
  * trial did with `before`: its hits at the stats and the maxima of those sets, each
  * Pokemon followed from line to line. Undefined where no rolls do.
  */
-export function rollsFor(model, { lines }, dice, sets, before, training) {
+export function rollsFor(model, { lines, covers = [] }, dice, sets, before, training) {
+  // Each in its place, since a die can count for a line of another as well (a drain).
+  if (covers.length) lines = [...lines, ...covers.flat()].sort((a, b) => a.at - b.at);
   const { species } = model.dex, changed = slot => slot && sets[slot.s][slot.i] !== before[slot.s][slot.i], stats = new Map();
   const ivs = set => Object.fromEntries(STAT_IDS.map(s => [s, (training.settled?.(set) ?? set).ivs?.[s] ?? training.ivCap]));
   const now = read => {

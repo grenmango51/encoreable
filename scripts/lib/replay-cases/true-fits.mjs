@@ -96,6 +96,11 @@ const BATTLES = [
   { why: 'One that is held in the air says nothing when its turn comes', formatid: 'gen9championsnationaldex', full: true, choices: [['move 1', 'move 2'], ['switch 2', 'move 1'], ['move 1', 'move 1']],
     teams: [[{ species: 'Umbreon', ability: 'Inner Focus', evs: { hp: 32 }, moves: ['Calm Mind'] }, { species: 'Aerodactyl', ability: 'Pressure', nature: 'Jolly', evs: { spe: 32 }, moves: ['Fly'] }],
       [{ species: 'Tapu Koko', ability: 'Electric Surge', evs: { atk: 32 }, moves: ['Sky Drop', 'Wild Charge'] }]] },
+  { why: 'What a Substitute took is not the same loss of its holder later that turn', formatid: 'gen9ou', seeds: ['3,2,3,4', '18,2,3,4'], choices: [['move 1', 'move 1'], ['move 2', 'move 2'], ['move 3', 'move 3']],
+    teams: [[{ species: 'Venusaur', ability: 'Overgrow', moves: ['Toxic', 'Substitute', 'Giga Drain'] }], [{ species: 'Snorlax', ability: 'Thick Fat', evs: { spa: 4 }, moves: ['Substitute', 'Belly Drum', 'Amnesia'] }]] },
+  { why: 'An item that starts by itself is no answer to the Terrain before it', formatid: 'gen9doublesou', choices: [['move 1, move 1', 'move 1, move 1']],
+    teams: [[{ species: 'Iron Boulder', ability: 'Quark Drive', item: 'Booster Energy', moves: ['Swords Dance'] }, { species: 'Indeedee-F', ability: 'Psychic Surge', item: 'Psychic Seed', moves: ['Calm Mind'] }],
+      [{ species: 'Umbreon', ability: 'Inner Focus', moves: ['Calm Mind'] }, { species: 'Milotic', ability: 'Marvel Scale', moves: ['Recover'] }]] },
 ];
 
 export default async ({ played, bench, heldTo, refused }) => {

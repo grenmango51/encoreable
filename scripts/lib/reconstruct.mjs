@@ -4055,13 +4055,14 @@ async function settleTurn(t, run, choosing, common, subs, subTurn, sample, budge
   }
 
   // One choice, with its dice put right until none is left to. The number of hits alone need not
-  // print more: the dice behind it wait for it.
+  // print more: the dice behind it wait for it. One of two can even print less of the line (a drop
+  // that the one target has to be spared and the other not).
   const straight = async (choice, dice = {}) => {
     for (let best = null; ;) {
-      const run = await play(dice, t, choice), score = scoreOf(run, t);
-      if (best && outranks(best.score, score)) return best;
-      best = { run, score, choice, dice };
-      const fixes = passed(best) || refused(best) || late() ? {} : putRight(run);
+      const run = await play(dice, t, choice), now = { run, score: scoreOf(run, t), choice, dice };
+      if (best?.score[0] > now.score[0]) return best;
+      if (!best || !outranks(best.score, now.score)) best = now;
+      const fixes = passed(now) || refused(now) || late() ? {} : putRight(run);
       if (Object.keys(fixes).every(i => i in dice)) return best;
       dice = { ...dice, ...fixes };
     }
