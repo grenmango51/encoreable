@@ -6004,6 +6004,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const end = read?.lines.at(-1), prior = end?.last;
             if (end?.slot && !end.slot.pinned && end.hit && prior?.hit && prior.turn === diff.turn &&
                 prior.index === begin && end.hit.source !== prior.hit.source &&
+                // A knockout from a fresh bar gives only a bound on
+                // the second hit. Leave that to the ordinary fit.
+                (end.shown?.[0] > 0 || prior.last?.now !== prior.last?.max) &&
                 await tryHistory({ ...read, twoAttackers: true })) return true;
           }
           // A spread attack ties its recipients through the same set.
