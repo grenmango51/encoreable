@@ -409,9 +409,9 @@ export async function turnsAgain(trial, turns, first, last, channel) {
       }
       // The trial never came to say who comes in for one that leaves behind the line. The replay shows it.
       while (!battle.ended && battle.turn <= last && battle.requestState === 'switch') {
-        const { at, line } = so();
-        if (line !== undefined && !past || !wanted[at]?.startsWith('|switch|')) break;
-        const coming = wanted.slice(at, at + 4).filter(line => line.startsWith('|switch|'));
+        const { at, line } = so(), coming = wanted.slice(at, at + 4).filter(line => line.startsWith('|switch|'));
+        // What the one that leaves says on its way out (Regenerator) comes first.
+        if (line !== undefined && !past || !coming.length) break;
         const made = battle.sides.filter(side => side.activeRequest?.forceSwitch).every(side => battle.choose(side.id, side.activeRequest.forceSwitch.map((must, k) => {
           const shown = must && coming.find(line => line.startsWith(`|switch|${side.id}${'abcd'[k]}: `)), next = shown && whose(shown.split('|')[2]);
           return next ? `switch ${side.pokemon.findIndex(mon => party.get(mon) === next) + 1}` : 'pass';
@@ -558,8 +558,9 @@ export function weighing(again, inputs, wrong) {
 // Many can say the same, as every nature that dislikes a taste does. Of the items a Pokemon could
 // have held none will do as well, and before it the two that leave the hits closest to the replay's.
 function distinct(found) {
-  const alike = new Map();
-  return found.sort((a, b) => Number(a.barred || false) - Number(b.barred || false) || (b.ordered || 0) - (a.ordered || 0) || b.at - a.at ||
+  // Spreads answer to every hit, so other causes go before another order of the stats.
+  const alike = new Map(), spread = ({ changes }) => changes.some(x => x.field === 'stats');
+  return found.sort((a, b) => Number(a.barred || false) - Number(b.barred || false) || (b.ordered || 0) - (a.ordered || 0) || spread(a) - spread(b) || b.at - a.at ||
     a.off - b.off || a.changes.length - b.changes.length || a.odd.length - b.odd.length).filter(({ changes }) => {
     const key = changes.map(c => `${c.side}${c.i}${c.field}`).join(), item = changes.find(c => c.field === 'item'), times = alike.get(key) || 0;
     alike.set(key, item && !item.value ? 9 : times + 1);

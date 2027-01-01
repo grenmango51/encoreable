@@ -325,8 +325,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           if ((first.order || 0) !== (second.order || 0) || (first.priority || 0) !== (second.priority || 0)) return;
           const [one, other] = [first, second].map(paceOf);
           if (!one?.from || !other?.from || one.mon === other.mon || one.turned !== other.turned) return;
-          // Of two as fast as one another Showdown can still say who comes first, but a draw does where they came in together.
-          const firm = [first, second].every(({ speed }) => Number.isInteger(speed)) && this.comparePriority({ ...first, speed: 1 }, { ...second, speed: 1 }) > 0;
+          // Of two as fast as one another Showdown can still say who comes first, but a draw does where they came in together,
+          // and nothing where the one showed only what else its holder has.
+          const firm = [first, second].every(x => Number.isInteger(x.speed) && !naturals.beside.has(x)) && this.comparePriority({ ...first, speed: 1 }, { ...second, speed: 1 }) > 0;
           return { turn: this.turn, at: this.log.length, firm, pair: (one.turned ? [other, one] : [one, other]).map(({ own, stat, who, from }) =>
             ({ who, by: own / stat, value: stat, ...from })) };
         };
@@ -742,7 +743,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     };
     // The least and the most HP it can have had there under a maximum, in whole numbers.
     // Nothing where none prints every line up to the next hit.
-    const wholes = ({ stay: { rows, steps }, step }, max) => {
+    const wholes = ({ stay: { rows, steps }, step, shown, now }, max) => {
+      if (shown ? !shown[1] : !now) return [0, 0];
       const sums = [[0, 0]];
       for (const step of steps) {
         const by = step(max), [low, high] = Array.isArray(by) ? by : [by, by], last = sums.at(-1);
@@ -804,7 +806,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(line.who), max: line.max, raises, against, paced: pacedBy(hit),
           top: hit.amount * shared.part / (hit.roll || 1), low: hit.roll ? low : 1, takes: [from - 1 / line.max, full ? Infinity : to + 1 / line.max],
           ...(amounts && { exact: { of: dealt && `${dealt.turn}|${dealt.index}`, room: max => {
-            const was = wholes(last, max), is = line.now ? wholes(line, max) : [0, 0];
+            const was = wholes(last, max), is = wholes(line, max);
             return was && is && (shared.sign > 0 ? [is[0] - was[1], full ? Infinity : is[1] - was[0]] : [was[0] - is[1], full ? Infinity : was[1] - is[0]]);
           }, amounts } }) });
         if (!dealt) {
@@ -853,7 +855,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           line.goes = { who: seen.who, gives };
           line.ofRest = { key: `${seen.turn}|${seen.index}`, who: seen.who, left: 'whole', sharesOf: hp => [gives(hp)] };
           exact = { room: max => {
-            const before = wholes(last, max), after = is[1] ? wholes(line, max) : [0, 0];
+            const before = wholes(last, max), after = wholes(line, max);
             return before && after && [before[0] - after[1], is[1] ? before[1] - after[0] : Infinity];
           }, amounts: times => {
             const range = wholes(seen, Math.round(other.max * times));
@@ -932,16 +934,16 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         top: had[1] * given * Math.abs(line.by) / (before - left.now), low: had[0] / had[1],
         takes: [from - 1 / line.max, full ? Infinity : to + 1 / line.max],
         ...(part && { exact: { amounts, room: whole => {
-          const before = wholes(last, whole), after = line.now ? wholes(line, whole) : [0, 0], room = before && after && between(before, after);
+          const before = wholes(last, whole), after = wholes(line, whole), room = before && after && between(before, after);
           return room && [room[0], full ? Infinity : room[1]];
         } } }) });
     }
     for (const entry of lines) {
       const { turn, index, last, own, gift, who, moved, max, line, healed, kind } = entry;
       const was = gift && behind(last.own), is = gift && behind(own);
-      // Shown at full HP it can have been any more.
+      // Shown at full HP, or at none, it can have been any more.
       if (was && is) {
-        const gained = kind === '-heal', dealt = healed?.amount || Math.abs(moved), given = gift.max, full = gained && FULL.test(tokenOf(line));
+        const gained = kind === '-heal', dealt = healed?.amount || Math.abs(moved), given = gift.max, full = gained ? FULL.test(tokenOf(line)) : !is[1];
         const between = changeRange(gained), takes = between(was, is);
         // Both shares can lie within what the lines show where no whole number of HP does.
         // A delayed gift uses the giver's maximum, even though
@@ -1678,11 +1680,11 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
     if (!slot || slot.pinned) return null;
     if (!states.has(slot)) {
       const guess = sets[slot.s][slot.i], given = training.settled?.(guess) ?? guess, own = kindOf(given.nature), held = maxima?.has(slot);
-      const least = -under, set = raised(slot, given);
-      // The highest that the type allows takes nothing off.
+      const least = -under, set = raised(slot, given), legal = new Map();
+      // The highest that the type allows takes nothing off, and a lower one as much as it is below that, as far as the investment makes up for it.
       const invested = (s, ev) => {
-        const iv = set.ivs?.[s] ?? training.ivCap, less = least && iv !== fittingIVs(slot, set, s)?.at(-1) ? training.ivCap - iv : 0;
-        return less ? ev - ev % step - less * step : ev;
+        const iv = set.ivs?.[s] ?? training.ivCap, top = least && ivAt({ slot, set, legal }, s, 0), less = top > iv ? ev - ev % step - (top - iv) * step : ev;
+        return less < 0 ? ev - ev % step - (training.ivCap - iv) * step : less;
       };
       const evs = Object.fromEntries(STAT_IDS.map(s => [s, invested(s, set.evs[s] || 0)])), first = { ...evs };
       if (held) {
@@ -1694,7 +1696,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
           excess -= take;
         }
       }
-      states.set(slot, { slot, set, given, own, held, least, first, evs, nature: own, legal: new Map(), tables: new Map(), hits: [], chains: [],
+      states.set(slot, { slot, set, given, own, held, least, first, evs, nature: own, legal, tables: new Map(), hits: [], chains: [],
         worn: 0, gear: [null, ...gear?.get(slot) || []],
         natures: fixed(slot) ? [own] : [...kinds.values()].filter(kind => (paces || kind.signs.spe === own.signs.spe) && (tastes?.get(slot)?.has(kind.name) ?? true)) });
     }

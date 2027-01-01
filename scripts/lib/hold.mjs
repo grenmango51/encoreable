@@ -46,12 +46,12 @@ export function holdAgain(battle, turns, channel, ties = false) {
  * that a hit or a heal would have left is from what the replay shows goes to `off`, as a share.
  * `other` of what it gives says where an effect was made to choose the other of two stats, `at`
  * has the same amounts by the line of the replay, and `gaps` how much faster the first of two
- * was that the replay has act in that order (`after` has all that come before one). `covered` has the hits that a Substitute took, and
+ * was that the replay has act in that order (`after` has all that come before one, `beside` those that only stand where their holder's others do). `covered` has the hits that a Substitute took, and
  * `sets` the HP it would have had where a move set it or where it came back in. `singleEvent`
  * is the one that answers by the HP they have.
  */
 export function holdTo(battle, sofar, channel, off, ties = false) {
-  const naturals = Object.assign(new Map(), { other: new Set(), covered: new Map(), sets: new Map(), at: new Map(), gaps: new Map(), after: new Map() });
+  const naturals = Object.assign(new Map(), { other: new Set(), covered: new Map(), sets: new Map(), at: new Map(), gaps: new Map(), after: new Map(), beside: new WeakSet() });
   let raised, compared;
   const sees = channel < 0 ? 'all' : `p${channel}`;
   let length = -1, last, here = 0;
@@ -276,8 +276,8 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
         const at = lines.findIndex(line => (shows.test(line) || stops(line)) && !/\[from\](?! ?lockedmove)/.test(line) && whose.some(name => line.replace(/^\|[^|]*/, '').startsWith(name)));
         return at < 0 ? Infinity : at;
       }, (x) => {
-        // What never shows comes after all that does, but the action of one that is down already says nothing.
-        if (holderOf(x).fainted) return Infinity;
+        // What never shows comes after all that does, but the action of one that is down already says nothing, nor does one that need not show (Pursuit).
+        if (holderOf(x).fainted || /^(?:beforeTurn|priorityCharge)Move$/.test(x.choice)) return Infinity;
         const mon = holderOf(x), slot = `${mon.getSlot()}: `, at = lines.findIndex(line => line === `|faint|${mon}` || line.startsWith(`|-damage|${mon}|0`) || /^\|(?:drag|switch)\|/.test(line) && line.split('|')[2].startsWith(slot));
         return at < 0 ? lines.length : at;
       });
@@ -307,7 +307,8 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
       const answers = x => x?.name && (each ? x[`on${each}`] : x.onStart);
       const names = mon => [mon.getAbility?.(), mon.getItem?.(), ...Object.keys(mon.volatiles || {}).map(id => this.dex.conditions.get(id))].filter(answers).map(x => x.name);
       // A line about somebody else names whose it is behind that (Hospitality).
-      const own = mon => { const all = names(mon), at = lines.findIndex(line => [`|${mon}|`, `|[of] ${mon}|`].some(whose => `${line}|`.includes(whose)) && all.some(name => line.includes(name))); return at < 0 ? Infinity : at; };
+      // What something else did to it is no answer of its own (Frisk, which names its item).
+      const own = mon => { const all = names(mon), at = lines.findIndex(line => [`|${mon}|`, `|[of] ${mon}|`].some(whose => `${line}|`.includes(whose)) && all.some(name => line.includes(name) && (causeOf(line) ?? name) === name)); return at < 0 ? Infinity : at; };
       // Everybody is asked for an update after almost anything, so there it takes two in a row.
       const soon = each === 'Update' ? 4 : Infinity, prints = list.map(own).filter(at => at < soon);
       if (prints.includes(0) && (each !== 'Update' || prints.length > 1)) place(list, () => true, mon => (own(mon) < soon ? own(mon) : Infinity));
@@ -330,9 +331,11 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
       const beside = x => {
         const all = list.filter(y => holderOf(y) && holderOf(y) === holderOf(x) && alike(x, y)), k = all.indexOf(x), shows = y => own(y) < Infinity;
         const before = all.slice(0, k).findLast(shows), after = all.slice(k).find(shows);
+        naturals.beside.add(x);
         return before ? own(before) + 0.25 : after ? own(after) - 0.25 : Infinity;
       };
       // It can print under another name (Perish Song), which is then the same one for all that have it, whatever it counts. Or something else answers it (Poison Heal).
+      // Where one of them shows its own name, another had nothing to show (Leftovers at full HP).
       const shape = at => lines[at].split('|').toSpliced(2, 1).join('|').replace(/\|\d+(?:\/\d+)?[^|]*/, '').replace(/\d+/g, '');
       guessed.clear();
       place(list, alike, x => {
@@ -340,7 +343,7 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
         if (twin) guessed.set(x, [twin[1]]);
         if (by < Infinity || !holderOf(x)) return by;
         const all = answers(x), peers = list.filter(y => y !== x && y.effect && y.effect === x.effect).map(y => answers(y).map(shape));
-        const alike = peers.length ? all.find(at => peers.every(shapes => shapes.includes(shape(at)))) : undefined;
+        const alike = peers.length && !list.some(y => y.effect && y.effect === x.effect && own(y) < Infinity) ? all.find(at => peers.every(shapes => shapes.includes(shape(at)))) : undefined;
         if (alike === undefined) guessed.set(x, []);
         return alike ?? all[0] ?? Infinity;
       });

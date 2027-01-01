@@ -37,6 +37,19 @@ const BATTLES = [
     teams: [[{ species: 'Mawile', ability: 'Intimidate', evs: { hp: 252 }, moves: ['Mud-Slap'] }], [{ species: 'Tyranitar', ability: 'Sand Stream', moves: ['Rock Slide'] }]] },
   { why: 'Where the two stats tie, a draw says which one a move goes by', formatid: 'gen9ou', seeds: ['1,2,3,4', '1,2,3,5', '1,2,3,6', '1,2,3,7'], choices: [['move 1', 'move 1']],
     teams: [[{ species: 'Slowbro-Galar', ability: 'Regenerator', moves: ['Shell Side Arm'] }], [{ species: 'Mew', ability: 'Synchronize', moves: ['Agility'] }]] },
+  { why: 'Frisk names two berries, each of which waits for its own time', formatid: 'gen9doublesou', choices: [['move 1, move 1', 'switch 3, move 1']],
+    teams: [[{ species: 'Snorlax', ability: 'Thick Fat', item: 'Chesto Berry', moves: ['Curse'] }, { species: 'Sneasler', ability: 'Poison Touch', item: 'Pecha Berry', evs: { spe: 252 }, moves: ['Swords Dance'] }],
+      [{ species: 'Mew', ability: 'Synchronize', moves: ['Calm Mind'] }, { species: 'Vigoroth', ability: 'Vital Spirit', moves: ['Bulk Up'] }, { species: 'Furret', ability: 'Frisk', moves: ['Coil'] }]] },
+  { why: 'Leftovers show nothing at full HP, whatever else their holder shows', formatid: 'gen9doublesou', choices: [['move 1, move 1 1', 'move 1, move 1']],
+    teams: [[{ species: 'Politoed', ability: 'Damp', item: 'Leftovers', evs: { spe: 252 }, moves: ['Perish Song'] }, { species: 'Garchomp', ability: 'Rough Skin', evs: { spe: 252 }, moves: ['Dragon Claw'] }],
+      [{ species: 'Corviknight', ability: 'Pressure', item: 'Leftovers', moves: ['Bulk Up'] }, { species: 'Snorlax', ability: 'Thick Fat', moves: ['Curse'] }]] },
+  { why: 'A Pursuit for one that stays says nothing before the turn', formatid: 'gen3ou', choices: [['move 1', 'move 1']],
+    teams: [[{ species: 'Tyranitar', ability: 'Sand Stream', evs: { spe: 252 }, moves: ['Pursuit'] }], [{ species: 'Breloom', ability: 'Effect Spore', moves: ['Focus Punch'] }]] },
+  { why: 'The last a Liquid Ooze takes can have been more than was left', formatid: 'gen9nationaldex', choices: [['move 1', 'move 1'], ...Array(6).fill(['move 1', 'move 2'])],
+    teams: [[{ species: 'Tentacruel', ability: 'Liquid Ooze', evs: { hp: 252 }, moves: ['Swords Dance'] }], [{ species: 'Bulbasaur', ability: 'Overgrow', moves: ['Leech Seed', 'Growth'] }]] },
+  { why: 'So can the recoil off a Substitute', formatid: 'gen9ou', choices: [['move 2', 'move 2'], ...Array(4).fill(['move 1', 'move 2'])],
+    teams: [[{ species: 'Staraptor', ability: 'Reckless', item: 'Life Orb', evs: { atk: 252 }, moves: ['Brave Bird', 'Agility'] }],
+      [{ species: 'Blissey', ability: 'Natural Cure', item: 'Leftovers', nature: 'Bold', evs: { hp: 252, def: 252, spe: 4 }, moves: ['Charm', 'Substitute'] }]] },
 ];
 
 export default async ({ played, bench, heldTo, refused }) => {
