@@ -66,6 +66,8 @@ function sharing(line, dex) {
 const MOST_LOWERED = 3;
 // How many spreads near one that fits every hit are asked whether rolls lead through them all, and how far off they are.
 const MOST_ASKED = 400, MOST_OFF = 16;
+// Of how many things that are wrong it is asked what else would be at the investment that they need.
+const MOST_INSTEAD = 6;
 // How many ways to have come through the lines so far `fittingRolls` goes on from.
 const MOST_PATHS = 3000;
 const SUBSTITUTE = /^\|-(activate|end)\|([^|]+)\|(?:move: )?Substitute(?:\|\[damage\])?$/;
@@ -2432,12 +2434,6 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
     for (const state of new Set(ends.map(end => end.state))) state.hits.push(common);
   }
   const speedOf = ({ speed, by, table, state }) => speed ?? by * Math.round(Math.exp(table(state.evs, state.nature)));
-  // How many times as hard a hit is as it was in the trial, as a logarithm.
-  const forceOf = part => {
-    let force = wornOf(part);
-    for (const { state, table, value, sign } of part.ends) force += sign * (table(state.evs, state.nature) - value);
-    return part.times ? force + Math.log(part.times()) : force;
-  };
   // How far a hit is, as a share, from what it took whatever its roll. Where some
   // rolls do it, a little for each that does not.
   const off = part => {
@@ -2464,7 +2460,10 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
       part.wrong = part.shortfall ? part.shortfall() : together(part.split.map(([side, state]) => [state ? maxOf(state, side) : side.max, side])) ? 0 : 1;
       return part.wrong && part.wrong + 0.03;
     }
-    const force = forceOf(part), { takes: [from, to], low, floor, ceiling } = part.hit, most = Math.exp(part.base + force), least = most * low;
+    let force = wornOf(part);
+    for (const { state, table, value, sign } of part.ends) force += sign * (table(state.evs, state.nature) - value);
+    if (part.times) force += Math.log(part.times());
+    const { takes: [from, to], low, floor, ceiling } = part.hit, most = Math.exp(part.base + force), least = most * low;
     part.wrong = 0;
     part.more = from * (1 - 1e-9) > most;
     if (part.more) part.wrong = Math.log(from / most);
@@ -2896,9 +2895,13 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
   // What puts one right can put another wrong: a larger maximum asks for a harder hit before it, and
   // that for another target of the same attacker. So whatever is wrong is put right by the change that
   // costs the others the least, and what has changed then stays for a while.
+  // The investments behind each thing that is wrong, and whether it is less so now.
+  const askedFor = () => [...parts.filter(part => off(part) && part.wrong).map(part => [part.ends, () => !(off(part) && part.wrong)]),
+    ...linked.flatMap(chain => { const count = splits(chain); return count ? chain.split.map(part => [part.ends, () => splits(chain) < count]) : []; }),
+    ...ties.filter(apartBy).flatMap(tie => (tie.asks || tie.parts).map(part => [part.ends, () => !apartBy(tie)]))];
+  // The HP alone, paid for in the ordinary order.
+  const alone = { ends: new Map(), donors }, every = Array.from({ length: cap / step + 1 }, (_, n) => n * step);
   const chase = () => {
-    // The chase varies HP alone, paying from the ordinary donor order.
-    const alone = { ends: new Map(), donors };
     const around = state => {
       const tied = ties.length ? new Set([...state.chains].flatMap(chain => chain.ties)) : [];
       let sum = cost(state);
@@ -2907,12 +2910,10 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
       for (const tie of tied) sum += 0.03 * apartBy(tie);
       return sum;
     };
-    const stays = new Map(), every = Array.from({ length: cap / step + 1 }, (_, n) => n * step);
+    const stays = new Map();
     let far = 0, least = 0, found = null;
     for (let k = 0; k < 150; k++) {
-      const asked = [...parts.filter(part => off(part) && part.wrong).map(part => [part.ends, () => !(off(part) && part.wrong)]),
-        ...linked.flatMap(chain => { const count = splits(chain); return count ? chain.split.map(part => [part.ends, () => splits(chain) < count]) : []; }),
-        ...ties.filter(apartBy).flatMap(tie => (tie.asks || tie.parts).map(part => [part.ends, () => !apartBy(tie)]))];
+      const asked = askedFor();
       if (!asked.length) break;
       const [ends, mended] = pick(asked), free = ends.filter(({ state, stat }) => !(stays.get(state)?.[stat] > k));
       if (!free.length) continue;
@@ -3012,20 +3013,35 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
   // what is faster than it, and no slower than what is slower.
   const around = ({ pace: [fast, slow], wrong }) => parts.filter(({ pace, wrong: also }) => pace && !also && (pace[1].state && pace[1].state === fast.state || pace[0].state && pace[0].state === slow.state) &&
     speedOf(pace[0]) <= speedOf(pace[1]) * Math.exp(wrong) + 1e-6);
-  // A hit can stay wrong because another that goes by the same stat would be wrong at the one that it needs.
-  const beside = ({ hit, ends, wrong, more }) => ends.filter(end => end.sign).flatMap(({ state, stat, sign }) => state.hits.flatMap(part => {
-    const end = part.hit && !part.wrong && part.ends.find(end => end.state === state && end.stat === stat);
-    if (!end?.sign || part.hit === hit) return [];
-    const { takes: [from, to], low } = part.hit, most = Math.exp(part.base + forceOf(part) + (more ? wrong : -wrong) * sign * end.sign);
-    return from > most ? [{ hit: part.hit, more: true }] : to < most * low ? [{ hit: part.hit, more: false }] : [];
-  }));
+  const unfits = () => [...parts.filter(part => part.wrong), ...linked.flatMap(chain => (splits(chain) ? chain.split : [])), ...ties.flatMap(tie => (apartBy(tie) ? tie.parts : []))];
+  // What is wrong can stay so because others would be at the investments that it needs: the fewest that any of those puts
+  // wrong. What goes by the HP of two can need another of both.
+  const instead = () => {
+    const had = new Set(unfits()), found = new Map(), free = ({ state, stat }) => state && !state.locked && !(state.held && stat === 'hp');
+    const to = (state, stat, v, nature = state.nature) => { const evs = stat === 'hp' ? levelled(state, v, alone) : paid(state, stat, v); return evs ? [[[state, evs, nature]]] : []; };
+    for (const [ends, mended] of new Map(askedFor().map(x => [x[0], x])).values().take(MOST_INSTEAD)) {
+      const open = ends.filter(free), [one, two] = [...new Set(open.filter(end => end.stat === 'hp').map(({ state }) => state))];
+      const ways = [...open.flatMap(({ state, stat }) => (stat === 'hp' ? maximaOf(state).flatMap(v => to(state, stat, v)) : state.natures.flatMap(nature => every.flatMap(v => to(state, stat, v, nature))))),
+        ...(two ? maximaOf(one).flatMap(v => to(one, 'hp', v)).flatMap(([a]) => maximaOf(two).flatMap(v => to(two, 'hp', v)).map(([b]) => [a, b])) : [])];
+      let least;
+      for (const way of ways) {
+        const was = way.map(([state]) => [state, state.evs, state.nature]), put = every => { for (const [state, evs, nature] of every) Object.assign(state, { evs, nature }); for (const [state] of every) state.hits.forEach(off); };
+        put(way);
+        const now = mended() && unfits().filter(part => part.hit && !had.has(part));
+        if (now && !(least?.length <= now.length)) least = now.map(({ hit: { turn, index }, more }) => ({ turn, index, more }));
+        put(was);
+      }
+      for (const x of least || []) found.set(JSON.stringify(x), x);
+    }
+    return [...found.values()];
+  };
   // What stays wrong: two that act in this order, a hit and whether it has to do more, or one
   // whose HP no numbers lead through.
-  const astray = [...new Set([...parts.filter(part => part.wrong), ...parts.filter(part => part.wrong && part.pace).flatMap(around), ...parts.filter(part => part.wrong && part.hit).flatMap(beside), ...linked.flatMap(chain => (splits(chain) ? chain.split : [])), ...ties.flatMap(tie => (apartBy(tie) ? tie.parts : [])),
+  const astray = [...new Set([...unfits(), ...parts.filter(part => part.wrong && part.pace).flatMap(around),
     // Where the best stat of one is not the one named, what else asks for its stats.
     ...all.filter(state => torn(state)).flatMap(state => state.hits)])]
     .flatMap(part => (part.pace ? [{ order: part.between, turn: part.turn }] : part.matches ? besides(part) : part.hit ? [{ turn: part.hit.turn, index: part.hit.index, more: part.more }] : []))
-    .concat(stuck, [...new Set([...linked.filter(chain => splits(chain)).map(chain => chain.state), ...unprinted()])].filter(state => state?.slot).map(({ slot }) => ({ whole: slot })));
+    .concat(unfit ? instead() : [], stuck, [...new Set([...linked.filter(chain => splits(chain)).map(chain => chain.state), ...unprinted()])].filter(state => state?.slot).map(({ slot }) => ({ whole: slot })));
   count('hit fits');
   count('hit fit annealing steps', steps);
   count('hit fit constraint scores', scores);

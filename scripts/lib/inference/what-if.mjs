@@ -158,6 +158,8 @@ export async function playedAgain({ built }, teams, turns, channel, held) {
 
 const swapped = (battle, mon, field, value) => {
   const id = battle.toID(value);
+  // Some rules read what a team started with.
+  if (/^(?:item|ability|moves)$/.test(field)) mon.set = { ...mon.set, [field]: value };
   if (field === 'item') Object.assign(mon, { item: id, itemState: battle.initEffectState({ id, target: mon }) });
   else if (field === 'ability' || field === 'copied') Object.assign(mon, { ability: id, abilityState: battle.initEffectState({ id, target: mon }) }, field === 'ability' && { baseAbility: id });
   else if (field === 'moves') {
@@ -647,7 +649,7 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
   const aboutOf = line => (line?.match(/p[12][a-d]?: [^|]+/g) || []).map(again.whose);
   const found = [], near = [], sooner = [], lost = [], met = new Set([start.line]), refused = new Map(), silent = new Map(), idle = [], likewise = new Map();
   let first = actor ? [{ ...actor, field: 'next' }] : [], plays = 0, limit = most;
-  const kindOf = line => line?.split('|')[1];
+  const kindOf = line => line?.split('|')[1], stopped = /^\|cant\|[^|]*\|[^|]*\|([^|]+)/.exec(line)?.[1];
   // How much of the wanted line this is, where the same one does the same.
   const likeness = other => { const [a, b] = [line, other || ''].map(x => x.split('|')); return a.slice(0, 4).join() === b.slice(0, 4).join() ? a.filter((x, k) => x === b[k]).length : 0; };
   // The furthest that a play with these changes gets. A die nobody threw before can also fall another
@@ -699,8 +701,9 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
       asks.push(...reads.filter(x => x.pid === who(by) || x.event === '#moveSlots'));
     }
     // How long something lasts, or whom a choice made on an earlier turn was aimed at, can show at any line on the way.
-    const lasts = changes[0].turn !== undefined;
-    if (to?.at !== start.at && !(lasts && to?.at >= 0)) return;
+    // So can the move that this line names as its user's choice: it can come too early for a second wrong guess.
+    const early = changes[0].turn !== undefined || changes.some(x => x.choice && x.choice === stopped);
+    if (to?.at !== start.at && !(early && to?.at >= 0)) return;
     if (to.line === start.line) {
       const alone = changes.length === 1, more = alone || changes.some(x => x.choice) ? fresh(reads, step) : [];
       const did = [...new Set(more.map(({ pid, event }) => pid + event)), ...to.odd].sort().join(), key = `${who(changes[0])} ${did}`;
@@ -712,7 +715,7 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
     if (seen.has(to.line)) return;
     seen.add(to.line);
     // One that gives itself away there explains nothing, unless somebody else was first with the like.
-    if (!changes.some(({ field, value, choice }) => field !== 'die' && [value, choice].some(name => name && typeof name === 'string' && to.line?.includes(name)))) return { changes, step, reads, about: aboutOf(to.line) };
+    if (!changes.some(({ field, value, choice }) => field !== 'die' && [value, choice].some(name => name && typeof name === 'string' && name !== stopped && to.line?.includes(name)))) return { changes, step, reads, about: aboutOf(to.line) };
     if (kindOf(to.line) === kindOf(line) && changes.every(x => x.field === 'item')) near.push(to);
   };
   const together = (a, b, seen, known) => (clash(a.changes, b.changes) ? undefined : ask([...a.changes, ...b.changes], Math.min(a.step, b.step), seen, known));

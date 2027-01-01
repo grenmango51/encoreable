@@ -301,6 +301,44 @@ Dex.data.Rulesets[toID(CLAUSE_FIRST)] = {
   onBegin() { printClause(this); },
 };
 
+// Before 7bb2fd186 one entrant could announce its field boost
+// before the other's entry hazard ended the game. The log reader
+// puts the announcement after the faint. Ask the skipped callback
+// for its lines on a copy, keeping the terminal state unchanged.
+export const LAST_ENTRY = 'Last Entry Mod';
+const fieldBoosts = new Set(['Quark Drive', 'Protosynthesis']);
+export function lastEntry(lines, date) {
+  if (!(date < Date.UTC(2025, 0, 28, 22, 51, 17)) || !lines.includes('|gametype|singles') || !lines.includes('|gen|9')) return false;
+  const end = lines.slice(lines.findLastIndex(l => l.startsWith('|turn|')));
+  return end.some((l, i) => {
+    const [, who, name] = /^\|-activate\|([^|]+)\|ability: ([^|]+)$/.exec(l) || [];
+    return who && end[i - 1]?.startsWith('|faint|') && end[i + 1]?.startsWith(`|-start|${who}|`) &&
+      fieldBoosts.has(name) && end.slice(i + 2).some(line => line.startsWith('|win|'));
+  });
+}
+function lastFieldBoost(battle) {
+  const { fieldEvent } = battle;
+  battle.fieldEvent = function (id, targets) {
+    const result = fieldEvent.call(this, id, targets);
+    if (id !== 'SwitchIn' || !this.ended || targets?.length !== 2 || !targets.some(p => p.fainted)) return result;
+    for (const mon of targets) {
+      const ability = mon.getAbility();
+      if (mon.fainted || mon.volatiles[ability.id] || !fieldBoosts.has(ability.name)) continue;
+      const earlier = Object.create(this);
+      earlier.log = [];
+      earlier.prng = this.prng.clone();
+      const copy = Object.assign(Object.create(mon), { battle: earlier, volatiles: { ...mon.volatiles } });
+      earlier.singleEvent('Start', ability, { ...mon.abilityState, target: copy }, copy);
+      if (earlier.log.length === 2 && earlier.log[0].startsWith('|-activate|')) this.log.splice(-2, 0, ...earlier.log);
+    }
+    return result;
+  };
+}
+Dex.data.Rulesets[toID(LAST_ENTRY)] = {
+  effectType: 'Rule', name: LAST_ENTRY, desc: 'Prints the opposing field boost alongside a winning hazard knockout',
+  onBegin() { lastFieldBoost(this); },
+};
+
 export const DELAYED_ENERGY = 'Delayed Energy Mod';
 function delayEnergy(battle) {
   const { fieldEvent } = battle;
@@ -418,6 +456,7 @@ export function printAsBefore(battle) {
   if (battle.ruleTable.has(toID(SILENT_FLASH))) silentFlash(battle);
   if (battle.ruleTable.has(toID(SILENT_DELAY))) silentDelay(battle);
   if (battle.ruleTable.has(toID(LAST_DELAY))) lastHint(battle);
+  if (battle.ruleTable.has(toID(LAST_ENTRY))) lastFieldBoost(battle);
   if (battle.ruleTable.has(toID(SILENT_CHARGE))) silentCharge(battle);
   if (battle.ruleTable.has(toID(SILENT_GUARD))) silentGuard(battle);
   if (battle.ruleTable.has(toID(ROUNDED_DOWN))) roundDown(battle);

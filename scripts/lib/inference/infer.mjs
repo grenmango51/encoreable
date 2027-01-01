@@ -343,8 +343,14 @@ export async function searchReadings(options, { priorityPools = false } = {}) {
     if (!multiple || base !== sets || forced.length || priorityPools || pin || trial.built.report.complete || Date.now() >= deadline) return;
     const { turn, index, expected, actual } = trial.built.report.diffs[0];
     const announced = tagsOf(String(actual)).from?.startsWith('ability: ') && actual.split('|')[2];
-    if (!turn || !expected?.startsWith('|-damage|') && !announced) return;
-    const attack = log => splitTurns(battleLines(log))[turn]?.slice(0, index).findLast(l => l.startsWith('|move|'))?.split('|');
+    const immune = expected?.startsWith('|-immune|');
+    if (!turn || !immune && !expected?.startsWith('|-damage|') && !announced) return;
+    // On an immunity revisit the target's own preceding move.
+    const attack = log => {
+      const row = splitTurns(battleLines(log))[turn];
+      const target = immune && row?.[index]?.split('|')[2];
+      return row?.slice(0, index).findLast(l => l.startsWith(target ? `|move|${target}|` : '|move|'))?.split('|');
+    };
     const [, , who, move] = attack(unmasked) || [];
     if (!who || (who === attack(lines)?.[2] && who !== announced)) return;
     const s = Number(who[1]) - 1, team = sets[s];

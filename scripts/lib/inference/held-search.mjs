@@ -43,6 +43,16 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     if (!crystals.has(key)) crystals.set(key, zMoveOptions(formatid, set.species, null, toID(move)).map(({ item }) => item).filter(item => canHold(validator, set, validator.dex.items.get(item))));
     return crystals.get(key);
   };
+  // The moves of one with another base behind what its crystal powered, one for each category and power.
+  const basesFor = (set, name) => {
+    const { dex } = validator, guessed = set.boxes?.standIns || [], shown = set.moves.filter(move => !guessed.includes(move)), ways = new Map();
+    for (const { move } of zMoveOptions(formatid, set.species, name).sort((a, b) => set.moves.includes(b.move) - set.moves.includes(a.move))) {
+      const { category, zMove } = dex.moves.get(move), power = zMove?.basePower, kind = `${category} ${power}`;
+      if (!power || !set.moves.includes(move) && shown.length > 3 || ways.has(kind)) continue;
+      ways.set(kind, { category, power, moves: [move, ...shown.filter(x => x !== move), ...guessed.filter(x => x !== move)].slice(0, 4) });
+    }
+    return [...ways.values()];
+  };
   // What nothing shown settles among the things Showdown read before this line, each from the
   // action that first read it. Over several turns, of those the line is not about only their
   // abilities and the items it asked for by name.
@@ -56,7 +66,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       for (const choice of choosable(again.now(side, i), moves)) free.push({ step: 0, changes: [{ side, i, field: 'moves', choice }] });
     }
     for (const slot of slots) {
-      const { s, i, side, abilities, items } = slot, set = base.sets[s][i], now = again.now(side, i), pid = `${side}:${i}`;
+      const { s, i, side, name, abilities, items } = slot, set = base.sets[s][i], now = again.now(side, i), pid = `${side}:${i}`;
       const named = far && ![d.expected, d.actual].some(line => line.split('|').some(x => again.whose(x) === pid));
       if (!now) continue;
       const asked = new Map();
@@ -98,11 +108,25 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       // One that never came in as itself can be told of by a name that nobody else has.
       const other = d.actual.split('|').findIndex(x => again.whose(x) === pid), shown = d.expected.split('|')[other];
       if (/^p[12][a-d]?: /.test(shown) && !again.whose(shown) && !visible.some(lines => lines.some(line => line.startsWith('|switch|') && identName(line.split('|')[2]) === set.name))) offer('name', 0, identName(shown));
+      // A verdict on what both teams started with counts one that never came in. It can be what somebody has on the other side.
+      if (/^\|-message\|/.test(d.expected) && /^\|-message\|/.test(d.actual) && !held.includes(`${pid}:item`) && set.boxes?.entered === false) {
+        for (const { item, moves } of base.sets[1 - s]) for (const move of item ? moves : []) {
+          if (legalSet(validator, { ...set, item, moves: [move] })) free.push({ step: 0, changes: [{ side, i, field: 'item', value: item }, { side, i, field: 'moves', value: [move] }] });
+        }
+      }
       // One that never showed its choice, or was made to use another move, can have made any other.
       const guessed = set.boxes?.standIns || [], own = set.moves.filter(m => !guessed.includes(m)), read = asked.get('#moveSlots');
       // The move that something kept it from is what it chose.
       const [, stopped, barred] = /^\|cant\|([^|]*)\|[^|]*\|([^|]+)/.exec(d.expected) || /^\|-prepare\|([^|]*)\|([^|]+)\|\[premajor\]/.exec(d.expected) || [];
       if (now.isActive && barred && again.whose(stopped) === pid) offer('moves', 0, undefined, barred);
+      // So is the one that the replay shows, where the trial had to choose another because Showdown refused it.
+      const lines = now.isActive && !far && visible[d.turn] || [], whom = `${side}${'abcd'[now.position]}: ${name}`, mine = lines.findIndex(line => line.startsWith(`|move|${whom}|`));
+      const used = lines[mine]?.split('|')[3], [act, move] = mine < 0 ? [] : base.built.inputLog.findLast(line => line.startsWith(`>${side} `) && line.includes(' move '))?.slice(4).split(', ')[now.position]?.split(' ') || [];
+      if (act === 'move' && set.moves.includes(used) && !move.startsWith(toID(used))) offer('moves', 0, undefined, used);
+      // What a crystal powered can have been a move of the other kind, to which somebody reacts otherwise.
+      if (act === 'move' && lines.slice(0, mine).includes(`|-zpower|${whom}`)) for (const { category, moves } of basesFor(set, used)) {
+        if (category !== dex.moves.get(move).category) free.push({ step: 0, changes: [{ side, i, field: 'moves', value: moves, choice: moves[0], powered: true }] });
+      }
       const pool = () => [...replayMovePool(dex, formatid, dex.species.get(set.species).id)].map(id => dex.moves.get(id)).filter(({ name }) => !set.moves.includes(name));
       // One that struggles has nothing it could choose: what it never showed is barred as well.
       if (now.isActive && [d.expected, ...(visible[d.turn] || []).slice(Math.max(0, d.index))].some(line => /^\|(?:-activate|move)\|[^|]*\|(?:move: )?Struggle(?:\||$)/.test(line) && again.whose(line.split('|')[2]) === pid)) {
@@ -501,15 +525,10 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         // The move that a crystal powered. The same crystal then goes to that move.
         const goingTo = move => trial.built.inputLog.flatMap((line, k) => { const other = line.startsWith(`>${side} `) && line.replace(/move \S+ zmove/, `move ${toID(move)} zmove`); return other && other !== line ? [[k, other]] : []; });
         for (const { powered: { name, category, basePower } } of new Map(powered.map(hit => [hit.powered.name, hit])).values()) {
-          const guessed = set.boxes?.standIns || [], shown = set.moves.filter(move => !guessed.includes(move)), ways = new Map(), others = new Map();
-          for (const { move } of zMoveOptions(formatid, set.species, name).sort((a, b) => set.moves.includes(b.move) - set.moves.includes(a.move))) {
-            const base = dex.moves.get(move), power = base.zMove?.basePower, same = base.category === category, kinds = same ? ways : others, kind = same ? power : `${base.category} ${power}`;
-            if (!power || same && power === basePower || !set.moves.includes(move) && shown.length > 3 || kinds.has(kind)) continue;
-            kinds.set(kind, [move, ...shown.filter(x => x !== move), ...guessed.filter(x => x !== move)].slice(0, 4));
-          }
-          behind.push(['moves', [...ways].map(([power, moves]) => ({ patch: { moves }, by: new Map(powered.filter(hit => hit.powered.name === name).map(hit => [hit.key, power / basePower])) }))]);
+          const ways = Map.groupBy(basesFor(set, name), base => base.category === category);
+          behind.push(['moves', (ways.get(true) || []).filter(({ power }) => power !== basePower).map(({ power, moves }) => ({ patch: { moves }, by: new Map(powered.filter(hit => hit.powered.name === name).map(hit => [hit.key, power / basePower])) }))]);
           // One of the other kind goes by other stats, which takes another reading.
-          for (const moves of others.values()) offer('moves', { moves }, 3, false, goingTo(moves[0]));
+          for (const { moves } of ways.get(false) || []) offer('moves', { moves }, 3, false, goingTo(moves[0]));
         }
         for (const [field, gear] of behind) {
           const best = gear.length && fit(hits, trial.sets, [[true, 1], [false, 1]], new Map([[slot, gear]])).find(x => x.slot === slot)?.worn;
