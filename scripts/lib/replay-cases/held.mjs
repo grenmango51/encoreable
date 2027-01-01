@@ -25,7 +25,10 @@ export default async () => {
     ['gen9championsdoublesou:dev:22', 'a half that is marked stays on its side'],
     ['gen9championsdoublesou:dev:7', 'nor does it have anything to do with what a Leech Seed gives before'],
     ['gen9doublesou:dev:55', 'an ability that never shows comes after the hazards'],
+    ['gen9ou:dev:120', 'a Healing Wish with nothing to heal says nothing'],
     ['gen9championsou:dev:55', 'an effect can raise nothing'],
+    ['gen9championsou:dev:88', 'one that is revived has what its heal shows'],
+    ['gen9championsnationaldex:dev:85', 'what an ability found on another names its own holder last'],
     ['gen3ou:dev:20', 'the leads are held too where there is no preview'],
   ]) {
     const [formatid, , n] = id.split(':'), name = `fuzz:${id}`, recipe = plantRecipe({ formatid, n: name, varied: true, cap: plantOf(name).cap });

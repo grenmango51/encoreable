@@ -18,13 +18,13 @@ const ACTIONS = /^(?:move|switch|instaswitch|megaEvo.?|terastallize|runDynamax)$
 const holderOf = x => [x, x.pokemon, x.effectHolder].find(mon => mon?.getActionSpeed);
 const alike = (a, b) => (a.order || 0) === (b.order || 0) && (a.priority || 0) === (b.priority || 0);
 
-/** Calls this as the battle starts: with no preview the leads are in before the last command of its header is done. */
+/** Calls this as the battle starts, once its rules are in force: with no preview the leads are in before the last command of its header is done. */
 export function beforeStart(battle, hook) {
-  const { start } = battle;
-  battle.start = function (...args) {
-    battle.start = start;
+  const { runPickTeam } = battle;
+  battle.runPickTeam = function (...args) {
+    battle.runPickTeam = runPickTeam;
     hook();
-    return start.apply(this, args);
+    return runPickTeam.apply(this, args);
   };
 }
 
@@ -126,7 +126,8 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
       return /(?:protosynthesis|quarkdrive|\|)(atk|def|spa|spd|spe)(?:\||$)/.exec(line)?.[1] || own;
     };
     mon.sethp = function (to) {
-      const hp = this.hp && nearest(this, next('-sethp', 2), to);
+      // One that is revived shows it as a heal.
+      const hp = this.hp && nearest(this, next('-sethp', 2) || next('-heal'), to);
       if (hp) naturals.sets.set(battle.log.length, to);
       return sethp.call(this, hp || to);
     };
@@ -241,10 +242,12 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
     }
     // What starts on the whole field names whose it is behind that, and so does what one gives to somebody else.
     const outside = line => { const who = /^\|[^|]*\|(p[12][a-d]?: [^|]*)/.exec(line)?.[1]; return !who || !list.some(x => `${holderOf(x)}` === who); };
-    const about = (line, mon) => line.includes(`|${mon}`) || outside(line) && line.includes(`|[of] ${mon}`);
+    // So does one that does something to another which has no such effect itself (Frisk).
+    const others = (line, by) => by && !list.some(y => y.effect === by.effect && `${holderOf(y)}` === line.split('|')[2]);
+    const about = (line, mon, by) => line.includes(`|${mon}`) || (outside(line) || others(line, by)) && line.includes(`|[of] ${mon}`);
     // The status beside its HP is not what the line is about.
     const says = (line, name) => line.replace(/(\|\d+(?:\/\d+)?[a-z]?) [a-z]+(?=\||$)/, '$1').includes(name);
-    const first = (mon, name) => { const at = name ? lines.findIndex(line => about(line, mon) && says(line, name)) : -1; return at < 0 ? Infinity : at; };
+    const first = (mon, name, by) => { const at = name ? lines.findIndex(line => about(line, mon, by) && says(line, name)) : -1; return at < 0 ? Infinity : at; };
     if (comparator || list.every(x => x.getAbility)) {
       if (list.some(mon => first(mon, this.effect?.name) < Infinity)) {
         // Where one gives to somebody else nobody was asked before.
@@ -265,11 +268,13 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
     }
     else if (list.some(x => x.effectHolder)) {
       // Of two with the same effect on the field one can show nothing because the other came first.
-      // What meets those that come in need not say its name (Toxic Spikes).
-      const meets = x => (x.state?.target?.pokemon && x.effect && !lines.some(line => line.includes(x.effect.name)) ? lines.findIndex(line => line.startsWith('|-') && line.split('|')[2] === `${holderOf(x)}` && !line.includes('[from]')) : -1);
       // Showdown prints bad poison as poison.
       const nameOf = effect => (effect?.id === 'tox' ? 'psn' : effect?.name);
-      const own = x => { const at = first(holderOf(x), nameOf(x.effect)), bare = at < Infinity ? -1 : meets(x); return bare < 0 ? at : bare; }, same = x => Math.max(...list.filter(y => y !== x && y.effect?.id === x.effect?.id && holderOf(y) && holderOf(x)).map(own).filter(at => at < Infinity && !/^\|[^|]*\|p[12][a-d]: /.test(lines[at])));
+      // The lines about its holder that name nothing of what is put in order here.
+      const answers = x => lines.flatMap((line, i) => (line.startsWith('|-') && !line.endsWith('|[silent]') && line.split('|')[2] === `${holderOf(x)}` && !list.some(y => y.effect?.name && says(line, nameOf(y.effect))) ? [i] : []));
+      // What meets those that come in need not say its name (Toxic Spikes).
+      const meets = x => (x.state?.target?.pokemon && x.effect && !lines.some(line => line.includes(x.effect.name)) ? answers(x).find(at => !lines[at].includes('[from]')) ?? -1 : -1);
+      const own = x => { const at = first(holderOf(x), nameOf(x.effect), x), bare = at < Infinity ? -1 : meets(x); return bare < 0 ? at : bare; }, same = x => Math.max(...list.filter(y => y !== x && y.effect?.id === x.effect?.id && holderOf(y) && holderOf(x)).map(own).filter(at => at < Infinity && !/^\|[^|]*\|p[12][a-d]: /.test(lines[at])));
       // All that its holder has at that point goes together, in the order it has by now. What shows of it tells where the rest was.
       const beside = x => {
         const all = list.filter(y => holderOf(y) && holderOf(y) === holderOf(x) && alike(x, y)), k = all.indexOf(x), shows = y => own(y) < Infinity;
@@ -277,7 +282,6 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
         return before ? own(before) + 0.25 : after ? own(after) - 0.25 : Infinity;
       };
       // It can print under another name (Perish Song), which is then the same one for all that have it. Or something else answers it (Poison Heal).
-      const answers = x => lines.flatMap((line, i) => (line.startsWith('|-') && !line.endsWith('|[silent]') && line.split('|')[2] === `${holderOf(x)}` && !list.some(y => y.effect?.name && says(line, nameOf(y.effect))) ? [i] : []));
       const shape = at => lines[at].split('|').toSpliced(2, 1).join('|').replace(/\|\d+(?:\/\d+)?[^|]*/, '');
       guessed.clear();
       place(list, alike, x => {
