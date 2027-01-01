@@ -146,7 +146,7 @@ function lengthened(dex, lines, unfinished, unextended) {
       // One that an ability brought could stay for good.
       const by = dex.abilities.get(/\|\[from\] ability: ([^|]+)/.exec(line)?.[1] || ''), state = { duration: effect?.duration };
       if (kind === '-weather' && by.exists) effect.onFieldStart?.call({ gen: dex.gen, effectState: state, add() {} }, null, null, by);
-      if (state.duration) since.set(key, { at, turn: turn + Number(residual), effect });
+      if (state.duration) since.set(key, { at, turn: turn + Number(residual), effect, ticks: kind === '-weather' ? 0 : null });
       else since.delete(key);
       continue;
     }
@@ -156,14 +156,16 @@ function lengthened(dex, lines, unfinished, unextended) {
     const ended = kind !== '-weather' || name === 'none';
     if (ended) since.delete(active);
     if (!start?.effect.durationCallback) continue;
-    const elapsed = turn - start.turn + 1;
+    // A weather can begin even after residual handlers ran, for
+    // example on a knockout. Count its own upkeeps and final end line.
+    const elapsed = start.ticks === null ? turn - start.turn + 1 : ++start.ticks;
     if (elapsed > start.effect.duration || !ended && elapsed === start.effect.duration) ask(start, items);
     else if (unextended && ended && elapsed === start.effect.duration) ask(start, unextended);
   }
   // With no end line before the recording stops, a missing announcement
   // can suggest a longer duration. Keep the item a guess.
   if (unfinished) for (const start of since.values()) {
-    if (start.effect.durationCallback && turn - start.turn >= start.effect.duration) ask(start, unfinished);
+    if (start.ticks == null && start.effect.durationCallback && turn - start.turn >= start.effect.duration) ask(start, unfinished);
   }
   return items;
 }
