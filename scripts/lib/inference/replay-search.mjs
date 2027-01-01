@@ -5166,8 +5166,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // can preserve an earlier order that a neutral nature loses.
         const natures = dex.natures.all().filter(n => n.minus === less || !n.plus || n.plus === more && n.minus === minus)
           .sort((a, b) => (b.plus === plus) - (a.plus === plus) || (b.plus === more) - (a.plus === more));
-        for (const nature of natures.slice(0, 3)) {
-          const trial = !done() && await test(replace(best.sets, slot, { nature: nature.name, evs: { ...evs, [less]: 0 } }), best);
+        const patches = natures.slice(0, 3).map(nature => ({ nature: nature.name, evs: { ...evs, [less]: 0 } }));
+        // A boost already in play can keep the same attack ahead even
+        // after moving its investment. Try the other category at both IV limits.
+        if (training.evs) {
+          const nature = natures.find(n => n.plus === more && n.minus === less);
+          const ivs = { ...set.ivs, [less]: training.ivsOf(set, less)[0], [more]: topIv(training, set, more) };
+          if (nature) patches.push({ nature: nature.name, ivs, evs: invest({ ...evs, [less]: 0 }, more, training.cap, training.budget) });
+        }
+        for (const patch of patches) {
+          const trial = !done() && await test(replace(best.sets, slot, patch), best);
           if (!trial) continue;
           if (better(trial.score, next.score)) next = trial;
           const fitted = !further() && readable(trial) ? await solveHits(trial) : trial;
