@@ -4362,7 +4362,12 @@ const turnPlaySignature = run => JSON.stringify(
 );
 
 export function verifyTrial(result, expected, why) {
-  const signature = r => turnPlaySignature({ ...r, log: maskTimestamps(r.log) });
+  // A lookahead is a separate play. Its clock can tick between
+  // trials too. Keep every other line and its offset in the comparison.
+  const signature = r => turnPlaySignature({
+    ...r, log: maskTimestamps(r.log),
+    ahead: r.ahead && { ...r.ahead, rawLog: maskTimestamps(r.ahead.rawLog) },
+  });
   if (signature(result) !== signature(expected)) throw new ProbeVerificationError(`VERIFY_PROBES changed trial with ${why}`);
 }
 

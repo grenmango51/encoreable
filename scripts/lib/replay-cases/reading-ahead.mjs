@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { reconstruct } from '../reconstruct.mjs';
+import { ProbeVerificationError, reconstruct, verifyTrial } from '../reconstruct.mjs';
 import { clearCensus, takeCensus } from '../inference/census.mjs';
 
 const { Teams } = createRequire(import.meta.url)('pokemon-showdown');
@@ -23,6 +23,15 @@ export default async ({ played }) => {
     const trial = await reconstruct(options);
     assert.equal(trial.report.diffs[0].turn, 1);
     assert.equal(trial.ahead.through, 2);
+    const raw = trial.ahead.rawLog;
+    const withLog = rawLog => ({ ...trial, ahead: { ...trial.ahead, rawLog } });
+    const clock = raw.findIndex(line => line.startsWith('|t:|'));
+    const hit = raw.findIndex(line => line.startsWith('|-damage|'));
+    assert(clock >= 0 && hit >= 0);
+    verifyTrial(trial, withLog(raw.with(clock, '|t:|0')), 'later clock');
+    assert.throws(() => verifyTrial(trial, withLog(raw.toSpliced(clock, 1)), 'missing clock'), ProbeVerificationError);
+    const changed = raw.with(hit, raw[hit].replace(/\d+\//, '0/'));
+    assert.throws(() => verifyTrial(trial, withLog(changed), 'different hit'), ProbeVerificationError);
     assert(takeCensus().counts['lookaheads using the best-effort replay']);
     process.env.ENCOREABLE_VERIFY_PROBES = '1';
     const checked = await reconstruct(options);
