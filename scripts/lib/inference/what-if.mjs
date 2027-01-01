@@ -493,8 +493,9 @@ export function partsAt(log, turns, channel, last) {
   }
 }
 
-// What an item is asked for: as much more of a move's power as of its damage is cut to other numbers.
-const asksOf = item => Object.entries(Dex.items.get(item)).filter(([, value]) => typeof value === 'function').map(([name]) => name).join();
+// What an item or an ability is asked for: as much more of a move's power as of its damage is cut to other numbers,
+// and of two abilities that change the same here only one may tell of itself as its holder comes in.
+const asksOf = ({ field, value }) => Object.entries(field === 'item' ? Dex.items.get(value) : field === 'ability' ? Dex.abilities.get(value) : {}).filter(([, value]) => typeof value === 'function').map(([name]) => name).join();
 
 /**
  * What each single change of `inputs` would make of the hits, the heals and the Speeds of these turns. One
@@ -534,7 +535,7 @@ export function weighing(again, inputs, wrong) {
     // Dice that show are for the lines to find.
     if (parts && (other || changes.some(x => x.field === 'die'))) return;
     if (!helps && (other || lucky())) return;
-    const at = changes.map(({ side, i, field, value }) => `${side}${i}${field} ${field === 'item' ? asksOf(value) : ''}`);
+    const at = changes.map(x => `${x.side}${x.i}${x.field} ${asksOf(x)}`);
     const does = `${parts} ${times.map(([, by]) => by.toFixed(4))} ${gaps.map(([, by]) => by.toFixed(2))}`, key = `${at} ${does}`;
     if (!found.has(key)) found.set(key, { changes, helps, parts, chance: Boolean(other), said: to.said, picks: to.picks, strays: to.strays, does: changes.map(x => `${who(x)}${x.field}`) + does });
     return true;
