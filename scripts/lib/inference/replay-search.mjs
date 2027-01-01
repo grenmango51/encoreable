@@ -4035,8 +4035,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const placeOf = (move, { ability }) => validator.dex.abilities.get(ability).onModifyPriority?.call({}, move.priority, { hp: 1, maxhp: 1 }, null, { ...move }) ?? move.priority;
     const replacedMove = (plan, line) => line?.[1] === 'move' &&
       plan?.actions?.[identSide(line[2])]?.some(action => action?.encored && action.user === line[2]);
-    const tryReplaced = (base, turn, line) => replacedMove(trialPlan.plain?.plans[turn], line) &&
-      tryPriority(base, shownBy(line[2]), true, line);
+    const tryReplaced = (base, turn, line, later = true) => replacedMove(trialPlan.plain?.plans[turn], line) &&
+      tryPriority(base, shownBy(line[2]), later, line);
     // A stand-in that acted too soon can hide a choice that never
     // executed. Rank alternatives by the Dex and let the simulator
     // decide the order, including any effects that change priority.
@@ -5803,8 +5803,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       // A replacement may carry the priority of a choice the log never
       // showed. Changing the ability can break an earlier immunity.
-      if (base === best && got[1] === '-hint' &&
-          await tryReplaced(base, d.turn, turns[d.turn]?.[d.index - 1]?.split('|'))) return true;
+      if (base === best && (got[1] === '-hint' || want[1] === '-hint')) {
+        const previous = turns[d.turn]?.[d.index - 1]?.split('|');
+        if (await tryReplaced(base, d.turn, previous) ||
+            want[1] === '-hint' && await tryReplaced(base, d.turn, previous, false)) return true;
+      }
       // A modifier of the move's priority can also change which
       // targets it reaches. An immunity may start with a hint.
       if (base === best && [want, got].some(parts => parts[1] === '-immune' || parts[1] === '-hint')) {
