@@ -1210,6 +1210,17 @@ function raisedStep(raised, max, by, exact, near) {
   };
 }
 
+// A draw lets the same comparison give either category. A callback
+// asking for more than these stats tells the fit nothing.
+export function comparedCategory(original, source, target) {
+  let drawn = false;
+  const used = { category: original.category, flags: {} };
+  try {
+    original.onModifyMove.call({ randomChance() { drawn = true; return false; } }, used, source, target);
+    return drawn ? null : used.category;
+  } catch { return undefined; }
+}
+
 // What makes one whole number of another: the least fraction that does, cut down, of
 // the number itself or of 2 more.
 function becomes(from, to) {
@@ -1882,14 +1893,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
       return { level, getStat: stat => stats.get(stat)() };
     };
     const source = mon(raises.slot), target = mon(against.slot);
-    const matches = () => {
-      let tied = false;
-      const used = { category: original.category, flags: {} };
-      try {
-        original.onModifyMove.call({ randomChance() { tied = true; return false; } }, used, source, target);
-      } catch { return false; }
-      return !tied && used.category === move.category;
-    };
+    const matches = () => comparedCategory(original, source, target) === move.category;
     if (!ends.length || !matches()) continue;
     const part = { ends, matches, wrong: 0 };
     parts.push(part);
