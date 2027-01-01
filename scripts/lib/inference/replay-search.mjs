@@ -8082,6 +8082,22 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const reach = trial => { if (better(trial.score, next.score)) next = trial; return further(); };
           const drawn = first && await otherDice(first), played = drawn && !reach(drawn) && (await otherRolls(drawn, reach)).trial;
           if (played && !further() && better(played.score, start.score) && readable(played)) await solveHits(played);
+          // A spread that restores the announced best stat can undo
+          // an earlier hit whose power also reads Speed. Try changing
+          // just that IV in the direction the move's callback suggests.
+          if (played && training.evs && !further() && sameButStat(missed) && readable(played)) {
+            const hit = missedHit(played, difference(played), turns, slots);
+            if (hit) for (const { slot, power } of (await inspectStats(played)).readings(hit.target)) {
+              if (!power || slot.pinned || done()) continue;
+              const times = hit.steps.map(power).find(x => x !== 1);
+              if (!times) continue;
+              const set = training.settled(played.sets[slot.s][slot.i]);
+              const spe = training.ivsOf(set, 'spe').at(times < 1 ? 0 : -1);
+              if (spe === set.ivs?.spe) continue;
+              const trial = await test(replace(played.sets, slot, { ivs: { ...set.ivs, spe } }), played);
+              if (trial && reach(trial)) return;
+            }
+          }
           return;
         }
         const found = [];
