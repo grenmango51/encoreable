@@ -3471,9 +3471,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         finally { model.destroy(); }
         if (further()) return true;
       }
-      const actual = String(d.actual), [, , who = ''] = actual.split('|'), { from } = tagsOf(actual);
-      if (!better(best.score, trial.score) || !from || !slot.items.length ||
+      const actual = String(d.actual), [, kind, who = '', item] = actual.split('|'), { from } = tagsOf(actual);
+      if (!better(best.score, trial.score) || !slot.items.length ||
         identSide(who) !== slot.side || identName(who) !== slot.name) return false;
+      // Changing ability can enable a guessed item that was silent
+      // earlier. Keep the ability and try that slot empty.
+      if (kind === '-enditem' && item === trial.sets[slot.s][slot.i].item && slot.items.includes('')) {
+        return tryChange(slot, { item: '' }, trial);
+      }
+      if (!from) return false;
       // The discarded ability may also have hidden the recoil of a
       // guessed item. Keep the new ability while refitting that hit.
       if (from.startsWith('item: ')) return want[1] === '-damage' && solveWithout(trial, slot, 'ability');
@@ -5641,6 +5647,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // The item that fitted an earlier order may be the one we
         // just replaced. Refit that order with the protection in place.
         let solved = trial;
+        // The old item can have hidden a secondary on an earlier hit.
+        // Try the attacker's modifier with the new protection in place.
+        if (patch.item && better(base.score, trial.score) && shownBy(String(difference(trial).actual).split('|')[2]) === by &&
+            await tryModified(trial, base)) return true;
         // Sparing the second recipient can expose the two actions in
         // the wrong order without advancing the matched line at all.
         if ((better(base.score, trial.score) || before.length && level(base.score, trial.score)) &&
@@ -8856,7 +8866,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const effect = conditionName && validator.dex.conditions.get(conditionName);
       const affected = (effect?.onSwitchIn || effect?.effectType === 'Terrain' && effect.onResidual) && shownBy(want[2]);
       const immune = got[1] === '-immune' && got[2] === want[2] && want[1] !== got[1] && shownBy(got[2]);
-      const move = immune ? turns[diff.turn].slice(0, diff.index).findLast(l => l.startsWith('|move|'))?.split('|')[3] : want[3];
+      const action = immune && turns[diff.turn].slice(0, diff.index).findLast(l => l.startsWith('|move|'))?.split('|');
+      const move = immune ? action?.[3] : want[3];
+      // Try a modifier on this attack before giving its target an
+      // item that would let other attacks through as well.
+      const user = action && shownBy(action[2]);
+      if (user && !user.pinned) {
+        const edits = user.abilities.filter(a => a !== best.sets[user.s][user.i].ability && validator.dex.abilities.get(a).onModifyMove)
+          .map(ability => replace(best.sets, user, { ability }));
+        if (await trySecondaries(best, edits)) break experiments;
+      }
       const target = affected || immune;
       for (const slot of target ? [target] : spreadParticipants(diff, turns, slots)) {
         if (slot.pinned || !slot.items.length) continue;
