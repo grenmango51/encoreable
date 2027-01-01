@@ -1215,6 +1215,18 @@ function hazardFirst(lines) {
   return out;
 }
 
+// Until Showdown 6513f4b18 a hit by a move that ignores an immunity could be called critical,
+// effective or resisted where an ability then took all of it (Disguise against Mind's Eye).
+function takenWhole(lines) {
+  if (!playedBefore(lines, Date.UTC(2025, 4, 31, 7, 28, 46))) return lines;
+  return lines.filter((line, i) => {
+    const who = /^\|-(?:crit|supereffective|resisted)\|([^|]*)$/.exec(line)?.[1];
+    if (!who) return true;
+    const next = lines.slice(i + 1).find(line => NEXT_ACTION.test(line) || ['-activate', '-damage'].some(kind => line.startsWith(`|${kind}|${who}|`)));
+    return !Dex.abilities.get(/^\|-activate\|[^|]*\|ability: ([^|]*)$/.exec(next)?.[1]).onCriticalHit;
+  });
+}
+
 // A Terastallized Pokemon was also given its type in a line that nobody saw, each time it
 // came in and at the end of a turn, until 21 December 2022. The switch
 // details followed on 27 December (a9933742e). Some tournament games
@@ -2142,5 +2154,5 @@ function powered(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, namedPlayers, named, bred, leftOpen, crowned, returned, spokenFirst, hazardFirst, masked, ended, caught, genderImmunity, prepared, powered, hosted, stirred, waited, afterSuppression, simultaneousBoost, balloonFirst, counted, balloonOnEntry, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, blockedDrain, refusedHeal, full, syrupOnce, fallen, missedAfterSwitch, gen3, takesFirst, bothProtected, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, namedPlayers, named, bred, leftOpen, crowned, returned, spokenFirst, hazardFirst, takenWhole, masked, ended, caught, genderImmunity, prepared, powered, hosted, stirred, waited, afterSuppression, simultaneousBoost, balloonFirst, counted, balloonOnEntry, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, blockedDrain, refusedHeal, full, syrupOnce, fallen, missedAfterSwitch, gen3, takesFirst, bothProtected, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }

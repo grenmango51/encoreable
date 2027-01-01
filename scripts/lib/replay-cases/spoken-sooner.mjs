@@ -39,6 +39,20 @@ export default function ({ played }) {
     same(today.toSpliced(line, 1).toSpliced(entry + 1, 0, today[line]), today);
   }
 
+  // A hit that an ability took whole was called critical all the same.
+  for (const [species, ability, taker, move] of [['Mimikyu', 'Disguise', 'Ursaluna-Bloodmoon', 'Hyper Voice'], ['Mimikyu', 'Disguise', 'Decidueye-Hisui', 'Triple Arrows']]) {
+    const { observed } = played('gen9doublesou', [
+      [{ species: taker, ability: taker === 'Decidueye-Hisui' ? 'Scrappy' : "Mind's Eye", moves: [move] }, { species: 'Blissey', ability: 'Healer', moves: ['Soft-Boiled'] }],
+      [{ species, ability, moves: ['Swords Dance'] }, { species: 'Chansey', ability: 'Healer', moves: ['Soft-Boiled'] }],
+    ], ['team 12', 'team 12'], [[`move 1${move === 'Hyper Voice' ? '' : ' 1'}, move 1`, 'move 1, move 1']], 0);
+    const today = on(observed, Date.UTC(2024, 7, 4)), act = today.findIndex(line => line.startsWith(`|move|p1a: `));
+    assert(today.includes(`|-activate|p2a: ${species}|ability: ${ability}`));
+    for (const kind of ['crit', 'resisted']) same(today.toSpliced(act + 1, 0, `|-${kind}|p2a: ${species}`), today);
+    // That of another target stays.
+    const other = today.toSpliced(act + 1, 0, '|-crit|p2b: Chansey');
+    same(other, other);
+  }
+
   // One server leaves out that Dancer acts.
   const { observed } = played('gen9ou', [
     [{ species: 'Oricorio', ability: 'Dancer', moves: ['Roost'] }],
