@@ -141,6 +141,7 @@ export function archiveLogFile(root, file) {
 export function reconstructedBanner(file) {
   let data;
   try { data = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+  if (data.champions) return 'VIDEO SIMULATION • Teams, choices, HP and rolls can differ from the original footage.';
   if (!data.reconstructed) return null;
   const through = data.complete
     ? 'every turn matches the replay'

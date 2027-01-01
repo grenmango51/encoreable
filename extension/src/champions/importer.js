@@ -1,93 +1,135 @@
 import * as store from '../store.js';
 
-const $=id=>document.getElementById(id);
-const video=$('video'), extension=location.protocol==='chrome-extension:';
-if (extension) $('home').href='recordings.html';
-const fields=['layout','format','date','start','end','rate','x','y','w','h','order0','order1','timeline','team0','team1'];
-const cards=[[],[]];
-let events=[],derived,recording,source,ocr,sim,busy=false,stop=false;
-const name=()=> 'Champions-'+new Date().toISOString().slice(0,10);
-const stamp=t=>Math.floor(t/60)+':'+(t%60).toFixed(1).padStart(4,'0');
-function status(text='',error=false) {
-  $('status').textContent=text;
-  $('status').classList.toggle('error',error);
+const $ = id => document.getElementById(id);
+const video = $('video'),
+  extension = location.protocol === 'chrome-extension:';
+if (extension) $('home').href = 'recordings.html';
+const fields = [
+  'layout',
+  'format',
+  'date',
+  'start',
+  'end',
+  'rate',
+  'x',
+  'y',
+  'w',
+  'h',
+  'order0',
+  'order1',
+  'timeline',
+  'team0',
+  'team1',
+];
+const cards = [[], []];
+let events = [],
+  derived,
+  recording,
+  source,
+  ocr,
+  sim,
+  busy = false,
+  stop = false,
+  clipEnd = Infinity;
+video.ontimeupdate = () => {
+  if (video.currentTime >= clipEnd) {
+    video.pause();
+    clipEnd = Infinity;
+  }
+};
+const name = () => 'Champions-' + new Date().toISOString().slice(0, 10);
+const stamp = t => {
+  const ticks = Math.round(10 * t);
+  return Math.floor(ticks / 600) + ':' + ((ticks % 600) / 10).toFixed(1).padStart(4, '0');
+};
+function status(text = '', error = false) {
+  $('status').textContent = text;
+  $('status').classList.toggle('error', error);
 }
 function invalidate() {
-  $('result').hidden=true;
-  recording=null;
+  $('result').hidden = true;
+  recording = null;
 }
 function controls() {
   for (const el of document.querySelectorAll('button,input,textarea,select')) {
-    if (!['stop','cancel'].includes(el.id)) el.disabled=busy;
+    if (!['stop', 'cancel'].includes(el.id)) el.disabled = busy;
   }
-  $('scan').disabled=busy || !video.videoWidth;
-  $('derive').disabled=busy || !events.length;
-  $('download').disabled=busy || !events.length;
-  video.controls=!busy;
+  $('scan').disabled = busy || !video.videoWidth;
+  $('build').disabled = busy || (!$('order0').value.trim() && !$('team0').value.trim() && !$('timeline').value.trim());
+  $('derive').disabled = busy || !events.length;
+  $('download').disabled = busy || !events.length;
+  video.controls = !busy;
 }
 async function task(fn) {
   if (busy) return;
-  busy=true;
+  busy = true;
   controls();
   status();
-  try {await fn();}
-  catch (error) {status(error.message.split('\n')[0],true);}
-  finally {
-    busy=false;
-    $('stop').hidden=$('cancel').hidden=true;
+  try {
+    await fn();
+  } catch (error) {
+    status(error.message.split('\n')[0], true);
+  } finally {
+    busy = false;
+    $('stop').hidden = $('cancel').hidden = true;
     controls();
     ocr?.close();
-    ocr=null;
+    ocr = null;
   }
 }
 function worker(path) {
-  const thread=new Worker(path);
+  const thread = new Worker(path);
   let rejectCurrent;
   return {
-    call(method,args=[],data={},transfer=[]) {
-      return new Promise((resolve,reject)=>{
-        rejectCurrent=reject;
-        thread.onerror=e=>reject(new Error(e.message || 'Cannot start '+path));
-        thread.onmessage=({data})=>{
+    call(method, args = [], data = {}, transfer = []) {
+      return new Promise((resolve, reject) => {
+        rejectCurrent = reject;
+        thread.onerror = e => reject(new Error(e.message || 'Cannot start ' + path));
+        thread.onmessage = ({ data }) => {
+          if (data.push === 'progress') status(data.line);
           if (!data.push) data.error ? reject(new Error(data.error)) : resolve(data.result);
         };
-        thread.postMessage({id:1,method,args,...data},transfer);
+        thread.postMessage({ id: 1, method, args, ...data }, transfer);
       });
     },
-    close(){thread.terminate();rejectCurrent?.(new Error('Cancelled.'));}
+    close() {
+      thread.terminate();
+      rejectCurrent?.(new Error('Cancelled.'));
+    },
   };
 }
-const invoke=(method,...args)=>(sim??=worker('sim-worker.js')).call(method,args);
-function save(data,ext) {
-  const link=document.createElement('a');
-  link.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
-  link.download=name()+ext;
+const invoke = (method, ...args) => (sim ??= worker('sim-worker.js')).call(method, args);
+function save(data, ext) {
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+  link.download = name() + ext;
   link.click();
-  setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 function seek(time) {
-  if (video.readyState>=2 && Math.abs(video.currentTime-time)<0.001) return;
-  return new Promise((resolve,reject)=>{
-    const done=()=>{
+  if (video.readyState >= 2 && Math.abs(video.currentTime - time) < 0.001) return;
+  return new Promise((resolve, reject) => {
+    const done = () => {
       clearTimeout(timer);
-      video.removeEventListener('seeked',done);
-      video.removeEventListener('error',done);
-      if (video.readyState<2 || video.seeking || video.error) reject(new Error('Cannot read this frame. Try another video encoding.'));
+      video.removeEventListener('seeked', done);
+      video.removeEventListener('error', done);
+      if (video.readyState < 2 || video.seeking || video.error)
+        reject(new Error('Cannot read this frame. Try another video encoding.'));
       else resolve();
     };
-    const timer=setTimeout(done,15000);
-    video.addEventListener('seeked',done);
-    video.addEventListener('error',done);
-    video.currentTime=time;
+    const timer = setTimeout(done, 15000);
+    video.addEventListener('seeked', done);
+    video.addEventListener('error', done);
+    video.currentTime = time;
   });
 }
 // Decode forwards between samples. Repeated seeks on a long GOP can cost
 // several seconds per frame. Pause at each sample for worker backpressure.
 async function advance(time) {
-  if (document.hidden || !video.requestVideoFrameCallback || video.currentTime>time ||
-      time-video.currentTime>1.1) return seek(time);
-  if (video.currentTime>=time-.02) return;
-  await new Promise(resolve=>{
+  if (document.hidden || !video.requestVideoFrameCallback || video.currentTime > time || time - video.currentTime > 1.1)
+    return seek(time);
+  if (video.currentTime >= time - 0.02) return;
+  await new Promise(resolve => {
     let frame;
     function finish() {
       clearTimeout(timer);
@@ -95,188 +137,353 @@ async function advance(time) {
       video.pause();
       resolve();
     }
-    function check(_,info) {
-      if (info.mediaTime>=time-.02 || stop) finish();
-      else frame=video.requestVideoFrameCallback(check);
+    function check(_, info) {
+      if (info.mediaTime >= time - 0.02 || stop) finish();
+      else frame = video.requestVideoFrameCallback(check);
     }
-    const timer=setTimeout(finish,1400);
-    frame=video.requestVideoFrameCallback(check);
+    const timer = setTimeout(finish, 1400);
+    frame = video.requestVideoFrameCallback(check);
     video.play().catch(finish);
   });
-  if (Math.abs(video.currentTime-time)>.19 && !stop) await seek(time);
+  if (Math.abs(video.currentTime - time) > 0.19 && !stop) await seek(time);
 }
 function crop() {
-  const a=['x','y','w','h'].map(id=>Number($(id).value));
-  if (a.every(v=>!v)) return;
-  if (a.some(v=>v<0) || !a[2] || !a[3] || a[0]+a[2]>video.videoWidth || a[1]+a[3]>video.videoHeight)
+  const a = ['x', 'y', 'w', 'h'].map(id => Number($(id).value));
+  if (a.every(v => !v)) return;
+  if (a.some(v => v < 0) || !a[2] || !a[3] || a[0] + a[2] > video.videoWidth || a[1] + a[3] > video.videoHeight)
     throw new Error('Crop must be inside the video frame.');
   return a;
 }
-async function recognize(bitmap,options={}) {
-  return (ocr??=worker('ocr-worker.js')).call('read',[],{bitmap,...options},[bitmap]);
+async function recognize(bitmap, options = {}) {
+  return (ocr ??= worker('ocr-worker.js')).call('read', [], { bitmap, ...options }, [bitmap]);
 }
+function reviewActions() {
+  $('clips').replaceChildren();
+  $('actions').hidden = !derived?.times.length;
+  if (!derived?.times.length) return;
+  const lines = derived.timeline.split('\n');
+  for (const [i, time] of derived.times.entries()) {
+    const button = document.createElement('button');
+    const [turn, , actor, move] = lines[i].split('|').map(s => s.trim());
+    button.textContent = stamp(time) + ' · T' + turn + ' ' + actor + ' ' + move;
+    button.onclick = () =>
+      task(async () => {
+        if (!video.videoWidth) throw new Error('Choose the matching video to review its frames.');
+        video.pause();
+        clipEnd = Infinity;
+        await seek(Math.max(0, time - 1.5));
+        video.scrollIntoView({ block: 'nearest' });
+        clipEnd = Math.min(time + 6, video.duration);
+        await video.play();
+      });
+    $('clips').append(button);
+  }
+}
+$('filter').oninput = () => {
+  const text = $('filter').value.toLowerCase();
+  for (const row of $('evidence').children) row.hidden = !row.textContent.toLowerCase().includes(text);
+};
 function evidence() {
-  const box=$('evidence');
+  const box = $('evidence');
   box.replaceChildren();
-  $('readCount').textContent=events.length+' frame readings · select one to seek';
+  $('filter').value = '';
+  $('readCount').textContent = events.length + ' frame readings · select one to seek';
   for (const e of events) {
-    const button=document.createElement('button');
-    const text=e.slots?.map(s=>s.species.text).join(', ') || e.moves?.map(m=>m.text).join(', ') || e.text || '';
-    button.textContent=[stamp(e.time),e.kind,e.side!=null?'P'+(e.side+1):'',e.owner,text].filter(Boolean).join(' · ');
-    if (e.confidence!=null) button.title='OCR confidence '+e.confidence+'/100';
-    button.onclick=()=>task(async()=>{
-      if (!video.videoWidth) throw new Error('Choose the matching video to review its frames.');
-      video.pause();
-      await seek(e.time);
-      video.scrollIntoView({block:'nearest'});
-    });
+    const button = document.createElement('button');
+    const text = e.slots?.map(s => s.species.text).join(', ') || e.moves?.map(m => m.text).join(', ') || e.text || '';
+    button.textContent = [stamp(e.time), e.kind, e.side != null ? 'P' + (e.side + 1) : '', e.owner, text]
+      .filter(Boolean)
+      .join(' · ');
+    if (e.confidence != null) {
+      const meter = document.createElement('small');
+      meter.textContent = 'OCR confidence ' + e.confidence + '/100';
+      button.append(meter);
+    }
+    button.onclick = () =>
+      task(async () => {
+        if (!video.videoWidth) throw new Error('Choose the matching video to review its frames.');
+        video.pause();
+        clipEnd = Infinity;
+        await seek(e.time);
+        video.scrollIntoView({ block: 'nearest' });
+      });
     box.append(button);
   }
 }
-const teams=()=>[$('team0').value,$('team1').value];
+const teams = () => [$('team0').value, $('team1').value];
 async function derive() {
   invalidate();
-  const result=await invoke('interpret',$('format').value,events,$('layout').value,teams());
-  derived=result;
-  $('warnings').textContent=result.warnings.join('\n') || (!result.timeline?'No moves found. Check the crop, view and language.':'');
-  $('timeline').value=result.timeline;
-  result.order.forEach((v,i)=>$('order'+i).value=v);
+  const result = await invoke('interpret', $('format').value, events, $('layout').value, teams());
+  derived = result;
+  reviewActions();
+  $('warnings').textContent =
+    result.warnings.join('\n') || (!result.timeline ? 'No moves found. Check the crop, view and language.' : '');
+  $('timeline').value = result.timeline;
+  result.order.forEach((v, i) => ($('order' + i).value = v));
 }
 function clear() {
-  events=[];
-  derived=null;
-  $('timeline').value=$('order0').value=$('order1').value=$('warnings').textContent='';
+  events = [];
+  derived = null;
+  reviewActions();
+  $('timeline').value = $('order0').value = $('order1').value = $('warnings').textContent = '';
   invalidate();
   evidence();
 }
-$('file').onchange=()=>{
-  const file=$('file').files[0];
+$('file').onchange = () => {
+  const file = $('file').files[0];
   if (!file) return;
-  if (source) URL.revokeObjectURL(source);
-  video.src=source=URL.createObjectURL(file);
-  $('scan').disabled=true;
+  if (source) {
+    URL.revokeObjectURL(source);
+    clear();
+  }
+  invalidate();
+  clipEnd = Infinity;
+  video.src = source = URL.createObjectURL(file);
+  $('scan').disabled = true;
   status();
 };
-video.onloadedmetadata=()=>{
-  $('end').value=video.duration.toFixed(1);
-  $('start').value='0';
-  $('progress').textContent=video.videoWidth+' × '+video.videoHeight+' · '+stamp(video.duration);
+video.onloadedmetadata = () => {
+  if (!events.length) {
+    $('end').value = video.duration.toFixed(1);
+    $('start').value = '0';
+  }
+  $('progress').textContent = video.videoWidth + ' × ' + video.videoHeight + ' · ' + stamp(video.duration);
   controls();
 };
-video.onerror=()=>status('This browser cannot decode the video. Try MP4 or WebM.',true);
-$('scan').onclick=()=>task(async()=>{
-  const from=Number($('start').value),end=Math.min(video.duration,Number($('end').value));
-  if (!Number.isFinite(end) || from<0 || !(from<end)) throw new Error('Choose a start before the end of the video.');
-  const area=crop(),layout=$('layout').value,rate=Number($('rate').value);
-  if (![1,2,4].includes(rate)) throw new Error('Choose a sample rate.');
-  video.pause();
-  clear();
-  stop=false;
-  $('stop').hidden=$('meter').hidden=false;
-  video.playbackRate=3;
-  const previous=new Map();
-  try {
-    for (let n=0;!stop;n++) {
-      const time=from+n/rate;
-      if (time>=end) break;
-      if (!n) await seek(time); else await advance(time);
-      const readings=await recognize(await createImageBitmap(video),{time:video.currentTime,layout,crop:area,reset:!n});
-      for (const e of readings) {
-        const key=[e.kind,e.side,e.slot].join();
-        const value=JSON.stringify({...e,time:0,confidence:0});
-        const prev=previous.get(key);
-        previous.set(key,{time,value});
-        if (!prev || prev.value!==value || time-prev.time>2) events.push(e);
+video.onerror = () => status('This browser cannot decode the video. Try MP4 or WebM.', true);
+$('scan').onclick = () =>
+  task(async () => {
+    const from = Number($('start').value),
+      end = Math.min(video.duration, Number($('end').value));
+    if (!Number.isFinite(end) || from < 0 || !(from < end))
+      throw new Error('Choose a start before the end of the video.');
+    const area = crop(),
+      layout = $('layout').value,
+      rate = Number($('rate').value);
+    if (![1, 2, 4].includes(rate)) throw new Error('Choose a sample rate.');
+    video.pause();
+    clipEnd = Infinity;
+    clear();
+    stop = false;
+    $('stop').hidden = $('meter').hidden = false;
+    video.playbackRate = 3;
+    const previous = new Map();
+    try {
+      for (let n = 0; !stop; n++) {
+        const time = from + n / rate;
+        if (time >= end) break;
+        if (!n) await seek(time);
+        else await advance(time);
+        const readings = await recognize(await createImageBitmap(video), {
+          time: video.currentTime,
+          layout,
+          crop: area,
+          reset: !n,
+        });
+        for (const e of readings) {
+          const key = [e.kind, e.side, e.slot].join();
+          const value = JSON.stringify({ ...e, time: 0, confidence: 0 });
+          const prev = previous.get(key);
+          previous.set(key, { time, value });
+          if (!prev || prev.value !== value || time - prev.time > 2) events.push(e);
+        }
+        $('meter').value = Math.min(1, (time + 1 / rate - from) / (end - from));
+        $('progress').textContent = stamp(time) + ' / ' + stamp(end) + ' · ' + events.length + ' readings';
+        if (events.length >= 12000) {
+          stop = true;
+          break;
+        }
       }
-      $('meter').value=Math.min(1,(time+1/rate-from)/(end-from));
-      $('progress').textContent=stamp(time)+' / '+stamp(end)+' · '+events.length+' readings';
-      if (events.length>=12000) {stop=true;break;}
+    } finally {
+      video.pause();
+      video.playbackRate = 1;
+      evidence();
+      if (events.length) await derive();
     }
-  } finally {
-    video.pause();video.playbackRate=1;
+    status(stop ? 'Scan stopped. Review the partial reading.' : 'Scan complete. Check the timeline before simulating.');
+  });
+$('stop').onclick = () => {
+  stop = true;
+};
+$('derive').onclick = () => task(derive);
+$('download').onclick = () =>
+  save(
+    {
+      championsDraft: 1,
+      attempts: Number($('attempts').value),
+      fields: Object.fromEntries(fields.map(id => [id, $(id).value])),
+      events,
+    },
+    '.champions.json',
+  );
+$('load').onchange = () =>
+  task(async () => {
+    const file = $('load').files[0];
+    $('load').value = '';
+    if (!file || file.size > 12000000) throw new Error('Choose a Champions draft under 12 MB.');
+    const d = JSON.parse(await file.text());
+    if (
+      d.championsDraft !== 1 ||
+      !Array.isArray(d.events) ||
+      d.events.length > 12000 ||
+      d.events.some(
+        e =>
+          !e ||
+          !Number.isFinite(e.time) ||
+          e.time < 0 ||
+          typeof e.kind !== 'string' ||
+          (e.side != null && ![0, 1].includes(e.side)) ||
+          (e.slot != null && ![0, 1].includes(e.slot)),
+      ) ||
+      !fields.every(k => typeof d.fields?.[k] === 'string')
+    )
+      throw new Error('Choose a Champions video draft.');
+    clear();
+    cards.forEach((c, i) => {
+      c.length = 0;
+      $('card' + i).textContent = '';
+    });
+    for (const k of fields) $(k).value = d.fields[k];
+    if ([8, 24, 96, 384].includes(d.attempts)) $('attempts').value = String(d.attempts);
+    events = d.events;
     evidence();
-    if (events.length) await derive();
-  }
-  status(stop?'Scan stopped. Review the partial reading.':'Scan complete. Check the timeline before simulating.');
-});
-$('stop').onclick=()=>{stop=true;};
-$('derive').onclick=()=>task(derive);
-$('download').onclick=()=>save({championsDraft:1,fields:Object.fromEntries(fields.map(id=>[id,$(id).value])),events},'.champions.json');
-$('load').onchange=()=>task(async()=>{
-  const file=$('load').files[0];
-  if (!file || file.size>12000000) throw new Error('Choose a Champions draft under 12 MB.');
-  const d=JSON.parse(await file.text());
-  if (d.championsDraft!==1 || !Array.isArray(d.events) || d.events.length>12000 || !fields.every(k=>typeof d.fields?.[k]==='string'))
-    throw new Error('Choose a Champions video draft.');
-  clear();
-  cards.forEach((c,i)=>{c.length=0;$('card'+i).textContent='';});
-  for (const k of fields) $(k).value=d.fields[k];
-  events=d.events;
-  evidence();
-  derived=await invoke('interpret',$('format').value,events,$('layout').value,teams());
-  $('warnings').textContent=derived.warnings.join('\n');
-  status('Draft loaded. Choose the original video to review frames.');
-});
-for (const i of [0,1]) {
-  const section=document.createElement('details');
-  section.open=!i;
-  section.innerHTML='<summary>Player '+(i+1)+'</summary><div class="bar"><label class="file">Read screenshots<input type="file" accept="image/*" multiple></label><button>Read current frame</button><button>Clear team</button></div><p class="warning" id="card'+i+'"></p><textarea id="team'+i+'" aria-label="Player '+(i+1)+' team" rows="5" spellcheck="false" placeholder="Showdown team export"></textarea>';
+    derived = await invoke('interpret', $('format').value, events, $('layout').value, teams());
+    reviewActions();
+    $('warnings').textContent = derived.warnings.join('\n');
+    status('Draft loaded. Choose the original video to review frames.');
+  });
+for (const i of [0, 1]) {
+  const section = document.createElement('details');
+  section.open = !i;
+  section.innerHTML =
+    '<summary>Player ' +
+    (i + 1) +
+    '</summary><div class="bar"><label class="file">Read screenshots<input type="file" accept="image/*" multiple></label><button>Read current frame</button><button>Clear team</button></div><p class="warning" id="card' +
+    i +
+    '"></p><textarea id="team' +
+    i +
+    '" aria-label="Player ' +
+    (i + 1) +
+    ' team" rows="5" spellcheck="false" placeholder="Showdown team export"></textarea>';
   $('teams').append(section);
-  const input=section.querySelector('input'),[frame,reset]=section.querySelectorAll('button');
+  const input = section.querySelector('input'),
+    [frame, reset] = section.querySelectorAll('button');
   async function add(images) {
     invalidate();
     status('Reading team cards…');
     for (const img of images) {
-      const card=await recognize(await createImageBitmap(img),img===video?{crop:crop()}:{});
-      if (card.slots.filter(s=>s.species.text.length>2).length<3) throw new Error('Use a full team summary showing six cards.');
-      const current=cards[i].findIndex(c=>c.stats===card.stats);
-      if (current>=0) cards[i][current]=card;
+      const card = await recognize(await createImageBitmap(img), img === video ? { crop: crop() } : {});
+      if (card.slots.filter(s => s.species.text.length > 2).length < 3)
+        throw new Error('Use a full team summary showing six cards.');
+      const current = cards[i].findIndex(c => c.stats === card.stats);
+      if (current >= 0) cards[i][current] = card;
       else cards[i].push(card);
     }
-    const result=await invoke('cardsToTeam',$('format').value,cards[i]);
-    $('team'+i).value=result.text;
-    $('card'+i).textContent=result.warnings.join('\n');
-    status('Player '+(i+1)+' • read '+cards[i].map(c=>c.stats?'Stat Points':'moves and equipment').join(' and ')+'.');
+    const result = await invoke('cardsToTeam', $('format').value, cards[i]);
+    if (!result.text.trim()) throw new Error('No Pokémon recognized. Use a full team summary in English.');
+    $('team' + i).value = result.text;
+    $('card' + i).textContent = result.warnings.join('\n');
+    status(
+      'Player ' +
+        (i + 1) +
+        ' • read ' +
+        cards[i].map(c => (c.stats ? 'Stat Points' : 'moves and equipment')).join(' and ') +
+        '.',
+    );
   }
-  input.onchange=()=>task(async()=>{try {await add([...input.files]);} finally {input.value='';}});
-  frame.onclick=()=>task(async()=>{video.pause();if (!video.videoWidth) throw new Error('Choose a video first.');await add([video]);});
-  reset.onclick=()=>{cards[i]=[];$('team'+i).value=$('card'+i).textContent='';invalidate();};
-  section.onpaste=e=>{
-    const images=[...e.clipboardData.files].filter(f=>f.type.startsWith('image/'));
-    if (images.length) {e.preventDefault();task(()=>add(images));}
+  input.onchange = () =>
+    task(async () => {
+      try {
+        await add([...input.files]);
+      } finally {
+        input.value = '';
+      }
+    });
+  frame.onclick = () =>
+    task(async () => {
+      video.pause();
+      if (!video.videoWidth) throw new Error('Choose a video first.');
+      await add([video]);
+    });
+  reset.onclick = () => {
+    cards[i] = [];
+    $('team' + i).value = $('card' + i).textContent = '';
+    invalidate();
+    controls();
+  };
+  section.onpaste = e => {
+    if (busy) return;
+    const images = [...e.clipboardData.files].filter(f => f.type.startsWith('image/'));
+    if (images.length) {
+      e.preventDefault();
+      task(() => add(images));
+    }
   };
 }
-for (const id of fields) $(id).addEventListener('input',invalidate);
-$('build').onclick=()=>task(async()=>{
-  invalidate();
-  status('Trying legal teams, choices and rolls…');
-  $('cancel').hidden=false;
-  const format=$('format').value,layout=$('layout').value;
-  derived=await invoke('interpret',format,events,layout,teams());
-  const result=await invoke('championsBattle',{...derived,format,layout,teams:teams(),date:$('date').value,
-    order:[$('order0').value,$('order1').value],timeline:$('timeline').value,attempts:Number($('attempts').value)});
-  recording=result.recording;
-  const details=recording.champions;
-  details.observations=events;
-  details.review=derived.warnings;
-  $('summary').textContent=details.matched+' of '+details.count+' move lines matched in order. '+details.completed+(details.completed===1?' turn':' turns')+' simulated. '+details.checkedHP+' HP readings compared.';
-  $('issues').textContent=details.warnings.join('\n');
-  $('sets').textContent=details.teams.join('\n');
-  $('log').textContent=result.log.join('\n');
-  $('result').hidden=false;
-  $('result').scrollIntoView({block:'nearest'});
-  status();
-});
-$('cancel').onclick=()=>{sim?.close();sim=null;};
-$('export').onclick=()=>save(recording,'.log.json');
-$('play').onclick=()=>task(async()=>{
-  const saved=await store.put({name:name()+'.log.json',text:JSON.stringify(recording),source:'champions'});
-  const request={op:'open',recordingId:saved.id,turn:1};
-  if (extension) {
-    const reply=await chrome.runtime.sendMessage(request);
-    if (!reply?.ok) throw new Error(reply?.error || 'Open the saved game from Recordings.');
-  } else {
-    sessionStorage.setItem('encoreable-open',JSON.stringify(request));
-    location.assign('/battle.html');
-  }
-});
+for (const id of [...fields, 'attempts'])
+  $(id).addEventListener('input', () => {
+    invalidate();
+    controls();
+  });
+controls();
+$('build').onclick = () =>
+  task(async () => {
+    invalidate();
+    status('Trying legal teams, choices and rolls…');
+    $('cancel').hidden = false;
+    const format = $('format').value,
+      layout = $('layout').value;
+    derived = await invoke('interpret', format, events, layout, teams());
+    const result = await invoke('championsBattle', {
+      ...derived,
+      format,
+      layout,
+      teams: teams(),
+      date: $('date').value,
+      order: [$('order0').value, $('order1').value],
+      timeline: $('timeline').value,
+      attempts: Number($('attempts').value),
+    });
+    recording = result.recording;
+    const details = recording.champions;
+    details.observations = events;
+    details.battleDate = $('date').value || null;
+    details.span = [Number($('start').value), Number($('end').value)];
+    details.teamsSupplied = teams().map(text => Boolean(text.trim()));
+    details.review = [...derived.warnings, ...[$('card0'), $('card1')].map(e => e.textContent).filter(Boolean)];
+    $('summary').textContent =
+      details.matched +
+      ' of ' +
+      details.count +
+      ' move lines matched in order. ' +
+      details.completed +
+      (details.completed === 1 ? ' turn' : ' turns') +
+      ' simulated. ' +
+      details.checkedHP +
+      ' HP readings compared. ' +
+      details.pinnedDraws +
+      (details.pinnedDraws === 1 ? ' simulated roll adjusted.' : ' simulated rolls adjusted.');
+    $('issues').textContent = [...details.warnings, ...details.review].join('\n');
+    $('sets').textContent = details.teams.join('\n');
+    $('log').textContent = result.log.join('\n');
+    $('result').hidden = false;
+    $('result').scrollIntoView({ block: 'nearest' });
+    status();
+  });
+$('cancel').onclick = () => {
+  sim?.close();
+  sim = null;
+};
+$('export').onclick = () => save(recording, '.log.json');
+$('play').onclick = () =>
+  task(async () => {
+    const saved = await store.put({ name: name() + '.log.json', text: JSON.stringify(recording), source: 'champions' });
+    const request = { op: 'open', recordingId: saved.id, turn: 1 };
+    if (extension) {
+      const reply = await chrome.runtime.sendMessage(request);
+      if (!reply?.ok) throw new Error(reply?.error || 'Open the saved game from Recordings.');
+    } else {
+      sessionStorage.setItem('encoreable-open', JSON.stringify(request));
+      location.assign('/battle.html');
+    }
+  });

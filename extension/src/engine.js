@@ -1078,15 +1078,16 @@ export async function editTeams(key, texts, token, { threads = 2, maxProbes = 40
 }
 
 async function championsBattle(options) {
-  const {recording,log}=simulate(options);
+  const { recording, log } = simulate(options);
   checkLog(recording.inputLog);
-  const replay=await resimulateViews(recording.inputLog);
-  const channel=options.layout==='broadcast'?0:1;
-  const played=replay.channels[channel];
-  if (firstDivergence(battleLines(log),battleLines(played))) {
+  const replay = await resimulateViews(recording.inputLog);
+  const channel = options.layout === 'broadcast' ? 0 : 1;
+  const played = replay.channels[channel];
+  if (firstDivergence(battleLines(log), battleLines(played)) ||
+      firstDivergence(battleLines(recording.log), battleLines(replay.omniscient))) {
     throw new Error('The saved choices do not play back consistently. Check targets and switches.');
   }
-  return {recording,log:played};
+  return { recording, log: played };
 }
 
 export const methods = {

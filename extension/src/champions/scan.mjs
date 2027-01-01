@@ -1,134 +1,159 @@
-import {read} from './ocr.mjs';
+import { read } from './ocr.mjs';
 
-const red = (r,g,b) => r > 114 && r-g > 70 && b < r;
-const blue = (r,g,b) => b > 130 && b-r > 60 && b-g > 45;
-const yellow = (r,g,b) => r > 160 && g > 185 && b < 90;
-const dark = (r,g,b) => r < 116 && g < 121 && b < 150;
+const red = (r, g, b) => r > 114 && r - g > 70 && b < r;
+const blue = (r, g, b) => b > 130 && b - r > 60 && b - g > 45;
+const yellow = (r, g, b) => r > 160 && g > 185 && b < 90;
+const dark = (r, g, b) => r < 116 && g < 121 && b < 150;
 
 // Keep the immediately preceding mask for each field. Compare before OCR,
 // so a minute spent deciding costs roughly one reading per visible label.
-function changed(a,b) {
+function changed(a, b) {
   if (!a || a.pixels.length !== b.pixels.length) return true;
   let delta = 0;
-  for (let i=0;i<b.pixels.length;i+=3) if (a.pixels[i]!==b.pixels[i]) delta++;
-  return delta*3 > (a.ink+b.ink)*0.18;
+  for (let i = 0; i < b.pixels.length; i += 3) if (a.pixels[i] !== b.pixels[i]) delta++;
+  return delta * 3 > (a.ink + b.ink) * 0.18;
 }
 
 export function scanner(ocr, layout = 'auto') {
   const cache = new Map();
-  let lastPreview = -Infinity, lastMenu = -Infinity, lastTarget = -Infinity;
+  let lastPreview = -Infinity,
+    lastMenu = -Infinity,
+    lastTarget = -Infinity;
   return function scan(frame, time) {
-    const {w,strip,count} = frame;
+    const { w, strip, count } = frame;
     const broadcast = layout === 'broadcast';
-    const phone = layout === 'phone' || (layout === 'auto' && w>1990);
-    const middle = Math.round(w/2);
+    const phone = layout === 'phone' || (layout === 'auto' && w > 1990);
+    const middle = Math.round(w / 2);
     const events = [];
-    function once(id, region, numbers=false) {
+    function once(id, region, numbers = false) {
       const prev = cache.get(id);
-      if (prev && time-prev.time < 8 && !changed(prev.region,region)) return prev.answer;
-      const answer = read(ocr,region,numbers);
-      cache.set(id,{region,answer,time});
+      if (prev && time - prev.time < 8 && !changed(prev.region, region)) return prev.answer;
+      const answer = read(ocr, region, numbers);
+      cache.set(id, { region, answer, time });
       return answer;
     }
     function banner(y, key) {
-      const x = middle-656;
-      if (count(x,y,162,43,dark,3)<365) return;
-      const line = strip(x,y,1312,50,{threshold:181,stretch:1.04});
-      if (line.ink<215 || line.left>30 || line.bottom-line.top<19 || line.ink>18000) return;
-      const result = once(key,line);
-      if (result.text.length>3) events.push({kind:'message',time,...result});
+      const x = middle - 656;
+      if (count(x, y, 162, 43, dark, 3) < 365) return;
+      const line = strip(x, y, 1312, 50, { threshold: 181, stretch: 1.04 });
+      if (line.ink < 215 || line.left > 30 || line.bottom - line.top < 19 || line.ink > 18000) return;
+      const result = once(key, line);
+      if (result.text.length > 3) events.push({ kind: 'message', time, ...result });
     }
-    banner(794,'message');
-    if (events.length && count(middle-656,847,185,42,dark,3)>480) banner(846,'second');
+    banner(794, 'message');
+    if (events.length && count(middle - 656, 847, 185, 42, dark, 3) > 480) banner(846, 'second');
 
-    if (!broadcast && count(middle+606,160,262,730,red,8)>1200 &&
-        count(middle-862,160,412,730,blue,8)>1300) {
-      if (time-lastPreview>12) {
-        const slots = Array.from({length:6},(_,i)=>{
-          const y = Math.round(167+i*126.5);
-          return {species:read(ocr,strip(middle-820,y,282,42)),item:read(ocr,strip(middle-771,y+45,283,41))};
+    if (
+      !broadcast &&
+      count(middle + 606, 160, 262, 730, red, 8) > 1200 &&
+      count(middle - 862, 160, 412, 730, blue, 8) > 1300
+    ) {
+      if (time - lastPreview > 12) {
+        const slots = Array.from({ length: 6 }, (_, i) => {
+          const y = Math.round(167 + i * 126.5);
+          return {
+            species: read(ocr, strip(middle - 820, y, 282, 42)),
+            item: read(ocr, strip(middle - 771, y + 45, 283, 41)),
+          };
         });
-        events.push({kind:'preview',slots,time});
+        events.push({ kind: 'preview', slots, time });
       }
-      lastPreview=time;
+      lastPreview = time;
       return events;
     }
     // Item/ability popups consist of two right- or left-aligned lines.
-    for (let side=0;side<2;side++) {
-      const edge = (phone ? 257 : 152);
-      const x = side ? w-edge-380 : edge;
-      const name = strip(x,394,380,46);
-      if (name.ink<220 || name.ink>4300 || (side ? name.right<440 : name.left>28)) continue;
-      const value = strip(x,440,380,44);
-      if (value.ink<175 || value.ink>4300 || (side ? value.right<440 : value.left>28)) continue;
-      if (count(side ? x+180 : x,394,200,90,dark,3)<1160) continue;
-      const owner = once('owner'+side,name);
+    for (let side = 0; side < 2; side++) {
+      const edge = phone ? 257 : 152;
+      const x = side ? w - edge - 380 : edge;
+      const name = strip(x, 394, 380, 46);
+      if (name.ink < 220 || name.ink > 4300 || (side ? name.right < 440 : name.left > 28)) continue;
+      const value = strip(x, 440, 380, 44);
+      if (value.ink < 175 || value.ink > 4300 || (side ? value.right < 440 : value.left > 28)) continue;
+      if (count(side ? x + 180 : x, 394, 200, 90, dark, 3) < 1160) continue;
+      const owner = once('owner' + side, name);
       if (!/[a-z][’']?s\s*$/i.test(owner.text)) continue;
-      const effect = once('effect'+side,value);
-      if (effect.text) events.push({kind:'effect',time,side,owner:owner.text,...effect});
+      const effect = once('effect' + side, value);
+      if (effect.text) events.push({ kind: 'effect', time, side, owner: owner.text, ...effect });
     }
 
     if (broadcast) {
       // The public feed puts all four percentage cards along the lower edge.
-      for (const [index,x] of [40,352,w-634,w-322].entries()) {
-        const name = strip(x,951,205,40,{slant:.26,threshold:211});
-        const hp = strip(x+87,1004,122,50,{slant:.26,threshold:220});
-        if (hp.ink<270 || name.ink<240 || hp.ink>2400 || name.ink>2700) continue;
-        const value = once('hp'+index,hp,true);
+      for (const [index, x] of [40, 352, w - 634, w - 322].entries()) {
+        const name = strip(x, 951, 205, 40, { slant: 0.26, threshold: 211 });
+        const hp = strip(x + 87, 1004, 122, 50, { slant: 0.26, threshold: 220 });
+        if (hp.ink < 270 || name.ink < 240 || hp.ink > 2400 || name.ink > 2700) continue;
+        const value = once('hp' + index, hp, true);
         if (!/^\d{1,3}%?$/.test(value.text)) continue;
-        events.push({kind:'hp',time,side:index<2?0:1,slot:index<2?index:3-index,
-          owner:once('name'+index,name).text,...value});
+        events.push({
+          kind: 'hp',
+          time,
+          side: index < 2 ? 0 : 1,
+          slot: index < 2 ? index : 3 - index,
+          owner: once('name' + index, name).text,
+          ...value,
+        });
       }
       return events;
     }
 
     const hud = [];
-    for (let index=0;index<4;index++) {
-      const side = index<2 ? 0 : 1, slot=index%2;
-      const x = (side ? w-(phone?405:333)-slot*399 : (phone?225:155)+slot*399);
-      const y = side ? (phone?59:72) : (phone?980:954);
-      if (count(x-5,y-20,210,41,side?red:blue,3)<280) continue;
-      const name = strip(x,y-20,218,40,{threshold:207,slant:.25});
-      if (name.ink<165 || name.ink>2600) continue;
-      const owner = once('name'+index,name);
-      if (owner.text.length<2) continue;
-      const hp = strip(x+70,y+51,175,46,{slant:.29,threshold:226,stretch:1});
+    for (let index = 0; index < 4; index++) {
+      const side = index < 2 ? 0 : 1,
+        slot = index % 2;
+      const x = side ? w - (phone ? 405 : 333) - slot * 399 : (phone ? 225 : 155) + slot * 399;
+      const y = side ? (phone ? 59 : 72) : phone ? 980 : 954;
+      if (count(x - 5, y - 20, 210, 41, side ? red : blue, 3) < 280) continue;
+      const name = strip(x, y - 20, 218, 40, { threshold: 207, slant: 0.25 });
+      if (name.ink < 165 || name.ink > 2600) continue;
+      const owner = once('name' + index, name);
+      if (owner.text.length < 2) continue;
+      const hp = strip(x + 70, y + 51, 175, 46, { slant: 0.29, threshold: 226, stretch: 1 });
       let value;
-      if (side) value=once('hp'+index,hp,true);
+      if (side) value = once('hp' + index, hp, true);
       else {
-        const current=once('now'+slot,strip(x+85,y+52,95,45,{slant:.26,threshold:211}),true);
-        const max=once('max'+slot,strip(x+190,y+63,60,35,{slant:.26,threshold:211}),true);
-        value={text:current.text+'/'+max.text,confidence:Math.min(current.confidence,max.confidence)};
+        const current = once('now' + slot, strip(x + 85, y + 52, 95, 45, { slant: 0.26, threshold: 211 }), true);
+        const max = once('max' + slot, strip(x + 190, y + 63, 60, 35, { slant: 0.26, threshold: 211 }), true);
+        value = { text: current.text + '/' + max.text, confidence: Math.min(current.confidence, max.confidence) };
       }
-      hud.push({kind:'hp',time,side,slot,owner:owner.text,...value});
+      hud.push({ kind: 'hp', time, side, slot, owner: owner.text, ...value });
     }
-    const menuX=w-(phone ? 506 : 429);
-    const menuY=phone?521:570;
-    const choosing=count(menuX-75,menuY-24,376,515,blue,6)>540;
-    if (hud.some(x=>x.side===0) && hud.some(x=>x.side===1) && choosing) {
-      if (time-lastMenu>4) events.push({kind:'decision',time});
-      lastMenu=time;
-      const owner=hud.find(h=>h.side===0 && count((phone?157:88)+399*h.slot,phone?940:914,338,14,yellow,2)>80);
-      if (owner && count(menuX,menuY,218,37,dark,3)>530) {
-        const moves=Array.from({length:4},(_,i)=>once('choice'+i,strip(menuX,menuY+i*129,257,43)));
-        events.push({kind:'moves',owner:owner.owner,moves,time});
+    const menuX = w - (phone ? 506 : 429);
+    const menuY = phone ? 521 : 570;
+    const choosing = count(menuX - 75, menuY - 24, 376, 515, blue, 6) > 540;
+    if (hud.some(x => x.side === 0) && hud.some(x => x.side === 1) && choosing) {
+      if (time - lastMenu > 4) events.push({ kind: 'decision', time });
+      lastMenu = time;
+      const owner = hud.find(
+        h => h.side === 0 && count((phone ? 157 : 88) + 399 * h.slot, phone ? 940 : 914, 338, 14, yellow, 2) > 80,
+      );
+      if (owner && count(menuX, menuY, 218, 37, dark, 3) > 530) {
+        const moves = Array.from({ length: 4 }, (_, i) => once('choice' + i, strip(menuX, menuY + i * 129, 257, 43)));
+        events.push({ kind: 'moves', owner: owner.owner, moves, time });
       }
     }
     events.push(...hud);
     // The target chooser can appear between two decisions. Record both the
     // selected card and the move. A visible cursor is only an intention.
-    const top=phone?232:248;
-    if (count(middle-435,top,870,255,red,6)>1100 && count(middle-435,top+360,870,255,blue,6)>1100) {
-      const selected = [-250,250,-250,250].findIndex((a,i)=>
-        count(middle+a-160,top+80+(i>1?360:0),320,110,yellow,4)>480);
-      if (selected>=0 && time-lastTarget>=.3) {
-        for (const [slot,a] of [-342,150].entries()) {
-          const label=strip(middle+a-5,top+287,249,50);
-          if (label.ink>215 && label.ink<3000 && count(middle+a,top+287,216,50,dark,3)>760) {
-            events.push({kind:'target',slot,side:selected<2?1:0,position:[1,0,0,1][selected],time,...once('target'+slot,label)});
+    const top = phone ? 232 : 248;
+    if (count(middle - 435, top, 870, 255, red, 6) > 1100 && count(middle - 435, top + 360, 870, 255, blue, 6) > 1100) {
+      const selected = [-250, 250, -250, 250].findIndex(
+        (a, i) => count(middle + a - 160, top + 80 + (i > 1 ? 360 : 0), 320, 110, yellow, 4) > 480,
+      );
+      if (selected >= 0 && time - lastTarget >= 0.3) {
+        for (const [slot, a] of [-342, 150].entries()) {
+          const label = strip(middle + a - 5, top + 287, 249, 50);
+          if (label.ink > 215 && label.ink < 3000 && count(middle + a, top + 287, 216, 50, dark, 3) > 760) {
+            events.push({
+              kind: 'target',
+              slot,
+              side: selected < 2 ? 1 : 0,
+              position: [1, 0, 0, 1][selected],
+              time,
+              ...once('target' + slot, label),
+            });
           }
         }
-        lastTarget=time;
+        lastTarget = time;
       }
     }
     return events;

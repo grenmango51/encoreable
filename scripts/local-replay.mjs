@@ -301,7 +301,8 @@ async function main() {
   // runtime/ is generated and gets deleted to reset the server, so keep a copy
   // of the recording outside it, in the recordings/local/ folder for how it was
   // played.
-  const archived = archiveLogFile(ROOT, logFile);
+  // A video simulation is never a server recording or a source of ground truth.
+  const archived = logData.champions ? logFile : archiveLogFile(ROOT, logFile);
   if (archived !== logFile) console.log(`Archived to:  ${posix(ROOT, archived)}`);
 
   const inputLog = Array.isArray(logData.inputLog) ? logData.inputLog.join('\n') : String(logData.inputLog || '');
@@ -428,10 +429,11 @@ async function main() {
     page = { log: ctrl.debugLog, inputLog: ctrl.inputLog, tag: '-forced' };
   }
 
-  const outFile = path.join(REPLAY_DIR, `${FORMAT}-${names.join('-vs-')}-${stamp}${page.tag}.html`);
+  const format = logData.champions ? Dex.formats.get(logData.format).id : FORMAT;
+  const outFile = path.join(REPLAY_DIR, `${format}-${names.join('-vs-')}-${stamp}${page.tag}.html`);
   fs.writeFileSync(outFile, buildReplayHtml({
-    title: `${Dex.formats.get(FORMAT).name} replay: ${names.join(' vs. ')}`,
-    formatid: FORMAT,
+    title: `${Dex.formats.get(format).name} ${logData.champions ? 'video simulation' : 'replay'}: ${names.join(' vs. ')}`,
+    formatid: format,
     log: page.log,
     inputLog: page.inputLog,
     ...(opt('--embed') ? { embedBase: opt('--embed') } : {}),
