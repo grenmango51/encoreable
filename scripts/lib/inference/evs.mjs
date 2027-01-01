@@ -1490,19 +1490,18 @@ function healthChange(context, rec, start = context.battle.log.length, faint = f
 // A hit with no roll and no unknown stat read can still constrain
 // the recipient's maximum. Compare the two printed displays against
 // the amount returned by Showdown, including their possible exact HP.
-function fixedDamageReader(context, spaceOf, displaysFor, chains) {
+function fixedDamageReader(context, stableHP, displaysFor, chains) {
   const { battle, events, byPokemon, tainted } = context;
   return (hit, amounts) => {
     const target = byPokemon.get(hit.target);
-    const p = hit.target;
-    if (tainted() || !target || target.kn.known || p.transformed ||
-        p.species !== target.startSpecies || p.baseMaxhp !== p.maxhp) return;
+    if (tainted() || !target || target.kn.known) return;
     const change = healthChange(context, target, battle.log.length, true);
     if (!change || change.after.kind !== '-damage' || change.tags.from) return;
     const { line, at, before, previous, after } = change;
     const faint = after.token === '0';
     const limit = faint && Math.max(...amounts);
-    const space = spaceOf(target, 'hp');
+    const space = stableHP(target);
+    if (!space) return;
     const path = healthPath(chains, target, space, previous, at);
     for (const [j, max] of space.values.entries()) {
       if (space.allowed && !space.allowed[j]) continue;
@@ -1528,7 +1527,7 @@ function fixedDamageReader(context, spaceOf, displaysFor, chains) {
 // The action used one public damage line as the total for a
 // second HP change. Try each compatible total in that same call.
 // Neither participant's rebuilt maximum is a constraint on the other.
-function responseReader(context, spaceOf, displaysFor, chains, links, drain = false) {
+function responseReader(context, stableHP, displaysFor, chains, links, drain = false) {
   const { battle, events, tainted } = context;
   let remaining = 12_000;
   return (user, hit, total, ask, effect) => {
@@ -1536,8 +1535,6 @@ function responseReader(context, spaceOf, displaysFor, chains, links, drain = fa
     const p = user.pokemon;
     const { suggest } = context;
     if (tainted() || !remaining || user === target || user.kn.known && target.kn.known) return;
-    if ([user, target].some(({ pokemon: q, startSpecies }) =>
-      q.transformed || q.species !== startSpecies || q.baseMaxhp !== q.maxhp)) return;
     const after = healthChange(context, user, battle.log.length, true);
     const from = effect ? `${effect.effectType.toLowerCase()}: ${effect.name}` : drain ? 'drain' : 'Recoil';
     if (!after || after.after.kind !== (drain ? '-heal' : '-damage') || after.tags.from !== from ||
@@ -1545,9 +1542,8 @@ function responseReader(context, spaceOf, displaysFor, chains, links, drain = fa
     if (suggest && (suggest.at !== after.at || target.kn.known)) return;
     const taken = healthChange(context, target, start, true);
     if (!taken || taken.at >= end || taken.after.kind !== '-damage' || taken.tags.from) return;
-    const space = rec => rec.kn.known ? { values: [rec.pokemon.maxhp] } : spaceOf(rec, 'hp');
-    const foe = space(target);
-    const own = space(user);
+    const foe = stableHP(target), own = stableHP(user);
+    if (!foe || !own) return;
     const pair = links?.transfer(user, own, target, foe);
     const possible = new Map();
     const earlier = chains.get(target);
@@ -1640,7 +1636,7 @@ function responseReader(context, spaceOf, displaysFor, chains, links, drain = fa
 // that both print the same percentages. Run its handler for every HP
 // those displays can mean. Only chain consecutive displays of this
 // Pokémon, and only after the actual callback printed the expected line.
-function residualReader(context, spaceOf, displaysFor, chains, currentForme) {
+function residualReader(context, stableHP, displaysFor, chains) {
   const { battle, events, tainted, suggest } = context;
   // Extra post-move questions must leave the end-of-turn budget intact.
   const remaining = { knockout: 4800, counter: 4800, residual: 4800, move: 4800, terrain: 4800, weather: 4800, condition: 4800, cost: 4800, heal: 4800, other: 4800 };
@@ -1651,7 +1647,7 @@ function residualReader(context, spaceOf, displaysFor, chains, currentForme) {
     if (move && suggest?.outgoing) return;
     const healing = move && (effect.heal || /\.heal\(/.test(effect.onHit));
     const p = rec.pokemon;
-    if (tainted() || rec.exact || rec.kn.known || !currentForme(rec) || p.baseMaxhp !== p.maxhp) return;
+    if (tainted() || rec.exact || rec.kn.known) return;
     const change = healthChange(context, rec, transfer ? transfer.lines[1 - transfer.known].at : battle.log.length, !suggest);
     if (!change) return;
     const { line, at, before, previous, after, tags } = change;
@@ -1672,10 +1668,8 @@ function residualReader(context, spaceOf, displaysFor, chains, currentForme) {
       const from = move ? undefined : weather || terrain || condition ? effect.name : `${effect.effectType.toLowerCase()}: ${effect.name}`;
       if (tags.from !== from || move && after.kind !== (healing ? '-heal' : '-damage')) return;
     }
-    const space = spaceOf(rec, 'hp');
-    // The pair of HP displays starts after the announcement. Use
-    // the original HP keys only if every maximum stayed the same.
-    if (p.species !== rec.startSpecies && !currentMaxima(rec, space)?.every((max, i) => max === space.values[i])) return;
+    const space = stableHP(rec);
+    if (!space) return;
     const own = space.values.indexOf(p.maxhp);
     if (own < 0) return;
     const path = healthPath(chains, rec, space, previous, at);
@@ -2762,6 +2756,15 @@ function readTraining(context) {
   const spaces = new Map();
   const currentForme = rec => !rec.pokemon.transformed && (rec.pokemon.species === rec.startSpecies ||
     changes.get(rec)?.findLast(e => e.at < battle.log.length)?.forme === rec.pokemon.species);
+  // The two HP displays must both follow any forme announcement.
+  // Reuse the initial keys only if every possible maximum stayed the same.
+  const stableHP = rec => {
+    const p = rec.pokemon;
+    if (!currentForme(rec) || p.baseMaxhp !== p.maxhp) return;
+    if (rec.kn.known) return p.species === rec.startSpecies ? { values: [p.maxhp] } : null;
+    const space = spaceOf(rec, 'hp');
+    if (p.species === rec.startSpecies || currentMaxima(rec, space)?.every((max, i) => max === space.values[i])) return space;
+  };
   const speedInputs = (actor, read, real) => {
     const p = actor.pokemon;
     if (actor.unmapped.has('spe')) return null;
@@ -3029,11 +3032,11 @@ function readTraining(context) {
     trialHistory: !!context.suggest?.history,
     damage: damageReader(context, spaceOf, displaysFor, chains, links, { heldStats, abilityStats, currentForme }),
     preparedPair: !context.suggest && damageReader(context, spaceOf, displaysFor, chains, null, { prepared: true }),
-    fixedDamage: context.suggest ? null : fixedDamageReader(context, spaceOf, displaysFor, chains),
-    residual: residualReader(context, spaceOf, displaysFor, chains, currentForme),
-    recoil: responseReader(context, spaceOf, displaysFor, chains, links),
-    drain: responseReader(context, spaceOf, displaysFor, chains, links, true),
-    contact: responseReader(context, spaceOf, displaysFor, chains, links),
+    fixedDamage: context.suggest ? null : fixedDamageReader(context, stableHP, displaysFor, chains),
+    residual: residualReader(context, stableHP, displaysFor, chains),
+    recoil: responseReader(context, stableHP, displaysFor, chains, links),
+    drain: responseReader(context, stableHP, displaysFor, chains, links, true),
+    contact: responseReader(context, stableHP, displaysFor, chains, links),
     delayed: delayedReader(context, spaceOf, displaysFor, chains, links),
     finish() {
       state.ended = true;
