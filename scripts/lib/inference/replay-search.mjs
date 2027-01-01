@@ -6029,6 +6029,35 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         return false;
       } finally { model.destroy(); }
     };
+    // A guessed ability can leave too little room for bulk after
+    // fitting Speed, or change a residual loss. Try a damage
+    // modifier early only when none of the sampled maxima explains
+    // the HP history. This orders guesses, never rules one out.
+    const tryHitAbility = async read => {
+      const last = read.lines.at(-1), slot = last?.slot;
+      if (!slot?.abilities.length || slot.pinned || !(last.ofRest || last.step)) return;
+      const held = best.sets[slot.s][slot.i].ability;
+      const modifies = name => validator.dex.abilities.get(name).onDamage;
+      const speed = read.paces.some(({ fast, slow }) => fast.slot === slot && fast.by < slow.by);
+      const loss = last.step && last.kind === '-damage' && (modifies(held) || slot.abilities.some(modifies));
+      if (!speed && !loss) return;
+      const model = new Battle({ formatid });
+      try {
+        const missed = read.missedHP(last.who);
+        const change = loss && missed(last.max) && (slot.max || hpChoices(model, best, slot).every(({ max }) => missed(max)));
+        const at = turns[diff.turn].findLastIndex(line => /^\|-(?:heal|damage)\|/.test(line) && line.split('|')[2] === want[2]);
+        for (const ability of slot.abilities) {
+          if (ability === held || !(speed && validator.dex.abilities.get(ability).onModifySpe ||
+              change && (modifies(ability) || modifies(held)))) continue;
+          if (done()) return true;
+          const again = withEquipment(best, [slot], { ability });
+          const later = at > diff.index && await readThrough(again, at);
+          const { played } = await refitEquipment(model, best, again, { steps: 6000 }, later);
+          if (played && !further() && !done() && readable(played)) await solveHits(played, [[true, true]]);
+          if (further() || done()) return true;
+        }
+      } finally { model.destroy(); }
+    };
     let fixedShare;
     const tryShared = async () => {
       if (done() || !Number.isFinite(best.score[2]) || !['-heal', '-damage', '-sethp'].includes(want[1])) return false;
@@ -6135,6 +6164,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         await solveHits(best, [[true, true], [true, false]]);
         if (further() || done()) return true;
       }
+      if (details && await tryHitAbility(details)) return true;
       const component = details ? connectedHistory(details) : null;
       // When the recipient of a share has a known set, only the
       // original target can move. Otherwise fit the recipient first.
@@ -7651,22 +7681,6 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       while (line?.kind === 'switch' && line.last?.now === line.now) line = line.last;
       return line?.left || line?.equal;
     };
-    // Fitting an earlier order against a boosted rival can take
-    // points needed for bulk or damage. Refit the exchange under
-    // a Speed ability, including later HP changes in the same turn.
-    const trySpeedAbility = async (model, read, trial) => {
-      const last = read.lines.at(-1), slot = last?.slot;
-      if (!slot || slot.pinned || !(last.ofRest || last.step) ||
-          !read.paces.some(({ fast, slow }) => fast.slot === slot && fast.by < slow.by)) return;
-      for (const ability of slot.abilities) {
-        if (!validator.dex.abilities.get(ability).onModifySpe || ability === trial.sets[slot.s][slot.i].ability) continue;
-        const again = withEquipment(trial, [slot], { ability });
-        const at = turns[diff.turn].findLastIndex(line => /^\|-(?:heal|damage)\|/.test(line) && line.split('|')[2] === want[2]);
-        const later = at > diff.index && await readThrough(again, at);
-        await refitEquipment(model, trial, again, { steps: 6000 }, later);
-        if (further() || done()) return true;
-      }
-    };
     let retriedRolls = false;
     const solveHits = async (start = best, passes = [[false, true], [true, true], [true, false], [true, false, true]], keepNature) => {
       const fixed = slot => slot === keepNature || Boolean(options.sets[slot.s][slot.i].nature);
@@ -7694,7 +7708,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (trial === best && !retriedRolls && Number.isFinite(trial.score[2])) {
               const first = await hitsOf(trial, difference(trial));
               retriedRolls = true;
-              if (await trySpeedAbility(model, first, trial) || await solveHistory(model, first, trial, reach) || done()) return top;
+              if (await solveHistory(model, first, trial, reach) || done()) return top;
             }
             const rolled = await otherRolls(trial, reach), { d, read } = rolled;
             trial = rolled.trial;
