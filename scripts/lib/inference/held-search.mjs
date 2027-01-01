@@ -103,7 +103,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       if (now.isActive && barred && again.whose(stopped) === pid) offer('moves', 0, undefined, barred);
       const pool = () => [...replayMovePool(dex, formatid, dex.species.get(set.species).id)].map(id => dex.moves.get(id)).filter(({ name }) => !set.moves.includes(name));
       // One that struggles has nothing it could choose: what it never showed is barred as well.
-      if (now.isActive && /^\|(?:-activate|move)\|[^|]*\|(?:move: )?Struggle(?:\||$)/.test(d.expected) && again.whose(d.expected.split('|')[2]) === pid) {
+      if (now.isActive && [d.expected, ...(visible[d.turn] || []).slice(Math.max(0, d.index))].some(line => /^\|(?:-activate|move)\|[^|]*\|(?:move: )?Struggle(?:\||$)/.test(line) && again.whose(line.split('|')[2]) === pid)) {
         const kinds = new Map();
         for (const { name, category } of [...set.moves.map(m => dex.moves.get(m)), ...pool()]) if (!own.includes(name) && !kinds.has(category === 'Status') && legalSet(validator, { ...set, moves: [...own, name] })) kinds.set(category === 'Status', name);
         for (const moves of [...own.length ? [own] : [], ...own.length < 4 ? [...kinds.values()].map(name => [...own, name]) : []]) offer('moves', 0, moves, 'struggle');
@@ -121,11 +121,16 @@ export function heldSearch({ options, slots, training, validator, turns, visible
           if (guessed.length > 1) for (const name of guessed) offer('moves', step, [...own, name], chosen(name));
           bare.push({ step, changes: [{ side, i, field: 'moves', value: own, choice: chosen(own[0]) }] });
         }
+        // What it knows itself it can keep another from using (Imprison).
+        if (read !== undefined && !hidden && own.length < 4) {
+          const theirs = new Set(slots.filter(x => x.side !== side && again.now(x.side, x.i)?.isActive).flatMap(x => base.sets[x.s][x.i].moves));
+          for (const { name } of pool()) if (theirs.has(name)) offer('moves', step, [...own, name]);
+        }
         // One of each priority, kind and aim comes first. Most others would do the same.
         const kinds = new Set();
         if (own.length < 4) for (const { name, priority, category, target } of pool()) {
           const kind = `${priority} ${category === 'Status'} ${target}`;
-          offer('moves', step, [...own, ...hidden ? guessed.slice(0, 3 - own.length) : [], name], chosen(name), hidden && kinds.has(kind));
+          offer('moves', step, [...own, ...hidden ? guessed.slice(0, 3 - own.length) : [], name], chosen(name), kinds.has(kind));
           kinds.add(kind);
         }
         if (read !== undefined) for (const name of set.moves.slice(1)) offer('moves', step, [name, ...set.moves.filter(m => m !== name)]);
@@ -141,6 +146,9 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         const { plus, minus } = dex.natures.get(set.nature), near = n => (n.plus === plus) * 2 + (n.minus === minus);
         for (const nature of dex.natures.all().filter(n => n.name !== set.nature).sort((a, b) => near(b) - near(a))) offer('nature', asked.get('#nature') ?? Infinity, nature.name);
       }
+      // What a move is can go by which of two stats is higher (Tera Blast).
+      const ranked = slot.pinned || held.includes(`${pid}:stats`) ? [] : STAT_IDS.filter(stat => asked.has(`#stat:${stat}`));
+      if (ranked.length === 2) for (const [first, other] of [ranked, ranked.toReversed()]) for (const patch of tipping(slot, set, first, other)) free.push({ step: asked.get(`#stat:${first}`), changes: [{ side, i, field: 'stats', value: `${other} ${JSON.stringify(patch)}`, patch }] });
       offer('happiness', asked.get('#happiness') ?? Infinity, 255 - (set.happiness ?? 255));
       for (const patch of asked.has('#hpType') ? typed(slot, base, d) : []) {
         if (slot.pinned && patch.evs) continue;
@@ -157,6 +165,12 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     const next = { ...evs, [stat]: to };
     for (const other of STAT_IDS) if (other !== stat) next[other] -= Math.max(0, Math.min(next[other], STAT_IDS.reduce((sum, stat) => sum + next[stat], -training.budget)));
     return next;
+  };
+  // The spreads that best put its one stat behind another. A boost can take all there is between the two, and then the IVs have to go as well.
+  const tipping = ({ s, i }, set, first, other) => {
+    const nature = [...validator.dex.natures.all()].find(({ plus, minus }) => plus === other && minus === first)?.name;
+    const patch = { evs: invested({ ...set, evs: { ...set.evs, [first]: 0 } }, other, training.cap), ...(!options.sets[s][i].nature && nature && { nature }) };
+    return [patch, ...training.evs ? [{ ...patch, ivs: { ...set.ivs, [first]: training.ivsOf(set, first)[0] } }] : []];
   };
   // The most and the least Speed that it can have.
   const paced = (set, nature) => {
@@ -198,7 +212,8 @@ export function heldSearch({ options, slots, training, validator, turns, visible
   // The turn on which the one this line is about came in, if that is not long ago.
   const enteredAt = d => {
     const name = `${d.expected}|${d.actual}`.split('|').find(x => /^p[12][a-d]: /.test(x));
-    const turn = name && visible.slice(0, d.turn + 1).findLastIndex(lines => lines.some(line => /^\|(?:switch|drag)\|/.test(line) && line.split('|')[2] === name));
+    // One that comes back had come in before it left.
+    const turn = name && visible.slice(0, leftAt(d) ?? d.turn + 1).findLastIndex(lines => lines.some(line => /^\|(?:switch|drag)\|/.test(line) && line.split('|')[2] === name));
     return turn >= Math.max(0, d.turn - 3) ? turn : undefined;
   };
   // The turn on which the one that comes back here with other HP than it had went out.
@@ -420,8 +435,10 @@ export function heldSearch({ options, slots, training, validator, turns, visible
           if (!again) continue;
           const wrong = [...those.map(({ order, ...x }) => (order ? { pair: order, from } : { ...x, index: x.index + from })), ...wholes.map(whole => ({ lines: turns.slice(first, turn + 1).flat().map(line => itsHP(whole, line)) }))];
           const asks = asked => freeInputs(trial, { turn, index: again.wanted.length, expected: '', actual: '' }, again, asked, [], false);
-          const involved = ({ changes }) => !back || changes.some(({ side, i }) => [...names].some(name => again.whose(name) === `${side}:${i}`));
-          found.push(...weighing(again, asked => asks(asked).filter(involved), wrong));
+          // One of them can have been given the ability of another since.
+          const them = [...names].map(again.whose).filter(Boolean), givers = new Set(back ? them.map(again.giver) : []);
+          const involved = ({ changes }) => !back || changes.some(({ side, i, field }) => them.includes(`${side}:${i}`) || field === 'ability' && givers.has(`${side}:${i}`));
+          found.push(...weighing(again, asked => asks(asked).filter(involved), wrong).map(x => (x.changes[0].field === 'type' ? { ...x, helps: 2 * x.helps } : x)));
         }
       };
       await weighed();
@@ -472,13 +489,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         // higher of two stats (Tera Blast) can have gone by the other one.
         for (const patch of alternateBases(set)) offer('moves', patch, 1, true);
         for (const { first, others: [other, ...rest] } of hits.ranks.filter(rank => rank.decides && rank.slot === slot)) {
-          const nature = [...validator.dex.natures.all()].find(({ plus, minus }) => plus === other.stat && minus === first.stat)?.name;
-          const evs = invested({ ...set, evs: { ...set.evs, [first.stat]: 0 } }, other.stat, training.cap);
-          if (rest.length) continue;
-          const patch = { evs, ...(!options.sets[s][i].nature && nature && { nature }) };
-          offer('evs', patch, 1);
-          // A boost on the one can take all there is between the two.
-          if (training.evs) offer('evs', { ...patch, ivs: { ...set.ivs, [first.stat]: training.ivsOf(set, first.stat)[0] } }, 1);
+          if (!rest.length) for (const patch of tipping(slot, set, first.stat, other.stat)) offer('evs', patch, 1);
         }
       }
       // What some hits take goes by HP: which way is for Showdown to say, at the least and the most it can have, and one between.

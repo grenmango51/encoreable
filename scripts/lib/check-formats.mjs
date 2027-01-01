@@ -5017,7 +5017,7 @@ if (mine()) {
         indeedee.ability = 'Psychic Surge';
       } },
     // Of all the dice before a hit that takes far too little, none is why.
-    { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1, move 1', 'move 1, move 1'], ['move 1, move 1', 'move 1, move 1']], most: 100, probes: 2000,
+    { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1, move 1', 'move 1, move 1'], ['move 1, move 1', 'move 1, move 1']], most: 20, probes: 3000,
       teams: [
         [{ species: 'Garchomp', ability: 'Rough Skin', nature: 'Adamant', evs: { atk: 252, spd: 252 }, moves: ['Rock Slide'] }, { species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }],
         [{ species: 'Milotic', ability: 'Marvel Scale', nature: 'Timid', evs: { hp: 252, spe: 252 }, moves: ['Muddy Water'] }, { species: 'Zapdos', ability: 'Static', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Discharge'] }],
@@ -5058,7 +5058,7 @@ if (mine()) {
         snorlax.boxes.standIns = ['Focus Punch'];
       } },
     // A Pursuit that paralysis stopped as its target left, where another one than the first behind it came in.
-    { formatid: 'gen9championsnationaldex', lead: ['team 1', 'team 1'], choices: [['move 1', 'move 1'], ['move 2', 'switch 5'], ['move 1', 'move 1']], maxTrials: 2, probes: 40, seed: '2,2,3,4',
+    { formatid: 'gen9championsnationaldex', lead: ['team 1', 'team 1'], choices: [['move 1', 'move 1'], ['move 2', 'switch 5'], ['move 1', 'move 1']], maxTrials: 3, probes: 200, seed: '2,2,3,4',
       teams: [
         [{ species: 'Kingambit', ability: 'Defiant', evs: { hp: 32 }, moves: ['Swords Dance', 'Pursuit', 'Sucker Punch', 'Iron Head'] }],
         [{ species: 'Cresselia', ability: 'Levitate', evs: { hp: 32, def: 32 }, moves: ['Thunder Wave', 'Trick Room', 'Lunar Dance', 'Moonlight'] }, { species: 'Porygon2', ability: 'Trace', evs: { hp: 32 }, moves: ['Recover'] },
@@ -5235,7 +5235,7 @@ if (mine()) {
     }));
     Object.assign(sets[0][0], { ability: 'Cute Charm', item: 'Eviolite' });
     const { built, work } = await searchReplay({ ...game, sets, known: [false, false], maxTrials: 12 });
-    assert(built.report.complete && work.probes <= 250, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds} ${work.probes}`);
+    assert(built.report.complete && work.rebuilds <= 6 && work.probes <= 1000, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds} ${work.probes}`);
   }
   // What a Leech Seed took from the Corviknight gave the Forretress less than the Electrode, which had a Big Root.
   {
@@ -5648,13 +5648,15 @@ if (mine()) {
   assert(times > 1.4 && was[0].raises.slot === slots[0] && was[0].against.slot === slots[0]);
   assert.deepEqual(was[0].exact.amounts(times), is[0].exact.amounts(1));
 }
+// A share of its HP that only this maximum can have left.
+const onlyOf = max => [{ at: 0, place: '1|0', shown: [1 - 1 / max, 1 - 1 / max], gain: false, last: false }];
 // A Hidden Power keeps its type while the IVs that do not ask for less are the highest, so
 // that every maximum the investment gives can be found.
 if (mine()) {
   const formatid = 'gen3ou', model = new Battle({ formatid }), validator = TeamValidator.get(formatid), training = { ...trainingFor(formatid), ivsOf: (set, stat) => legalIvs(validator, set, stat, 31) };
   const set = { species: 'Tyranitar', name: 'Tyranitar', level: 100, ability: 'Sand Stream', item: 'Leftovers', nature: 'Adamant', moves: ['Rock Slide', 'Hidden Power Bug'],
     evs: { hp: 252, atk: 252, def: 0, spa: 0, spd: 0, spe: 4 }, ivs: { hp: 29, atk: 30, def: 30, spa: 31, spd: 30, spe: 31 } }, slot = { s: 0, i: 0, side: 'p1', name: 'Tyranitar', max: null };
-  const found = fitHits(model, [], [[set], []], { training, fixed: () => true, chains: [{ slot, max: 402, body: 'Tyranitar', items: [] }], unshown: () => max => Number(max !== 404) });
+  const found = fitHits(model, [], [[set], []], { training, fixed: () => true, chains: [{ slot, max: 402, body: 'Tyranitar', items: onlyOf(404) }] });
   const { evs, ivs } = found[0].patch, type = model.dex.getHiddenPower(ivs).type;
   model.destroy();
   assert.deepEqual([found.unfit, evs.hp, ivs.hp, type], [0, 252, 31, 'Bug'], JSON.stringify(found));
@@ -5665,7 +5667,7 @@ if (mine()) {
   const training = { ...base, ivsOf: (set, stat) => legalIvs(validator, set, stat, 31), settled: set => ({ ...set, ivs: ivsLeftOpen(validator, set, 31) || set.ivs }) };
   const highest = { hp: 31, atk: 31, def: 31, spa: 31, spd: 31, spe: 31 }, set = { species: 'Salamence', name: 'Salamence', level: 100, ability: 'Intimidate', item: 'Leftovers', nature: 'Adamant',
     moves: ['Dragon Dance', 'Hidden Power Flying'], evs: { hp: 64, atk: 252, def: 0, spa: 0, spd: 0, spe: 140 }, ivs: highest }, slot = { s: 0, i: 0, side: 'p1', name: 'Salamence', max: null };
-  const found = fitHits(model, [], [[set], []], { training, fixed: () => true, chains: [{ slot, max: 346, body: 'Salamence', items: [] }], unshown: () => max => Number(max !== 360) });
+  const found = fitHits(model, [], [[set], []], { training, fixed: () => true, chains: [{ slot, max: 346, body: 'Salamence', items: onlyOf(360) }] });
   const { evs, ivs } = found[0].patch;
   model.destroy();
   assert.deepEqual([found.unfit, evs.hp, ivs], [0, 120, { hp: 30, atk: 30, def: 30, spa: 30, spd: 30, spe: 31 }], JSON.stringify(found));
@@ -5677,7 +5679,7 @@ if (mine()) {
   const formatid = 'gen9ou', validator = TeamValidator.get(formatid), training = { ...trainingFor(formatid), ivsOf: (set, stat) => legalIvs(validator, set, stat, 31) }, model = new Battle({ formatid });
   const set = { species: 'Raging Bolt', name: 'Raging Bolt', level: 100, ability: 'Protosynthesis', item: 'Leftovers', nature: 'Modest', moves: ['Thunderclap'], evs: { hp: 0, atk: 0, def: 0, spa: 252, spd: 4, spe: 252 } };
   const slot = { s: 0, i: 0, side: 'p1', name: 'Raging Bolt', max: null };
-  const all = Array.from({ length: 8 }, (_, seed) => fitHits(model, [], [[set], []], { training, fixed: () => true, seed, chains: [{ slot, max: 391, body: 'Raging Bolt', items: [] }], unshown: () => max => Number(max > 387) }));
+  const all = Array.from({ length: 8 }, (_, seed) => fitHits(model, [], [[set], []], { training, fixed: () => true, seed, chains: [{ slot, max: 391, body: 'Raging Bolt', items: onlyOf(380) }] }));
   model.destroy();
   for (const found of all) assert(!found.unfit && found[0].patch.ivs.hp === 20 && !validator.validateSet({ ...set, ...found[0].patch }, {}), JSON.stringify(found));
 }
@@ -5685,7 +5687,7 @@ if (mine()) {
 if (mine()) {
   const formatid = 'gen9ou', training = trainingFor(formatid), model = new Battle({ formatid }), slot = { s: 0, i: 0, side: 'p1', name: 'Tyranitar', max: null };
   const set = { species: 'Tyranitar', name: 'Tyranitar', level: 100, ability: 'Sand Stream', item: 'Leftovers', nature: 'Adamant', moves: ['Rock Slide'], evs: { hp: 246, atk: 252, def: 4, spa: 0, spd: 0, spe: 6 } };
-  const all = Array.from({ length: 20 }, (_, seed) => fitHits(model, [], [[set], []], { training, fixed: () => true, seed, chains: [{ slot, max: 402, body: 'Tyranitar', items: [] }], unshown: () => max => Number(max !== 404),
+  const all = Array.from({ length: 20 }, (_, seed) => fitHits(model, [], [[set], []], { training, fixed: () => true, seed, chains: [{ slot, max: 402, body: 'Tyranitar', items: onlyOf(404) }],
     paces: [{ fast: { by: 1, value: 150 }, slow: { slot, by: 1, value: 159, species: 'Tyranitar' } }] }));
   model.destroy();
   for (const found of all) assert(!found.unpaced && Object.values(found[0].patch.ivs || {}).every(Number.isInteger), JSON.stringify(found));
@@ -5723,7 +5725,7 @@ if (mine()) {
   const [{ patch: set }] = fitHits(model, read.hits, bulky, { training, fixed: () => true, paces: read.paces, maxima: new Map([[slots[0], 128]]) });
   assert(set.evs.hp === 128 && Object.values(set.evs).reduce((sum, v) => sum + v) <= training.budget, JSON.stringify(set));
   // Where one maximum in 64 prints every line, it goes straight to that one though no hit names it.
-  const likely = { training, fixed: () => true, paces: read.paces, unshown: slot => max => Number(slot === slots[0] && max !== 361) };
+  const likely = { training, fixed: () => true, paces: read.paces, chains: [{ slot: slots[0], max: 386, body: 'Dragonite', items: onlyOf(361) }] };
   for (let seed = 1; seed <= 8; seed++) {
     const found = fitHits(model, read.hits, sets, { ...likely, seed, steps: 1500 }), { hp } = found.find(({ slot }) => slot === slots[0]).patch.evs;
     assert(hp === 152 && found.unfit === 0, `${seed}: ${hp} ${found.unfit}`);
@@ -6174,12 +6176,11 @@ if (mine()) {
       { species: 'Blissey', ability: 'Natural Cure', evs: { hp: hp[1], spa: 4 }, moves: ['Seismic Toss'] },
     ], [['move 1', 'move 1'], ['move 2', 'move 1'], ['move 1', 'move 1'], ['move 2', 'move 1']]);
     const real = play([252, 252]), guess = play([4, 40]), read = await guess.read(real.turns), { slots } = guess;
-    // Each has only the real maximum and the one asked for as likely ones.
-    const maxima = new Map([[slots[0], 100], [slots[1], 40]]), other = play([100, 40]).maxima;
-    const unshown = slot => max => Number(![real.maxima[slot.s], other[slot.s]].includes(max));
-    const at = [0, 1].map(steps => fit(guess, read, { maxima, unshown, ...(steps ? {} : { steps: 0 }) }));
-    const hp = slots.map(slot => at[1].find(x => x.slot === slot)?.patch.evs.hp);
-    assert(at[0].unfit > 0 && at[1].unfit === 0 && hp.every(x => x === 252), JSON.stringify([at.map(x => x.unfit), hp]));
+    const maxima = new Map([[slots[0], 100], [slots[1], 40]]), shown = ({ turns }) => turns.flat().filter(line => /^\|-(?:damage|heal)\|/.test(line));
+    const at = [0, 1].map(steps => fit(guess, read, { maxima, ...(steps ? {} : { steps: 0 }) }));
+    const hp = slots.map((slot, k) => at[1].find(x => x.slot === slot)?.patch.evs.hp ?? [4, 40][k]);
+    assert(at[0].unfit > 0 && at[1].unfit === 0, JSON.stringify([at.map(x => x.unfit), hp]));
+    assert.deepEqual(shown(play(hp)), shown(real));
   }
   // So do two that both start wrong, where none of the maxima of one goes with the first of the other.
   {

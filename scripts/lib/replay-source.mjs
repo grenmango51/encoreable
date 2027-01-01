@@ -2394,7 +2394,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
     const abilities = shownAbilities(dex, species.name);
     const notes = [];
     let ability = mon.ability;
-    const name = mon.name || species.name;
+    const name = mon.name || species.baseSpecies;
     const asleep = mon.wentOn && ![...mon.moves, ...mon.assumedMoves].some(m => dex.moves.get(m).sleepUsable) && asleepMove(dex, species, formatid);
     if (asleep) mon.assumedMoves.push(asleep.name);
     if (mon.calledOne && !mon.calledOne.some(m => mon.moves.includes(m))) {

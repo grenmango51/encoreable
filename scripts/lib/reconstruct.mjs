@@ -1644,6 +1644,7 @@ function choiceFor(side, plan, state, notes) {
     if (at < 0) {
       // The simulator is not offering the move the log says was used. That is a
       // real divergence, not something to paper over.
+      if (actor) (state.disabled ||= []).push(actor);
       state.unsatisfied = `${sideId} slot ${i + 1} used ${action.moveid}, which the simulator did not offer`;
       return `move 1${targetOptions(side, i, slot.moves[0]?.target)[0]}${transform}`;
     }
