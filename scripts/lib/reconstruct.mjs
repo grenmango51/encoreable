@@ -3024,13 +3024,14 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
       if (chance !== undefined && chance < 100) {
         const stats = Object.keys(boosts);
         const hasBoost = (lines) => {
+          let announced = false;
           for (let i = 0; i < lines.length; i++) {
             const l = lines[i];
             const p = l.split('|');
-            if (p[2] === ident && (p[1] === '-boost' || p[1] === '-unboost') && stats.includes(p[3]) && !tagsOf(l).from) {
-              const prev = lines[i - 1]?.split('|');
-              if (!(prev && prev[1] === '-ability')) return true;
-            }
+            // An ability can announce a run of changes on this target.
+            const change = p[2] === ident && (p[1] === '-boost' || p[1] === '-unboost') && !tagsOf(l).from;
+            if (change && stats.includes(p[3]) && !announced) return true;
+            if (!change) announced = p[1] === '-ability';
             if (p[1] === '-fail' && p[2] === ident && p[3] === 'unboost') return true;
             if (tagsOf(l).of === ident && (p[1] === '-boost' || p[1] === '-unboost' || p[1] === '-fail' || p[1] === '-block')) return true;
             if (p[1] === '-ability' && p[2] === ident && battle.dex.abilities.get(p[3]).onTryBoost) {
