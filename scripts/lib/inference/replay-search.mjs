@@ -5781,10 +5781,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const reaction = held || stopped || reacts(source) || triggered && validator.dex.abilities.get(triggered).onDamagingHit;
       // A modifier can suppress a stat change on the attacker
       // itself as well as on the target. Refit the hit with it.
-      const lastMove = base === best && !tags.from && ['-boost', '-unboost'].includes(got[1]) &&
-        turns[d.turn].slice(0, d.index).findLast(opensMoveAct)?.split('|');
+      const change = base === best && [d.actual, d.expected].find(l => /^\|-(?:un)?boost\|/.test(l) && !tagsOf(l).from)?.split('|');
+      const lastMove = change && turns[d.turn].slice(0, d.index).findLast(opensMoveAct)?.split('|');
       const stat = lastMove?.[1] === 'move' && validator.dex.moves.get(lastMove[3]).secondaries?.some(s =>
-        (lastMove[2] === got[2] ? s.self : s)?.boosts?.[got[3]]);
+        (lastMove[2] === change[2] ? s.self : s)?.boosts?.[change[3]]);
       if (!reaction && !flinch && !stat && (base === best || !possibleSecondary(got, d))) return false;
       const others = [], target = held ? shown.of : stopped ? want[2] : reaction && tags.of || got[2];
       const hits = stat ? [lastMove] : hitsBeforeEffect(target, d);
@@ -5796,7 +5796,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!by || by.pinned) continue;
         const set = base.sets[by.s][by.i];
         for (const ability of by.abilities) {
-          if (ability !== set.ability && validator.dex.abilities.get(ability).onModifyMove) {
+          if (ability !== set.ability && (validator.dex.abilities.get(ability).onModifyMove ||
+              stat && validator.dex.abilities.get(set.ability).onModifyMove)) {
             others.push(replace(base.sets, by, { ability }));
           }
         }
