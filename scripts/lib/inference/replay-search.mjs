@@ -3455,8 +3455,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       // An ability can restore the missing announcement
       // too early. Keep it while fitting the order of the effects.
-      if (d.turn === diff.turn && d.index < diff.index && d.actual === diff.expected &&
-          d.actual?.startsWith('|-') && await tryOrder(trial)) return true;
+      if (d.turn === diff.turn && d.index < diff.index && d.actual === diff.expected && d.actual?.startsWith('|-')) {
+        // At upkeep, fit the simulator's Speeds after any boosts
+        // before trying other spreads that undo the preceding hits.
+        if (closing(d)) await placed({ trial, moved: [] });
+        if (further() || await tryOrder(trial)) return true;
+      }
       // Restoring priority can put this user ahead of a stopped
       // action, or make its own earlier flinch appear too soon.
       if (actors[1] === slot && priority(trial.sets[slot.s][slot.i]) &&
