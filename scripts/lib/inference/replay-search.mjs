@@ -2129,6 +2129,13 @@ function connectedHistory(read, diff) {
   const link = line => line.remainder?.maker || line.intact || donorOf(line) || line.equal || line.meets?.other || line.back?.dealt;
   const links = read.lines.filter(line => link(line)?.who);
   const involved = new Set(read.recipients || [end.who]);
+  // A later recovery can force a different attack on the last hit.
+  // Keep the other recipients of those attacks in the roll fit too.
+  const afterHit = end.last?.hit && (end.last.turn < end.turn || end.last.last?.kind === '-heal');
+  if (end.step && afterHit) {
+    const attackers = new Set(read.lines.filter(l => l.who === end.who).map(l => l.hit?.reads[0]?.slot).filter(Boolean));
+    for (const line of read.lines) if (attackers.has(line.hit?.reads[0]?.slot)) involved.add(line.who);
+  }
   for (const who of involved) for (const line of links) {
     if (line.who === who) involved.add(link(line).who);
     if (link(line).who === who) involved.add(line.who);
@@ -2138,7 +2145,7 @@ function connectedHistory(read, diff) {
   const later = diff && (end.step || read.recipients) && end.turn === diff.turn && end.index > diff.index;
   const residual = later || fixedDamage(end, read.hits) || !!end.gains?.read || end.step && (!!end.last?.gains?.read ||
     ['switch', 'drag'].includes(end.kind) && end.by > 0 ||
-    end.last?.hit && (end.last.turn < end.turn || end.last.last?.kind === '-heal') ||
+    afterHit ||
     end.step > 1 && (end.last?.turn < end.turn || ['switch', 'drag'].includes(end.last?.kind)) ||
     end.kind === '-heal' && end.now < end.max && end.line && /^(\d+)\/\1$/.test(hpToken(end.line.split('|'))));
   // Hits on one target can need different inputs, from two attackers
