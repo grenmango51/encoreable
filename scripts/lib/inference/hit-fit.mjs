@@ -2809,3 +2809,17 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   // The fewest that any seed leaves, and whether this one was done almost as it began.
   { unpaced, unfit, fewest: unfit && steps ? bottom : 0, still: at < 128 });
 }
+
+// A maximum that prints the same lines alone can break a transfer.
+// Keep the whole group fixed while refitting each earlier attacker's
+// item. Every proposal still needs its rolls checked in a full replay.
+export function* fitSharedHits(model, hits, sets, settings, group, gear) {
+  const maxima = new Map(group);
+  for (const [by, items] of gear) {
+    if (!hits.some(h => h.source === by && h.target !== by && maxima.has(h.target))) continue;
+    for (const item of items) {
+      const patches = fitHits(model, hits, sets, { ...settings, maxima, gear: new Map([[by, [item]]]) });
+      if (!patches.unfit) yield patches;
+    }
+  }
+}

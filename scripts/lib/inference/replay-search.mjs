@@ -21,7 +21,7 @@ import { withDice } from '../rng-control.mjs';
 import { printAsBefore } from '../historical-printing.mjs';
 import { evidencePass } from './evidence.mjs';
 import { count } from './census.mjs';
-import { coveredHistory, fitHits, fittingRolls, readCalculation, readHits, rollsFor, spareMove, wished } from './hit-fit.mjs';
+import { coveredHistory, fitHits, fitSharedHits, fittingRolls, readCalculation, readHits, rollsFor, spareMove, wished } from './hit-fit.mjs';
 
 const { Battle, BattleStream, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
@@ -7764,9 +7764,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       };
       const maxima = new Map(struck.map(slot => [slot, printing(slot, start.sets)?.hp]).filter(([, hp]) => hp !== undefined));
       const jointHP = [];
+      const settings = { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
+        health: true, paces: read.paces, ranks, chains: read.chains, splits: read.splits };
       const fit = (hits, steps, maxima, gear, seed) => {
-        const patches = fitHits(model, hits, start.sets, { gear, seed, jointHP: !maxima && !gear && jointHP, training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
-          health: true, unshown, paces: read.paces, ranks, chains: read.chains, splits: read.splits, steps, maxima });
+        const patches = fitHits(model, hits, start.sets, { ...settings, gear, seed, jointHP: !maxima && !gear && jointHP, unshown, steps, maxima });
         const sets = patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), start.sets);
         return { sets, off: patches.unfit || struck.some(slot => printing(slot, sets)) };
       };
@@ -7826,6 +7827,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // earlier hit on one of them can then need both another
         // item and another ability on the attacker.
         for (const group of jointHP) {
+          for (const patches of fitSharedHits(model, read.hits, start.sets, settings, group, gear)) {
+            if (done()) return;
+            const sets = patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), start.sets);
+            const trial = await testFit(model, read, start, sets, 'redraw');
+            if (trial && better(trial.score, next.score)) next = trial;
+            if (further() || done()) return;
+          }
           const sets = group.reduce((sets, [slot, hp]) => replace(sets, slot, {
             evs: invest(sets[slot.s][slot.i].evs, 'hp', hp, training.budget),
           }), start.sets);
