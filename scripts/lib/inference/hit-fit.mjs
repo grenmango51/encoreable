@@ -349,9 +349,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           const found = pairOf(first, second);
           if (found) sorted.push(Object.assign(found, { acts: [first, second] }));
         }
-        // Two that nothing tells apart come in an order drawn for them, whether or not the replay shows it.
+        // Two in the battle that nothing tells apart come in an order drawn for them, whether or not the replay shows it.
+        const active = entry => (entry.pokemon || entry.effectHolder || entry).isActive;
         for (let i = 1; i < list.length; i++) {
-          const found = !(by[0] || this.comparePriority)(list[i - 1], list[i]) && pairOf(list[i - 1], list[i]);
+          const found = active(list[i - 1]) && active(list[i]) && !(by[0] || this.comparePriority)(list[i - 1], list[i]) && pairOf(list[i - 1], list[i]);
           if (found) sorted.push(Object.assign(found, { acts: [list[i - 1], list[i]], drawn: true }));
         }
       };

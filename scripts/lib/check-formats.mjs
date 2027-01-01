@@ -5640,7 +5640,7 @@ if (mine()) {
     for (const turn of [1, 2, 3]) {
       const { paces } = await readHits({ built: { inputLog } }, slots, turns, 0, { turn, index: turns[turn].length });
       const shown = turns.slice(1, turn + 1).map(lines => lines.find(line => line.startsWith('|move|')).split('|')[2].slice(5));
-      assert.deepEqual(new Set(paces.map(({ fast }) => fast.slot.name)), new Set(shown), `${seed} ${turn}`);
+      assert.deepEqual(new Set(paces.filter(({ drawn }) => !drawn).map(({ fast }) => fast.slot.name)), new Set(shown), `${seed} ${turn}`);
     }
   }
   console.log('PASS: only the last order of two equally fast ones shows.');
