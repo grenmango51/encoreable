@@ -1034,9 +1034,11 @@ function callerNeedsMove(dex, formatid, callerName, moveName, queued = false) {
       const target = battle.getRandomTarget(user, active);
       if (queued && present) battle.queue.addChoice({ choice: 'move', pokemon: target, moveid: move.id });
       battle.sample = items => items.find(item => toID(item?.id ?? item) === move.id) ?? items[0];
-      const logged = battle.log.length;
+      // A called move can faint its user, dropping the active slot
+      // from its name before the callback returns.
+      const logged = battle.log.length, prefix = `|move|${user}|${move.name}|`;
       battle.singleEvent(queued ? 'TryHit' : 'Hit', active, {}, target, user, active);
-      return battle.log.slice(logged).some(line => line.startsWith(`|move|${user}|${move.name}|`)
+      return battle.log.slice(logged).some(line => line.startsWith(prefix)
         && line.includes(`|[from] move: ${caller.name}`));
     } catch {
       return false;
