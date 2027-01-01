@@ -5929,6 +5929,61 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       } finally { model.destroy(); }
     };
     const combinedHeal = (read, d) => read.splits.some(group => group.shortfall && group.key === `${d.turn}|${d.index}`);
+    // A single shared roll can demand more HP on the target than
+    // earlier hits would allow with their attacker's guessed gear.
+    // Keep the new maximum while refitting those hits. The other
+    // recipient may need a small adjustment to its own maximum too.
+    const refitShare = async (read, end) => {
+      const dealt = end.shared?.dealt, target = dealt?.slot, user = end.slot;
+      if (!training.evs || !target || !user || target === user || [target, user].some(x => x.pinned || x.max)) return false;
+      const change = parseFloat(want[3]) - parseFloat(got[3]);
+      // A smaller target can pay for a smaller drain, but only if
+      // something softens the hit. Try the opposite HP endpoints
+      // with an item on the defence Showdown read, then refit both.
+      const defence = end.shared.hit.reads[1];
+      if (end.shared.sign > 0 && change < 0 && target.items.length && defence?.slot === target) {
+        const key = 'onModify' + validator.dex.stats.shortNames[defence.stat], set = best.sets[target.s][target.i];
+        const maxima = new Map([[target, 0], [user, training.cap]]);
+        for (const item of validator.dex.items.all()) {
+          if (!item[key] || item.name === set.item || !canHold(validator, set, item)) continue;
+          if (done() || await refitHeld([target], item.name, { maxima })) return true;
+        }
+      }
+      if (!(end.shared.sign * change > 0)) return false;
+      const previous = read.hits.filter(h => h.target === target && h.source && h.source !== user && h.turn < end.turn)
+        .map(h => h.source);
+      const by = previous.find((slot, i) => !slot.pinned && slot.items.length && slot.abilities.length > 1 && previous.indexOf(slot) !== i);
+      if (!by) return false;
+      const model = new Battle({ formatid });
+      try {
+        const missed = read.missedHP(dealt.who);
+        const choices = hpChoices(model, best, target)
+          .filter(x => x.patch.evs && !x.patch.ivs && x.max > dealt.max && !missed(x.max))
+          .sort((a, b) => b.max - a.max).slice(0, 2);
+        if (!choices.length) return false;
+        const gear = new Map(), own = best.sets[user.s][user.i];
+        await offerItems(gear, best, by, partOf(read, by));
+        for (const ability of by.abilities) {
+          if (ability === best.sets[by.s][by.i].ability) continue;
+          for (const { patch } of gear.get(by) || []) {
+            if (done()) return true;
+            const again = withEquipment(best, [by], { ...patch, ability });
+            const hits = await readHits(again, slots, turns, channel, diff);
+            for (const [i, choice] of choices.entries()) {
+              if (done()) return true;
+              const maxima = new Map([[target, choice.patch.evs.hp], [user, own.evs.hp]]);
+              const { played } = await refitEquipment(model, best, again, { maxima, seed: i + 1 }, hits, 'redraw');
+              if (further() || done()) return true;
+              if (played?.score[0] !== diff.turn || played.score[1] !== diff.index) continue;
+              for (const patch of nearbyHp(formatid, played.sets[user.s][user.i], training, 3)) {
+                if (done() || await tryChange(user, patch, played)) return true;
+              }
+            }
+          }
+        }
+        return false;
+      } finally { model.destroy(); }
+    };
     let fixedShare;
     const tryShared = async () => {
       if (done() || !Number.isFinite(best.score[2]) || !['-heal', '-damage', '-sethp'].includes(want[1])) return false;
@@ -6101,20 +6156,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (await tryLater()) return true;
       if (!component) return false;
       const { history, end } = component, guessed = new Set();
-      // A smaller target can pay for a smaller drain, but only if
-      // something softens the hit. Try the opposite HP endpoints
-      // with an item on the defence Showdown read, then refit both.
-      const target = end.shared?.dealt?.slot, defence = end.shared?.hit.reads[1];
-      if (training.evs && target?.items.length && defence?.slot === target && end.slot && end.slot !== target &&
-          !target.pinned && !target.max && !end.slot.pinned && !end.slot.max &&
-          end.shared.sign > 0 && parseFloat(want[3]) < parseFloat(got[3])) {
-        const key = 'onModify' + validator.dex.stats.shortNames[defence.stat], set = best.sets[target.s][target.i];
-        const maxima = new Map([[target, 0], [end.slot, training.cap]]);
-        for (const item of validator.dex.items.all()) {
-          if (!item[key] || item.name === set.item || !canHold(validator, set, item)) continue;
-          if (done() || await refitHeld([target], item.name, { maxima })) return true;
-        }
-      }
+      if (await refitShare(details, end)) return true;
       // Earlier gains in the same component may have fitted only with
       // an assumed healing item. Remove it and read the complete chain
       // again. The donor can also have received HP from somebody else.
@@ -6957,9 +6999,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (plain) choices = others([plain, ...choices]);
         }
         if (readable(trial)) undone.push(step);
-        // Hiding the announcement can expose a different order at
-        // that very line, or change one earlier in the replay.
-        else if (actorsOf(other).length) {
+        // A guessed item can hide the order of two real effects.
+        // Keep the empty slot while placing them or an earlier move.
+        else if (actorsOf(other).length || !value && closing(other)) {
           if (base === best && level(base.score, trial.score) && other.expected.startsWith('|cant|') &&
               await tryOrder(trial)) return true;
           const earlier = await placed(step);
@@ -7470,9 +7512,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const sets = patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), changed);
       return { changed, other, sets };
     };
-    const refitEquipment = async (model, start, again, settings, later) => {
+    const refitEquipment = async (model, start, again, settings, later, retry) => {
       const { changed, other, sets } = await fitEquipment(model, start, again, settings, later);
-      const played = await testFit(model, other, { ...start, sets: changed }, sets);
+      const played = await testFit(model, other, { ...start, sets: changed }, sets, retry);
       if (played && better(played.score, next.score)) next = played;
       return { changed, other, played };
     };

@@ -47,6 +47,11 @@ export default async ({ played }) => {
     const part = line.part;
     line.part = value => { asked++; return part(value); };
   }
+  // The original spread can reach the same face from several
+  // different HP values too. Reuse its answer for all of them.
+  assert.equal(fittingRolls(history.lines, replay.dice), null);
+  assert(asked && asked <= shares.length * ROLLS, String(asked));
+  asked = 0;
   // A new spread supplies its own damage rows. Read the recorded
   // transformations once per hit, even on a hit that also recoils.
   let rows = 0;
