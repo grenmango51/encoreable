@@ -3583,6 +3583,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const replayed = await test(trial.sets, trial, 'redraw');
         if (replayed && better(replayed.score, trial.score)) trial = replayed;
       }
+      // Losing priority can put the target's hidden choice first.
+      if (trial && patch.ability && base === best && got[1] === '-hint' &&
+          trial.score[0] === diff.turn && trial.score[1] < diff.index &&
+          await tryReplaced(trial, diff.turn, difference(trial).actual?.split('|'))) return true;
       // A hidden choice can restore the right actor but expose a
       // flinch at the same line. Keep that choice while trying protection.
       if (trial && patch.moves && base === best && level(trial.score, best.score) && want[1] === 'move' &&
@@ -3990,6 +3994,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       step.trial.unwalked && await fitOrder(model, { ...step, trial: step.trial.unwalked });
     // The priority of a move, which an ability of its user can raise (Prankster).
     const placeOf = (move, { ability }) => validator.dex.abilities.get(ability).onModifyPriority?.call({}, move.priority, { hp: 1, maxhp: 1 }, null, { ...move }) ?? move.priority;
+    const replacedMove = (plan, line) => line?.[1] === 'move' &&
+      plan?.actions?.[identSide(line[2])]?.some(action => action?.encored && action.user === line[2]);
+    const tryReplaced = (base, turn, line) => replacedMove(trialPlan.plain?.plans[turn], line) &&
+      tryPriority(base, shownBy(line[2]), true, line);
     // A stand-in that acted too soon can hide a choice that never
     // executed. Rank alternatives by the Dex and let the simulator
     // decide the order, including any effects that change priority.
@@ -4067,7 +4075,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const stopped = i === 0 && turns[d.turn][d.index + 1]?.startsWith(`|cant|${l[2]}|`);
         const hidden = l[1] === 'cant' && (!l[4] || replaced(l[2], l[4])) ||
           (stopped || i === 0 && l[1] === '-activate') && unsaid(d.turn, l[2]) ||
-          l[1] === 'move' && plan?.actions?.[identSide(l[2])]?.some(action => action?.encored && action.user === l[2]);
+          replacedMove(plan, l);
         if (hidden && await tryPriority(base, actors[i], i, l)) return true;
       }
       return false;
@@ -5757,6 +5765,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (await trySecondaries(base, edits)) return true;
         }
       }
+      // A replacement may carry the priority of a choice the log never
+      // showed. Changing the ability can break an earlier immunity.
+      if (base === best && got[1] === '-hint' &&
+          await tryReplaced(base, d.turn, turns[d.turn]?.[d.index - 1]?.split('|'))) return true;
       // A modifier of the move's priority can also change which
       // targets it reaches. An immunity may start with a hint.
       if (base === best && [want, got].some(parts => parts[1] === '-immune' || parts[1] === '-hint')) {
