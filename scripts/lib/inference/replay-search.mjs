@@ -5859,7 +5859,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       for (const slot of readable(best) ? relevant.filter(x => !x.pinned && x.items.length) : []) {
         const [turn] = before.findLast(([, lines]) => lines.some(line => line.startsWith('|-heal|') && !/\|\[from\] (?:item|ability): /.test(line) &&
           identSide(line.split('|')[2]) === slot.side && identName(line.split('|')[2]) === slot.name)) || [];
-        if (turn !== undefined && await tryMoreHealing(slot, turn)) return;
+        if (turn !== undefined && await tryHealing(slot, turn)) return;
       }
     };
     // Changing an item to fit a recovery or restore a target can expose
@@ -5895,39 +5895,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         await solveHits(best, [[true, true], [true, false]]);
         if (further() || done()) return true;
       }
-      const items = fixed || !slot.items.length ? [] :
-        await changingItems(validator, best, slot, diff.turn, ['TryHeal'], (given, held) => given !== held && Number.isFinite(given));
-      for (const item of items) {
-        const trial = !done() && await test(replace(best.sets, slot, { item }), best);
-        if (trial && await displacedProtection(trial, slot)) return true;
-        // A healing item can affect more than one kind of recovery.
-        // Refit the earlier transfer and this heal under the same item.
-        if (trial && trial.score[0] < diff.turn) {
-          const earlier = difference(trial).expected;
-          if (earlier?.startsWith('|-heal|') && shownBy(earlier.split('|')[2]) === slot) {
-            if (await refitHeld([slot], item, { through }) || done()) return true;
-            // A new maximum can fit all the hits but reorder earlier
-            // actions. Keep the matched Speeds for a second fit.
-            if (await refitHeld([slot], item, { through, paces: null, near: true })) return true;
-            continue;
-          }
-        }
-        // A modifier can take a short drain past the right display.
-        // Before dismissing it as a worse guess, refit both maxima
-        // and the hits that left room for the heal under that item.
-        if (trial && from === 'drain' && trial.score[0] === diff.turn && trial.score[1] === diff.index &&
-            parseFloat(got[3]) < parseFloat(want[3]) && parseFloat(difference(trial).actual?.split('|')[3]) > parseFloat(want[3]) &&
-            (done() || await refitHeld([slot], item, { through }))) return true;
-        // A changed item can undo the hit behind the heal or a hit
-        // on an earlier turn. Leave an earlier recovery for the
-        // paired transfer fit below, and skip a worse heal here.
-        if (!trial || better(best.score, trial.score) &&
-            !(trial.score[0] === diff.turn && trial.score[1] < diff.index) &&
-            !(trial.score[0] < diff.turn && difference(trial).expected?.startsWith('|-damage|'))) continue;
-        if (better(trial.score, next.score)) next = trial;
-        if (!further() && readable(trial)) await solveHits(trial);
-        if (further()) return true;
-      }
+      if (await tryHealing(slot, diff.turn, { through, current: true })) return true;
       // An item guessed for an earlier heal can belong to either
       // end of this transfer. Refit the earlier hits without it.
       for (const holder of new Set([slot, donor])) {
@@ -6200,7 +6168,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             !read.lines.some(l => l.turn === diff.turn && l.index === diff.index && l.line)) return false;
         // A transfer can need an item that changes an earlier heal.
         // Fit the hit at the same maximum as both recoveries.
-        if (direct && end.transfer && end.kind === '-heal') return tryMoreHealing(end.slot, diff.turn, index);
+        if (direct && end.transfer && end.kind === '-heal') return tryHealing(end.slot, diff.turn, { through: index });
         if (end.gains || end.transfer) return false;
         if (lastTarget) {
           const hits = read.lines.filter(l => l.turn === diff.turn && l.index >= first && l.index <= lastTarget && l.hit);
@@ -6239,24 +6207,42 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // display either way. Try refitting both if the rolls failed.
       if (!done() && end.step && end.slot && end.kind === '-damage') {
         const gain = history.findLast(line => line.slot === end.slot && line.transfer && !line.delayed);
-        if (gain && await tryMoreHealing(end.slot, gain.turn, diff.index)) return true;
+        if (gain && await tryHealing(end.slot, gain.turn, { through: diff.index })) return true;
       }
       if (!end.transfer || !(parseInt(got[3]) > parseInt(want[3]))) return false;
-      for (const [slot, turn] of otherRecipients(history, end)) if (await tryMoreHealing(slot, turn)) return true;
+      for (const [slot, turn] of otherRecipients(history, end)) if (await tryHealing(slot, turn)) return true;
       return false;
     };
-    const tryMoreHealing = async (slot, turn, through) => {
-      if (slot.pinned || !slot.items.length || done()) return false;
-      for (const item of await changingItems(validator, best, slot, turn, ['TryHeal'], (given, held) => given > held)) {
-        if (through !== undefined) {
-          if (await refitHeld([slot], item, { through, near: through > diff.index }) || done()) return true;
-          continue;
+    // A changed item can affect several recoveries. Fit the shared
+    // hit or the sequence of transfers under that item in one go.
+    const tryHealing = async (slot, turn, { through, current } = {}) => {
+      if (!slot || slot.pinned || !slot.items.length || done()) return false;
+      const wanted = current ? (given, held) => given !== held && Number.isFinite(given) : (given, held) => given > held;
+      const items = await changingItems(validator, best, slot, turn, ['TryHeal'], wanted);
+      if (!items.length) return false;
+      const heal = current && (await hitsOf(best, diff)).lines.at(-1);
+      const linked = current ? heal?.shared || through > diff.index : through !== undefined;
+      for (const item of items) {
+        if (!linked) {
+          // A single recovery may already fit, or the new item
+          // can uncover an earlier effect that an ally prevented.
+          const trial = await test(replace(best.sets, slot, { item }), best);
+          if (!trial) continue;
+          if (await displacedProtection(trial, slot)) return true;
+          if (better(trial.score, next.score)) next = trial;
+          if (further() || done()) return true;
+          // A worse amount on this same line is a poor lead. An
+          // earlier mismatch can point to the hit we need to refit.
+          if (current && !behind(trial) && better(best.score, trial.score)) continue;
+          if (!heal || heal.gains) {
+            if (readable(trial)) await solveHits(trial);
+            if (further() || done()) return true;
+            continue;
+          }
         }
-        const trial = !done() && await test(replace(best.sets, slot, { item }), best);
-        if (!trial) continue;
-        if (better(trial.score, next.score)) next = trial;
-        if (!further() && readable(trial)) await solveHits(trial);
-        if (further()) return true;
+        // A recovery linked to a hit can need a larger change to
+        // both sets. Otherwise start close to the matched stats.
+        if (await refitHeld([slot], item, { through, near: !heal?.shared }) || done()) return true;
       }
       return false;
     };
