@@ -5289,6 +5289,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       const { dex } = validator, line = [...(turns[diff.turn] || []).slice(0, Math.max(0, diff.index))].findLast(l => opensMoveAct(l));
       const [, kind, who, name] = String(line).split('|'), move = kind === 'move' && dex.moves.get(name);
+      // A matched HP line can still have used the wrong category.
+      // A target's reaction can distinguish two hidden base moves.
+      const reaction = !earlier && [want, got].find(p => p[1] === '-activate' && p[3]?.startsWith('ability: ') &&
+        /\.category\b/.test(String(dex.abilities.get(p[3].slice(9)).onDamagingHit)));
+      if (reaction && move?.isZ) {
+        const by = shownBy(who), set = by && best.sets[by.s][by.i];
+        const base = set && !by.pinned && poweredChoice(best, by, dex);
+        if (base) {
+          const edits = [...alternateBases(set, m => dex.moves.get(m).category !== base.category)];
+          if (await trySecondaries(best, edits.map(patch => replace(best.sets, by, patch)), reaction[2])) return true;
+        }
+      }
       let slot;
       if (earlier) {
         // A previous hit can fit only by weakening the same defence
@@ -5323,6 +5335,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const nature = natures.find(n => n.plus === more && n.minus === less);
           const ivs = { ...set.ivs, [less]: training.ivsOf(set, less)[0], [more]: topIv(training, set, more) };
           if (nature) patches.push({ nature: nature.name, ivs, evs: invest({ ...evs, [less]: 0 }, more, training.cap, training.budget) });
+        }
+        // Keep the new attack when replacing a guessed lock that
+        // strengthened the other one.
+        if (reaction && slot.items.length && dex.items.get(set.item).isChoice) {
+          const event = more === 'atk' ? 'onModifyAtk' : 'onModifySpA';
+          const item = dex.items.all().find(it => it.isChoice && it[event] && canHold(validator, set, it));
+          if (item && item.name !== set.item) patches.unshift(...patches.map(p => ({ ...p, item: item.name })));
         }
         for (const patch of patches) {
           const trial = !done() && await test(replace(best.sets, slot, patch), best);
