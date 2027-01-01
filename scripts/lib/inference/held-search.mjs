@@ -271,6 +271,11 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     return turn < 0 ? undefined : turn;
   };
   const cameIn = (name, turn) => Math.max(0, turns.slice(0, turn + 1).findLastIndex(lines => lines.some(line => /^\|(?:switch|drag|replace)\|/.test(line) && line.split('|')[2].replace(/^(p[12])[a-d]/, '$1') === name)));
+  // The turn on which one of them came in that had nothing left to choose but to struggle: what it held can have kept it to one move since.
+  const drainedAt = (d, sets) => {
+    const line = (visible[d.turn] || []).find(line => /^\|move\|[^|]*\|Struggle\|/.test(line) && namesOf(d, sets).includes(nameIn(line)));
+    return line && cameIn(nameIn(line), d.turn - 1);
+  };
   // The same stats as far as another nature can have them.
   const withNature = (set, slot, nature, d) => {
     const model = new Battle({ formatid });
@@ -347,7 +352,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     };
     if (base.built.report.complete || done()) return far;
     // Showdown refused a choice, or what was chosen in its place then played: ask which change has it offered.
-    const ways = [...d.refused?.length ? new Set([d.turn, copiedAt(d, base.sets), lockedAt(d, base.sets)]) : []].map(first => async () => {
+    const ways = [...d.refused?.length ? new Set([d.turn, copiedAt(d, base.sets), lockedAt(d, base.sets), drainedAt(d, base.sets)]) : []].map(first => async () => {
       const again = first !== undefined && await turnsAgain(base, visible, first, d.turn, channel);
       if (!again) return;
       const lines = visible[d.turn] || [], shown = d.refused.map(pid => lines.find(line => /^\|(?:move|cant)\|/.test(line) && again.whose(line.split('|')[2]) === pid) ||
@@ -611,14 +616,14 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         count('held trials solved');
         const rolled = ({ trial, hits, patches }) => {
           const { pins, dice } = trial.built, sets = patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), trial.sets);
-          const rolls = pins && rollsFor(model, hits, dice, sets, trial.sets, training);
-          return { trial, sets, rolls: rolls?.subs && rolls, stop: rolls };
+          let stop = null;
+          return { trial, sets, rolls: pins && rollsFor(model, hits, dice, sets, trial.sets, training, at => { stop = at; }), stop };
         };
         let { sets, rolls } = rolled(least);
         const other = reading => { const next = !rolls && !amiss(reading.patches) && rolled(reading); if (next?.rolls) ({ trial, sets, rolls } = next); };
         // Every line can fit by itself where no rolls lead through them all. Other spreads near by that fit as well can have some.
         const torn = trial.built.pins && !amiss(patches);
-        const leads = patches => { const { rolls, stop } = rolled({ trial, hits, patches }); return rolls ? null : stop; };
+        const leads = patches => rolled({ trial, hits, patches }).stop;
         for (const way of torn ? [[true, 1], [false, 1]] : []) if (!rolls) other({ trial, hits, patches: fit(hits, trial.sets, [way], undefined, leads) });
         // So can a party in another order, where a move went by the one it stands in (Beat Up), or the other move that
         // becomes the same Z-Move.

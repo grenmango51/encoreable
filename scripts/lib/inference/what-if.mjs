@@ -849,10 +849,13 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
   const ordered = (changes, other) => { plays++; return again.play(changes, 0, other)?.at > start.at; };
   for (const cause of found.slice(0, 40)) cause.ordered = Number(ordered(cause.changes, cause.other));
   const causes = distinct(all), [top] = causes;
-  if (top && !top.ordered && found.length) for (const { changes, late } of ordering()) {
-    if (late || clash(changes, top.changes) || !ordered([...top.changes, ...changes], top.other)) continue;
-    causes[0] = { ...top, ordered: 1, changes: [...top.changes, ...changes] };
-    break;
+  if (top && !top.ordered && found.length) {
+    // The first that brings the order can give itself away on an earlier turn, as an ability that announces itself does.
+    const both = [];
+    for (const { changes, late } of ordering()) {
+      if (both.length < 3 && !late && !clash(changes, top.changes) && ordered([...top.changes, ...changes], top.other)) both.push({ ...top, ordered: 1, changes: [...top.changes, ...changes] });
+    }
+    if (both.length) causes.splice(0, 1, ...both);
   }
   return { plays, found: causes, all, unasked };
 }

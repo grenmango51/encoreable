@@ -1446,7 +1446,7 @@ function withCover(lines, end) {
  * drain, a recoil or a shared HP ties the roll of one to the HP of another. `richer` tells which of
  * two had more HP where a move went by that. Undefined where no rolls do it.
  */
-function fittingRolls(lines, dice, { max: maxOf, change: changeOf, flex, richer }) {
+function fittingRolls(lines, dice, { max: maxOf, change: changeOf, flex, richer, stopped }) {
   for (const end of lines) if (end.remainder) lines = withCover(lines, end);
   // Long replays try many spreads against the same history. Look up
   // only the rolls at this hit, keeping the draw order for repeated hits.
@@ -1559,7 +1559,7 @@ function fittingRolls(lines, dice, { max: maxOf, change: changeOf, flex, richer 
     return known.get(hp);
   };
   for (const [n, line] of lines.entries()) {
-    if (!told(n)) return { at: n, line };
+    if (!told(n)) return stopped?.({ at: n, line });
     if (met.has(line)) continue;
     const k = all.indexOf(line.who), { last, now } = line, next = new Map(), max = maxOf(line), room = line.shown;
     const add = (hp, changes, from, die, face, others) => {
@@ -1629,7 +1629,7 @@ function fittingRolls(lines, dice, { max: maxOf, change: changeOf, flex, richer 
         }
       }
     }
-    if (!next.size) return { at: n, line };
+    if (!next.size) return stopped?.({ at: n, line });
     // Too many to follow: go on from some with few changes and some with many.
     states = next;
     if (next.size > MOST_PATHS) {
@@ -1637,7 +1637,7 @@ function fittingRolls(lines, dice, { max: maxOf, change: changeOf, flex, richer 
       states = new Map(Array.from({ length: MOST_PATHS }, (_, i) => ranked[Math.floor(i * ranked.length / MOST_PATHS)]));
     }
   }
-  if (!told(lines.length)) return { at: lines.length, line: lines.at(-1) };
+  if (!told(lines.length)) return stopped?.({ at: lines.length, line: lines.at(-1) });
   const rolls = new Map();
   let at = states && [...states.values()].reduce((a, b) => b.changes < a.changes ? b : a);
   // With no change at all the dice stay as they are.
@@ -1649,9 +1649,9 @@ function fittingRolls(lines, dice, { max: maxOf, change: changeOf, flex, richer 
 /**
  * The rolls to start other sets from, `sets`, so that they print the same lines as a
  * trial did with `before`: its hits at the stats and the maxima of those sets, each
- * Pokemon followed from line to line. Where no rolls do, the line that none lead past.
+ * Pokemon followed from line to line. Undefined where no rolls do, and `stopped` is told the line that none lead past.
  */
-export function rollsFor(model, { lines, covers = [], richer = [] }, dice, sets, before, training) {
+export function rollsFor(model, { lines, covers = [], richer = [] }, dice, sets, before, training, stopped) {
   // Each in its place, since a die can count for a line of another as well (a drain).
   if (covers.length) lines = [...lines, ...covers.flat()].sort((a, b) => a.at - b.at);
   const { species } = model.dex, changed = slot => slot && sets[slot.s][slot.i] !== before[slot.s][slot.i], stats = new Map();
@@ -1700,7 +1700,7 @@ export function rollsFor(model, { lines, covers = [], richer = [] }, dice, sets,
     const at = [raises, against].map(now), by = flex.times(hp, max(flex)), times = at[0] / at[1] * (against?.value ?? 1) / (raises?.value ?? 1);
     return -exactly(times * by, at, by)[face];
   };
-  return fittingRolls(lines, dice, { max, change, flex, richer });
+  return fittingRolls(lines, dice, { max, change, flex, richer, stopped });
 }
 
 // The same numbers every time.
