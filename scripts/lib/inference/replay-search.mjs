@@ -7341,13 +7341,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // A guessed item can tie several HP changes together. Replay the
     // same choices with the new items before fitting the hits and rolls.
     const refitHeld = (holders, item, settings) => refitChanged(withEquipment(best, holders, { item }), settings);
-    const refitChanged = async (again, { through, ...settings } = {}, start = best) => {
+    const refitChanged = async (again, { through, reorder, ...settings } = {}, start = best) => {
       const model = new Battle({ formatid });
       try {
         // A later transfer can distinguish maxima that reproduce
         // the earlier recovery under the changed item.
         const later = through > diff.index && await readThrough(again, through);
-        await refitEquipment(model, start, again, settings, later);
+        const { played } = await refitEquipment(model, start, again, settings, later);
+        if (reorder && played && !further() && !done() && !readable(played)) {
+          await inPlace(model, { trial: played, moved: again.sources.map(slot => `${slot.side}:${slot.i}:item`) });
+        }
         return further();
       } finally { model.destroy(); }
     };
@@ -8285,7 +8288,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             }
             // A spread attack or a switch can put several recipients
             // under the damage item. Refit their rolls together.
-            if (await refitHeld([by], item, { near: true, steps: 1200 })) break experiments;
+            // Keep the maxima that fitted earlier hits when possible.
+            // A new spread can also have changed an earlier move order.
+            for (const health of [true, false]) {
+              if (done() || await refitHeld([by], item, { health, near: true, steps: 1200, reorder: true })) break experiments;
+            }
           }
         }
       }
