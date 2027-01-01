@@ -2377,6 +2377,24 @@ const shrinkDealtByHp = (vChange, byHp) => {
   return true;
 };
 
+/** Of the HP a step can have begun from only what some HP of `beforeOf` completes to a total in `wantOf`. */
+function shrinkEntry(entry, beforeOf, wantOf, rest) {
+  const had = entry.backEnterOk, next = new Map(), memo = new Map();
+  let shrank = false;
+  for (const [k, hs] of entry.pre) {
+    const old = had ? had.get(k) : hs, was = beforeOf(k), want = wantOf(k);
+    if (!old) continue;
+    // Keys with the same lists have the same answer.
+    const byWas = memo.get(old) || memo.set(old, new Map()).get(old), byWant = byWas.get(was) || byWas.set(was, new Map()).get(was);
+    let keep = byWant.get(want);
+    if (!keep) byWant.set(want, keep = new Set(was && want ? [...old].filter(h => was.some(h0 => h0 >= h && want.has(rest + h0 - h))) : []));
+    if (keep.size) next.set(k, keep);
+    if (keep.size < (had ? old.size : old.length)) shrank = true;
+  }
+  if (shrank) entry.backEnterOk = next;
+  return shrank;
+}
+
 // For a live reading, the simulator will be asked about every total.
 // On a trace we have the answers already. Recompute the same support
 // from the surviving hits, using only tags present in the recorded table.
@@ -2506,6 +2524,10 @@ function damageTotals(S, lasts, { rest, perA, off, V, before, narrowDealt, recor
       }
       if (next.size < V.chain.size) changed = true;
       V.chain = next;
+    } else if (before) {
+      // Its HP has moved on since. What the next step began from is then what all of them left, for the walk back.
+      const at = V.history.findLastIndex(e => e.change === lasts.at(-1).change), next = at >= 0 && V.history[at + 1];
+      if (next && shrinkEntry(next, k => before.get(k), k => (span ? fits.get(KEY_HP[k]) : all), rest)) changed = true;
     }
     if (span && lasts.length === 1) {
       const byHp = new Map([...fits].map(([hp, set]) => [hp, new Set([...set].map(t => t - rest))]));

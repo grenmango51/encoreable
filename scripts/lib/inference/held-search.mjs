@@ -419,12 +419,12 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       }
     };
     // The least change first, then spreads from anywhere.
-    const fit = (read, sets, ways = [[true, 1], [false, 1], [false, 98], [false, 195]], gear) => {
+    const fit = (read, sets, ways = [[true, 1], [false, 1], [false, 98], [false, 195]], gear, leads) => {
       // A maximum the replay prints is known.
       const maxima = new Map(slots.filter(slot => slot.max && fullHp(sets[slot.s][slot.i]) === slot.max).map(slot => [slot, sets[slot.s][slot.i].evs.hp]));
       let patches;
       for (const [near, seed] of ways) {
-        const other = fitHits(model, read.hits, sets, { training, near, seed, maxima, gear, tastes, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
+        const other = fitHits(model, read.hits, sets, { training, near, seed, maxima, gear, tastes, leads, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
           ranks: read.ranks, paces: read.paces, chains: read.chains, splits: read.splits });
         if (!patches || farOff(other) < farOff(patches)) patches = other;
         // Where no seed can leave fewer, the others need not be asked.
@@ -611,13 +611,15 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         count('held trials solved');
         const rolled = ({ trial, hits, patches }) => {
           const { pins, dice } = trial.built, sets = patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), trial.sets);
-          return { trial, sets, rolls: pins && rollsFor(model, hits, dice, sets, trial.sets, training) };
+          const rolls = pins && rollsFor(model, hits, dice, sets, trial.sets, training);
+          return { trial, sets, rolls: rolls?.subs && rolls, stop: rolls };
         };
         let { sets, rolls } = rolled(least);
         const other = reading => { const next = !rolls && !amiss(reading.patches) && rolled(reading); if (next?.rolls) ({ trial, sets, rolls } = next); };
-        // Every line can fit by itself where no rolls lead through them all. Other spreads that fit as well can have some.
+        // Every line can fit by itself where no rolls lead through them all. Other spreads near by that fit as well can have some.
         const torn = trial.built.pins && !amiss(patches);
-        for (let seed = 2; torn && !rolls && seed < 10; seed++) other({ trial, hits, patches: fit(hits, trial.sets, [[seed % 3 > 0, seed]]) });
+        const leads = patches => { const { rolls, stop } = rolled({ trial, hits, patches }); return rolls ? null : stop; };
+        for (const way of torn ? [[true, 1], [false, 1]] : []) if (!rolls) other({ trial, hits, patches: fit(hits, trial.sets, [way], undefined, leads) });
         // So can a party in another order, where a move went by the one it stands in (Beat Up), or the other move that
         // becomes the same Z-Move.
         for (const picks of torn && trial.built.report.alike || []) {
