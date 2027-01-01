@@ -5651,8 +5651,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (base === best && sets.some((team, s) => team.some((set, i) => set.ability !== best.sets[s][i].ability))) {
           retryEarlier(trial);
         }
+        let canFit = readable(trial);
         if (better(best.score, trial.score)) {
           const d = difference(trial);
+          // A stronger hit can now trigger a guessed survival effect.
+          // Keep the modifier and try fitting the hit below that threshold.
+          if (!canFit && d.expected?.startsWith('|-damage|') && d.actual) {
+            const log = trial.built.rawLog;
+            const held = log && heldHit(log, log.lastIndexOf(d.actual));
+            canFit = held && held.split('|')[2] === d.expected.split('|')[2];
+          }
           // Restoring a secondary can expose the attacker's item.
           // Restoring contact can expose an earlier defender's too.
           const { from, of } = tagsOf(String(d.actual));
@@ -5662,11 +5670,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (now.ability !== was.ability && await solveWithout(trial, actor, 'ability')) return true;
             if (of && now.item !== was.item && await solveWithout(trial, actor)) return true;
           }
-          if (!level(trial.score, best.score) && (!readable(trial) ||
+          if (!level(trial.score, best.score) && (!canFit ||
               prior !== best && d.turn !== diff.turn && d.expected?.split('|')[2] !== who)) continue;
         }
         if (better(trial.score, next.score)) next = trial;
-        const fit = !further() && readable(trial) ? await solveHits(trial) : trial;
+        const fit = !further() && canFit ? await solveHits(trial) : trial;
         if (further()) return true;
         // Suppressing contact can reveal a guessed recovery at the
         // very same line. Keep the modifier and its refitted hit.
