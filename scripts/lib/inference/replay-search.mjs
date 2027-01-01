@@ -6851,10 +6851,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (plain) choices = others([plain, ...choices]);
         }
         if (readable(trial)) undone.push(step);
-        // Hiding the announcement can expose a different order at
-        // that very line, or change one earlier in the replay.
-        // Removing a guessed item can leave two real end-of-turn
-        // effects in the wrong order. Keep the empty slot for the retry.
+        // A guessed item can hide the order of two real effects.
+        // Keep the empty slot while placing them or an earlier move.
         else if (actorsOf(other).length || !value && closing(other)) {
           if (base === best && level(base.score, trial.score) && other.expected.startsWith('|cant|') &&
               await tryOrder(trial)) return true;
