@@ -4439,36 +4439,43 @@ async function inferClosed(options) {
     }
     // Another item can throw a die more or take other spreads. With those it can play the whole battle too,
     // and be read to the end. What is left of a Pokemon is as wide as its widest class: where that one
-    // finds no play of its own, the others need none.
-    for (const { s, i, pid, entry, surviving, dbg2 } of queued) {
-      while (surviving.length && withinStage2()) {
-        const widest = surviving.reduce((a, b) => (spreadsLeft(b.knowledge) > spreadsLeft(a.knowledge) ? b : a)), cls = widest.stopped;
-        if (!cls) break;
-        const from = eventsNow();
-        const own = await playback.playedWith?.(`p${s + 1}`, i, { item: cls.repItem, ability: cls.repAbil }, CLASS_PLAY);
-        count(`closed 2B classes ${own ? 'played in full' : 'not played in full'}`);
-        if (!own) break;
-        const candSets = cloneTeamsWithBoxes(bestSets, (cs, ci) => { const { item, ability } = own.sets[cs][ci]; return { item, ability }; });
-        const hidden = prunedHiddenOf(candSets, pid, cls.items.length === 1), { inputLog } = own.built;
-        const read = await settleClosedFocus({
-          inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn, focusId: pid, hidden, cache: cacheFor(inputLog), simCache, disguiseCandidates,
-          deadline, eventDeadline: stage2EventDeadline, focusSet: focusSetFor(pid), ...QUICK_READ,
-        });
-        entry.events += eventsNow() - from;
-        if (!withinStage2()) break;
-        if (read.empty) {
-          surviving.splice(surviving.indexOf(widest), 1);
-          dbg2?.(cls, 'refuted on its own play');
-          continue;
-        }
+    // finds no play of its own, the others need none. First comes the Pokemon that can lose the largest
+    // share by it: the classes that replay as they are say how little can be left.
+    const sizeOf = c => spreadsLeft(c.knowledge), widestOf = classes => classes.reduce((a, b) => (sizeOf(b) > sizeOf(a) ? b : a));
+    const gainOf = ({ surviving }) => (surviving.length && widestOf(surviving).stopped
+      ? sizeOf(widestOf(surviving)) / Math.max(1, ...surviving.filter(c => !c.stopped).map(sizeOf)) : 0);
+    for (let open = queued; withinStage2();) {
+      open = open.filter(gainOf);
+      if (!open.length) break;
+      const next = open.reduce((a, b) => (gainOf(b) > gainOf(a) ? b : a)), { s, i, pid, entry, surviving, dbg2 } = next;
+      const widest = widestOf(surviving), cls = widest.stopped, from = eventsNow();
+      const own = await playback.playedWith?.(`p${s + 1}`, i, { item: cls.repItem, ability: cls.repAbil }, CLASS_PLAY);
+      count(`closed 2B classes ${own ? 'played in full' : 'not played in full'}`);
+      open = open.filter(q => q !== next);
+      if (!own) continue;
+      const candSets = cloneTeamsWithBoxes(bestSets, (cs, ci) => { const { item, ability } = own.sets[cs][ci]; return { item, ability }; });
+      const hidden = prunedHiddenOf(candSets, pid, cls.items.length === 1), { inputLog } = own.built;
+      const read = await settleClosedFocus({
+        inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn, focusId: pid, hidden, cache: cacheFor(inputLog), simCache, disguiseCandidates,
+        deadline, eventDeadline: stage2EventDeadline, focusSet: focusSetFor(pid), ...QUICK_READ,
+      });
+      entry.events += eventsNow() - from;
+      if (!withinStage2()) break;
+      if (read.empty) {
+        surviving.splice(surviving.indexOf(widest), 1);
+        dbg2?.(cls, 'refuted on its own play');
+      } else {
         delete widest.stopped;
-        if (!read.focusKn || isEmptiedKn(read.focusKn) || spreadsLeft(read.focusKn) > spreadsLeft(widest.knowledge)) break;
+        if (!read.focusKn || isEmptiedKn(read.focusKn) || spreadsLeft(read.focusKn) > sizeOf(widest)) continue;
         Object.assign(widest, {
           knowledge: read.focusKn, wide: spreadsLeft(read.focusKn) >= entry.beforeSp, ...(read.orders?.length ? { orders: read.orders } : {}),
           reread: { inputLog, candSets, holdsOne: cls.items.length === 1, hiddenKey: hiddenSig(hidden) },
         });
-        dbg2?.(cls, `played in full (${spreadsLeft(read.focusKn)} spreads)`);
+        dbg2?.(cls, `played in full (${sizeOf(widest)} spreads)`);
       }
+      open.push(next);
+    }
+    for (const { entry, surviving } of queued) {
       if (surviving.some(c => c.stopped)) entry.budgetHit = true;
       for (const c of surviving) delete c.stopped;
     }
