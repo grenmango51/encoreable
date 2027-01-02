@@ -252,6 +252,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const turnOf = (mon, hit, prng, ask) => {
         const { hp, maxhp } = mon, { log: { length } } = b, covered = naturals.covered?.get(length), count = [previous, ordinal];
         const users = [hit.source, hit.target].map(x => [x, ...['eatItem', 'useItem'].map(k => Object.getOwnPropertyDescriptor(x, k))]);
+        // What an effect keeps in mind of the HP it was asked at is not for the next hit (Tera Shell).
+        const minds = [hit.source, hit.target].flatMap(x => [x.abilityState, x.itemState, x.statusState, ...Object.values(x.volatiles)]).filter(Boolean).map(state => [state, { ...state }]);
         const forceAt = now => {
           const { source, target, turn, at, used } = hit, other = current = { source, target, turn, at, used, reads: [], cuts: [] };
           [mon.hp, mon.maxhp] = [now, WHOLE];
@@ -270,6 +272,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           return { at, under, by: under ? most / least : least / most };
         } finally {
           [mon.hp, mon.maxhp] = [hp, maxhp];
+          for (const [state, had] of minds) { for (const key in state) if (!(key in had)) delete state[key]; Object.assign(state, had); }
           for (const [x, ...had] of users) ['eatItem', 'useItem'].forEach((k, i) => { delete x[k]; if (had[i]) Object.defineProperty(x, k, had[i]); });
           if (covered !== undefined) naturals.covered.set(length, covered);
           b.log.length = length;
@@ -1239,7 +1242,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         if (!ranges.every(Boolean)) return 1;
         const [[low, high], ...lost] = ranges;
         const gain = k => [step(lost.reduce((n, loss) => n + loss[k], 0))].flat().map(Math.abs);
-        return Math.max(0, Math.min(...gain(0)) - high, low - Math.max(...gain(1))) / maxima[0];
+        // What knocked it out can have been more than it had left.
+        return Math.max(0, line.shown[1] ? Math.min(...gain(0)) - high : 0, low - Math.max(...gain(1))) / maxima[0];
       };
       // One of them can have a set that is known, and then only this maximum. With every set known the rolls still have to suit.
       if (group.some(x => x.slot)) splits.push(Object.assign(group, { shortfall, key: `${line.turn}|${line.index}` }));
