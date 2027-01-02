@@ -5805,14 +5805,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (base === best) noteTurned(by, trial, patch);
         if (!level(solved.score, base.score) || difference(solved).actual === d.actual) continue;
         // The item that prevented the secondary can be taken on the
-        // same hit. It can also reveal a stopped action out of order.
-        const exposed = difference(solved);
-        if ((sameRecipient(exposed) || base === best && want[1] === 'cant' && actorsOf(exposed).length === 2) &&
-            await tryOrder(solved, true)) return true;
+        // same hit. A Speed tie can put the recorded donor first.
+        if (sameRecipient(difference(solved)) && await tryOrder(solved, true)) return true;
         // Sparing the drop can put the holder ahead of the move that
         // knocked it out. Keep that correction for the hidden choice,
         // unless the replay itself shows the effect later in the turn.
         if (!turns[d.turn].includes(d.actual, d.index) && actorsOf(difference(solved))[1] === slot) {
+          if (base === best && want[1] === 'cant' && await tryOrder(solved, true)) return true;
           const model = new Battle({ formatid });
           try { if (await tryLater(model, solved)) return true; } finally { model.destroy(); }
         }
