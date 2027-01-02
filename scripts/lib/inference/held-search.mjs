@@ -143,6 +143,8 @@ export function heldSearch({ options, slots, training, validator, turns, visible
           for (const item of !held.includes(`${pid}:item`) && items.length ? crystalsFor(set, name) : []) free.push({ step, late: true, changes: [{ side, i, field: 'item', value: item }, { side, i, field: 'moves', choice: name, powered: true }] });
         }
         if (own.length && guessed.length) {
+          // One that left showed what it chose, whoever had its moves read.
+          if (hidden && read !== undefined) offer('moves', read, own);
           for (const name of hidden ? own : [own[0]]) offer('moves', step, own, chosen(name));
           if (guessed.length > 1) for (const name of guessed) offer('moves', step, [...own, name], chosen(name));
           bare.push({ step, changes: [{ side, i, field: 'moves', value: own, choice: chosen(own[0]) }] });

@@ -225,7 +225,7 @@ export async function turnsAgain(trial, turns, first, last, channel) {
   const rosterOf = battle => new Map(battle.sides.flatMap(side => side.pokemon.map(mon => [mon, `${side.id}:${rosterIndexOf(mon)}`])));
   // Whom a name in the lines stands for.
   const names = new Map(), whose = ident => names.get(ident?.replace(/^(p[12])[a-d]?: /, '$1: '));
-  // One that transformed has the ability of the one it copied, and can have its type of a move, so what was read of it says something of that one too.
+  // One that transformed has the ability and the moves of the one it copied, and can have its type of a move, so what was read of it says something of that one too.
   const copied = mon => (mon?.transformed ? whose(mon.battle.log.findLast(line => line.startsWith(`|-transform|${mon}|`))?.split('|')[3]) : undefined);
   // So has one that was given another's (Skill Swap, Trace), which can be the same as its own: from whom, by who has it or just had it then.
   const givers = new Map(), overGifts = party => {
@@ -240,7 +240,7 @@ export async function turnsAgain(trial, turns, first, last, channel) {
   };
   const forBoth = (party, ask) => {
     const mons = new Map([...party].map(([mon, pid]) => [pid, mon]));
-    return (pid, event) => { ask(pid, event); const other = /^(?!#)|^#(?:ability|hpType)/.test(event) && (copied(mons.get(pid)) || !event.startsWith('#hpType') && givers.get(pid)); if (other) ask(other, event); };
+    return (pid, event) => { ask(pid, event); const other = /^(?!#)|^#(?:ability|hpType|moveSlots)/.test(event) && (copied(mons.get(pid)) || !/^#(?:hpType|moveSlots)/.test(event) && givers.get(pid)); if (other) ask(other, event); };
   };
   // The turn whose choices are being carried out: a new one can throw a die of its own as it begins.
   let from = 0, by = 0, quiet = false, parted = false, held = !trial.built.held;
@@ -376,9 +376,13 @@ export async function turnsAgain(trial, turns, first, last, channel) {
         if (field === 'die') left.get(value)[nth - (used.get(value) || 0)] = to;
         if (side === undefined || field === 'next') continue;
         const [mon] = [...party].find(([, pid]) => pid === `${side}:${i}`);
-        const copies = field === 'ability' || field === 'type' ? [...party.keys()].filter(other => copied(other) === `${side}:${i}` && (field === 'ability' || other.hpType !== other.baseHpType)) : [];
+        const copies = /^(?:ability|type|moves)$/.test(field) ? [...party.keys()].filter(other => copied(other) === `${side}:${i}` && (field !== 'type' || other.hpType !== other.baseHpType)) : [];
         if (value !== undefined && field !== 'aim') swapped(battle, mon, field, field === 'stats' ? patch : value);
-        for (const other of copies) if (field === 'ability') swapped(battle, other, 'copied', value); else other.hpType = value;
+        for (const other of value === undefined ? [] : copies) {
+          if (field === 'ability') swapped(battle, other, 'copied', value);
+          else if (field === 'type') other.hpType = value;
+          else other.moveSlots = mon.baseMoveSlots.map(slot => other.moveSlots.find(old => old.id === slot.id) || { ...slot, pp: 5, maxpp: 5, used: false, disabled: false, virtual: true });
+        }
         if (choice) {
           chosen.set(`${side}:${mon.position}`, battle.toID(choice) + (powered ? ' zmove' : ''));
           (picks[last] ??= {})[`1|${side}:${mon.position}`] = battle.toID(choice);

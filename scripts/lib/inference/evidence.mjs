@@ -6672,9 +6672,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             for (const id of slots[k].ids) {
               if (!id || rel[k].has(id)) continue;
               const b = bearing(slots[k], id, looked, forPrepared, types, discounts?.[k]);
-              if (b === 2) {
-                return false;
-              }
+              if (b === 2) return false;
               if (b !== 1) continue;
               discounts?.[k]?.delete(id);
               if (dedupItems && slots[k].kind === 'item' && !wildItem && !names?.has(`#item:${id}`)) {
