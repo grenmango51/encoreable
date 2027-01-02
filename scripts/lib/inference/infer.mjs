@@ -4849,6 +4849,7 @@ async function inferClosed(options) {
             if (read.empty && !pool) continue;
             if (read.empty || !read.focusKn) continue targets;
             const left = spreadsLeft(read.focusKn);
+            if (globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG) { const r = summarise(read.focusKn).stats; process._rawDebug('[G]', pid, item ?? `pool${pool.length}:${pool.slice(0, 3)}`, 'before', before, 'left', left, 'turn', beforeTurn, r && Object.entries(r).map(([k, v]) => k + v.min + '-' + v.max).join(' ')); }
             if (left >= before) {
               // A large product of hidden callbacks can leave a hit
               // unread. If even after splitting the remaining work has
@@ -4929,6 +4930,7 @@ async function inferClosed(options) {
               hidden: { ...prunedHiddenOf(candSets, pid, pool.length === 1), [pid]: { ...(pool.length > 1 ? { items: pool } : {}), ...(abilities ? { abilities } : {}) } },
               focusSet: focusSetFor(pid), beforeTurn: last + 1 < full ? last + 1 : Infinity, ...QUICK_READ,
             });
+            if (globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG) { const r = focusKn && summarise(focusKn).stats; process._rawDebug('[W]', pid, 'held', held, `pool${pool.length}:${pool.slice(0, 3)}`, 'before', before, 'most', most, 'left', empty ? 'EMPTY' : focusKn ? spreadsLeft(focusKn) : 'none', 'heldclass', classes.filter(c => toID(c.items[0]) === toID(held)).map(c => volume(c.knowledge)).join('/'), 'others', [...new Set(classes.map(c => volume(c.knowledge)))].sort((x, y) => y - x).slice(0, 5).join('/'), r && Object.entries(r).map(([k, v]) => k + v.min + '-' + v.max).join(' ')); }
             count(`closed item groups read without the rebuild's item, ${empty ? 'emptied' : focusKn && spreadsLeft(focusKn) < most ? 'narrower' : 'as wide'}`);
             const own = classesOf(pid, pool);
             if (empty) {
@@ -4942,6 +4944,7 @@ async function inferClosed(options) {
           }
           const classes = equipClasses.get(pid) || [];
           if (!classes.length) continue;
+          if (globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG) process._rawDebug('[E]', pid, 'held', held, 'before', before, 'classes', classes.length, 'within', withinGroups(), classes.map(c => `${c.items.slice(0, 2)}x${c.items.length}=${spreadsLeft(c.knowledge)}`).sort((x, y) => y.split('=')[1] - x.split('=')[1]).slice(0, 6).join(' '));
           if (gone.size) survivingItems.set(pid, survivingItems.get(pid).filter(name => !gone.has(name)));
           const union = cloneOneKn(classes[0].knowledge);
           for (const c of classes.slice(1)) uniteKnowledge(union, c.knowledge);
