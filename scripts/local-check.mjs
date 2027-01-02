@@ -19,6 +19,7 @@ import { combineGames, inferSpreads, inferenceRecord } from './lib/inference/inf
 import { applyJoints, applyStar, applyStarProofs, indexJoints, projectSharedAttacks, projectTeamConsistency } from './lib/inference/joints.mjs';
 import {
   BUDGET, FLAT, KEYED, KEYS, KEY_DEF, KEY_HP, KEY_SPD, KEY_SUM, SPAN, aliveOf, closestSpread, containsSpread, freshKnowledge, intersectKnowledge,
+  narrowKeyedPair, summarise, supported,
   STAT_IDS, keyOf, newTie, packKnowledge, pinKnowledge, restrictKnowledge, spreadAt, spreadReachable, spreadsLeft, tieHas, tighten, typicalSpread, unpackKnowledge, valuesOfKnowledge,
 } from './lib/inference/knowledge.mjs';
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
@@ -696,6 +697,60 @@ function checkReseatingMoves(dir, dex) {
         throw new Error(`The order reader cannot identify the queue rewrite in ${file}: ${line.trim()}`);
       }
     }
+  }
+}
+
+// Each pair permits every value, but only one triple completes the cycle.
+// A second example distinguishes point budgets and keyed rows independently.
+function checkFlatProfiles() {
+  const pair = entries => {
+    const table = new Uint8Array(SPAN * SPAN);
+    for (const [a, b] of entries) table[a * SPAN + b] = 1;
+    return table;
+  };
+  const kn = freshKnowledge({}, false);
+  const values = [0, 1, 31, 32];
+  for (const s of FLAT) {
+    kn.dom[s].fill(0);
+    for (const v of values) kn.dom[s][v] = 1;
+  }
+  const equal = pair(values.map(x => [x, x]));
+  kn.ties = { 'atk|spa': equal, 'spa|spe': equal, 'atk|spe': pair([[0, 0], [1, 31], [31, 32], [32, 1]]) };
+  const sup = supported([0], kn.dom, kn.ties);
+  for (const s of FLAT) assert.deepEqual(aliveOf(sup.dom[s]), [0]);
+  assert.deepEqual(aliveOf(kn.dom.spe), values);
+
+  const keys = [2, 3, 4, 5].map(hp => keyOf(hp, 0, 0));
+  kn.keys.fill(0);
+  kn.ties = { atk: newTie(), 'spe|spa': pair([[32, 1], [31, 1], [0, 0]]) };
+  for (const k of keys) {
+    kn.keys[k] = 1;
+    kn.ties.atk.set([1 << 31, 1], 2 * k);
+  }
+  const row = new Uint32Array(2 * SPAN);
+  row[2 * 31 + 1] = 1;
+  row[2 * 32] = 1 << 31;
+  narrowKeyedPair(kn, 'atk|spe', [{ keys: keys.slice(1), table: row }]);
+  const all = keys.flatMap(k => values.flatMap(atk => values.flatMap(spa =>
+    values.map(spe => ({ hp: KEY_HP[k], def: 0, spd: 0, atk, spa, spe })))));
+  for (const spent of [false, true]) {
+    const copy = unpackKnowledge(packKnowledge(kn));
+    copy.spent = spent;
+    const legal = all.filter(e => containsSpread(copy, e));
+    assert(legal.length);
+    assert.equal(spreadsLeft(copy), legal.length);
+    const { values: seen } = valuesOfKnowledge(copy);
+    const summary = summarise(copy);
+    for (const s of STAT_IDS) {
+      const expected = [...new Set(legal.map(e => e[s]))].sort((a, b) => a - b);
+      assert.deepEqual(aliveOf(seen[s]), expected);
+      assert.equal(summary.stats[s].count, expected.length);
+    }
+    const nearest = closestSpread(copy, all[0]);
+    assert(legal.some(e => STAT_IDS.every(s => e[s] === nearest[s])));
+    tighten(copy);
+    assert.deepEqual(all.filter(e => containsSpread(copy, e)), legal);
+    assert.equal(tighten(copy), false);
   }
 }
 
@@ -2344,6 +2399,7 @@ console.log('PASS: loopback configuration and format verification successful.');
 checkOracleNodeLimit();
 console.log('PASS: oracle parity uses the original node cutoff, including after a late simulator load.');
 checkStarCutoffs();
+checkFlatProfiles();
 checkKeyedPairTies();
 checkTeamConsistency();
 checkPriorityStandIns(championsDex, format.id);
