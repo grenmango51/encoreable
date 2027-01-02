@@ -2082,6 +2082,8 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
   let reserved = prepared ? 0 : remaining;
   return (hit, inputs, rowsForHit, held, afterSkippedBatch, ability) => {
     const target = byPokemon.get(hit.target);
+    const say = why => { const w = globalThis.process?.env?.SAYG; if (w && `${hit.source.name}>${hit.target.name}:${hit.move.name}:${battle.turn}` === w) process._rawDebug('[g]', why); };
+    say(new Error().stack.split('\n').slice(2, 7).map(x => x.trim().split(' ').slice(1, 2) + x.match(/:\d+:/)).join(' < ')); say(`enter prepared=${prepared} inputs=${inputs.map(x => x.rec.id + x.stat)} hp=${hit.target.hp}/${hit.target.maxhp} real=${hit.real} remaining=${remaining} reserved=${reserved} tainted=${tainted()}`);
     const faint = hit.target.hp <= hit.real;
     if (tainted() || !(faint ? knockouts : remaining)) return;
     // A changed target needs either an exact unchanged HP display
@@ -2121,7 +2123,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
     const i = view.findIndex(e => e.at >= expected);
     if (i < 1) return;
     const priorHP = priorHealth(context, target, i);
-    if (!priorHP) return;
+    if (!priorHP) return say('no prior hp');
     const { before: previous, previous: previousAt } = priorHP;
     if (changed && target.kn.known && previous.token !== target.pokemon.hp + '/' + target.pokemon.maxhp) return;
     let current, lineAt;
@@ -2218,8 +2220,10 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
       }
       return true;
     };
-    if (!(prepared ? rowsForHit(projectRows) : projectRows(rowsForHit))) return;
+    if (!(prepared ? rowsForHit(projectRows) : projectRows(rowsForHit))) return say(`rows failed remaining=${remaining}`);
+    say('rows ok');
     return (start, end) => {
+      say(`end tainted=${tainted()} start=${start} expected=${expected} line=${lineAt} end=${end} alive=${axes.map(a => a.alive[a.own])} hpAlive=${hpAlive[maxima.indexOf(hit.target.maxhp)]} path=${!!path}`);
       if (tainted() || start !== expected || lineAt >= end) return;
       // Keep the masks after intersecting earlier hits, before
       // coalescing distinct losses that reach the same final HP.
@@ -2238,7 +2242,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
       const before = new Map(axes.map(({ rec }) => [rec, evSummary(rec.kn)]));
       if (maxHP && !before.has(target)) before.set(target, evSummary(target.kn));
       if (path) {
-        if (!path.apply()) return;
+        if (!path.apply()) return say('path not applied');
         if (rows) chains.get(target).rows = rows;
       } else {
         for (const { rec, stat, space, alive } of axes) project(rec, stat, space, alive);

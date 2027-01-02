@@ -361,6 +361,7 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, c
       ...(trace ? { onProgress: m => fs.writeSync(2, `[${id} ${view}] ${m}\n`) } : {}),
     });
     base.inferenceMs = Math.round(performance.now() - inferenceStart);
+    if (process.env.DUMPTO) fs.writeFileSync(process.env.DUMPTO, JSON.stringify(inf, (k, v) => v instanceof Map ? { map: [...v] } : v instanceof Set ? { set: [...v] } : ArrayBuffer.isView(v) ? { n: [...v].filter(Boolean).length, of: v.length } : typeof v === 'bigint' ? String(v) : typeof v === 'function' ? undefined : v));
     // A cause with this battle's names taken out, so that cases with one cause
     // count together: every Pokemon is X, and every move, item and ability
     // either sheet has is named by its kind.
