@@ -1348,9 +1348,11 @@ function previewOrders(bench, team, leads, sideId, state, beatUps) {
     const { strengths, scale, screen } = hits;
     off = new Map(options.map(opt => {
       const order = [...front, ...opt.back, ...opt.ends];
-      return [opt, beatUpOff(order.map(at => bench[at]), order.map(at => strengths[at]), state.unmaskedLines, sideId, scale, screen)];
+      const profile = { measured: [], bounded: [] };
+      const score = beatUpOff(order.map(at => bench[at]), order.map(at => strengths[at]), state.unmaskedLines, sideId, scale, screen, profile);
+      return [opt, { score, measured: profile.measured.join(), all: `${profile.measured}|${profile.bounded}` }];
     }));
-    options.sort((a, b) => off.get(a) - off.get(b));
+    options.sort((a, b) => off.get(a).score - off.get(b).score);
   }
   // So does a cure of the whole team, which names them in the order they stand in. Nothing in that is an estimate.
   if (options.length > 1 && cures) {
@@ -1370,17 +1372,21 @@ function previewOrders(bench, team, leads, sideId, state, beatUps) {
     options.splice(0, options.length, ...fits, ...rest);
   }
   if (!hits) return { options, front };
-  // Several permutations of the unseen bench can explain the same hits.
-  // Spend the next trials on distinct fits while keeping every option.
-  const tried = new Set(), next = [];
-  for (const opt of options) {
-    const score = off.get(opt);
-    if (tried.has(score)) continue;
-    tried.add(score);
-    next.push(orderName(opt));
-    if (next.length === 12) break;
+  // A single measured hit gives every order the same score. Try each
+  // sequence of strengths it could have read, then vary the hidden
+  // hits (a substitute or a knockout). Keep all orders available.
+  const next = new Set();
+  for (const key of ['measured', 'all']) {
+    const seen = new Set();
+    for (const opt of options) {
+      if (next.size === 12) break;
+      const signature = off.get(opt)[key];
+      if (seen.has(signature)) continue;
+      seen.add(signature);
+      next.add(orderName(opt));
+    }
   }
-  return { options, front, next: [`${state.guard}|${sideId}`, next] };
+  return { options, front, next: [`${state.guard}|${sideId}`, [...next]] };
 }
 
 // When two teammates have the same nickname, prefer the details
