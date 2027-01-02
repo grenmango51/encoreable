@@ -45,6 +45,17 @@ export default async ({ played }) => {
       assert.equal(changed.inputLog, replay.inputLog);
     }
   }
+  // A move that an Encore puts in place of another was not its user's choice, which waits for its own priority.
+  const forced = played('gen9doublesou', [
+    [{ species: 'Gardevoir', ability: 'Synchronize', moves: ['Memento'] },
+      { species: 'Farigiraf', ability: 'Armor Tail', moves: ['Helping Hand', 'Calm Mind'] }],
+    [{ species: 'Whimsicott', ability: 'Infiltrator', moves: ['Cotton Guard', 'Encore'] },
+      { species: 'Slowbro', ability: 'Regenerator', moves: ['Slack Off'] }],
+  ], ['team 12', 'team 12'], [['move 1 +1, move 1 -1', 'move 1, move 1'], ['pass, move 2', 'move 2 +2, move 1']], 0);
+  const at = forced.observed.indexOf('|-start|p1b: Farigiraf|Encore');
+  assert(at > 0 && forced.observed[at + 1] === '|move|p1b: Farigiraf|Helping Hand|null|[notarget]', forced.observed.join('\n'));
+  const encored = await reconstruct({ ...forced, packedTeams: forced.sets.map(t => Teams.pack(t)) });
+  assert(encored.report.complete, JSON.stringify(encored.report.diffs));
   // A called attack can leave its target on the forced action of
   // the next turn. Showdown rejects that target on replay.
   const game = played('gen9doublesou', [
