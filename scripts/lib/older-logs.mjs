@@ -200,7 +200,8 @@ function announced(lines) {
     // Since 5e8ead64b a condition that stops an attempted move names it too.
     const stopped = /^\|-activate\|([^|]+)\|move: ([^|]+)$/.exec(line);
     if (/^\|-enditem\|.*\|\[from\] gem$/.test(line) ||
-        stopped && stopped[1] === user && lines[i - 1] === `|move|${user}|${move}||[still]` && Dex.moves.get(stopped[2]).condition?.onTryMove) {
+        stopped && stopped[1] === user && lines[i - 1]?.replace('|[zeffect]|[still]', '|[still]') === `|move|${user}|${move}||[still]` &&
+          Dex.moves.get(stopped[2]).condition?.onTryMove) {
       return [`${line}|[move] ${move}`];
     }
     if (move === 'Axe Kick' && /^\|-damage\|.*\|\[from\] highjumpkick$/.test(line)) return [line.replace('highjumpkick', 'axekick')];
@@ -1278,6 +1279,10 @@ export function delayedOrder(header, lines) {
       return kind === '-start' && attack === move && source?.startsWith('[from] ability: ') &&
         Dex.abilities.get(source.slice('[from] ability: '.length))[event];
     });
+    // A Berry can be eaten between hits. Carry its own heal with it.
+    const [, kind, holder, name, tag] = lines[end]?.split('|') || [];
+    if (!sub && kind === '-enditem' && holder === who && tag === '[eat]' && Dex.items.get(name).onEat &&
+        lines[end + 1]?.startsWith(`|-heal|${who}|`) && lines[end + 1].endsWith(`|[from] item: ${name}`)) end += 2;
     return { who, end: afterFaint(end, who) };
   }
   const pairs = [];
