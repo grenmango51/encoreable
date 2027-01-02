@@ -3678,7 +3678,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, sub
       place: 1,
       pick(options, nameOf, hidden, key) {
         const which = `${this.guard}|${key}`, told = picks?.[k]?.[which], { length } = options;
-        const known = told === undefined ? -1 : options.named ? options.named(told) : options.findIndex(x => `${nameOf(x)} `.startsWith(`${told} `));
+        const known = told === undefined ? -1 : options.named ? options.named(told) : options.findIndex(x => `${nameOf(x)} `.startsWith(`${told} `) || told[0] === ' ' && nameOf(x).endsWith(told));
         const digit = length > 1 ? Math.floor(variant / this.place) % length : 0, at = digit > known ? digit : digit ? digit - 1 : known;
         const one = options.at(at);
         if (known >= 0 || at) (picked[k] ??= {})[which] = nameOf(one);

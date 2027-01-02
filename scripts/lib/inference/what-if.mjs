@@ -736,8 +736,9 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
   const onlyOrder = ahead?.at > start.at;
   if (onlyOrder) first = [];
   // A move that failed can have been aimed at anyone, and so can one that was chosen on an earlier turn.
-  const failed = /^\|move\|[^|]*\|[^|]*\|\|/.test(line), released = again.first < again.last && /\[from\] ?lockedmove/.test(line) && start.line?.startsWith(line.split('|', 4).join('|'));
   const [, foe, place] = /^\|move\|[^|]*\|[^|]*\|(p[12])([ab]): /.exec(line) || [], shown = foe && (foe === side ? -1 : 1) * (1 + (place === 'b'));
+  const failed = /^\|move\|[^|]*\|[^|]*\|\|/.test(line), released = again.first < again.last && start.line?.startsWith(line.split('|', 4).join('|')) &&
+    (/\[from\] ?lockedmove/.test(line) || shown && start.line.split('|')[4] !== line.split('|')[4]);
   const aims = actor && (failed || released) ? [1, 2, -1, -2].sort((a, b) => (b === shown) - (a === shown)).map(value => ({ step: 0, changes: [{ ...actor, field: 'aim', value, ...released && { turn: again.first } }] })) : [];
   // A percentage that a move rolls shows one thing below its chance and nothing above it. Another effect can tell several apart (Effect Spore).
   const percents = key => { const [move, , effect] = key.split('|').slice(-3); return effect && effect !== move ? Array.from({ length: 20 }, (_, k) => 5 * k) : [0, 99]; };

@@ -286,6 +286,12 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     const turn = name ? visible.slice(0, d.turn + 1).findIndex(lines => lines.some(line => line.startsWith(`|move|${name}|`))) : -1;
     return turn < 0 ? undefined : turn;
   };
+  // The last turns with a choice that nothing shows, for a move that goes to another target here: one that is made to use its
+  // move again aims where it last chose to (Instruct), also where it was made to use another then (Encore).
+  const aimedAt = (d, hidden) => {
+    const [a, b] = [d.expected, d.actual].map(line => line.split('|'));
+    return a[1] === 'move' && a[4] && b[4] && a[4] !== b[4] && a.slice(0, 4).join() === b.slice(0, 4).join() ? hidden.filter(turn => turn < d.turn).slice(-2).reverse() : [];
+  };
   // Where there is no preview the first turn can be played again at the earliest.
   const begins = validator.ruleTable.has('teampreview') ? 0 : 1;
   const namesOf = (d, sets) => d.refused.map(pid => { const set = sets[pid[1] - 1][pid.slice(3)]; return `${pid.slice(0, 2)} ${set.name || set.species}`; });
@@ -391,7 +397,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       return offering(again, asked => freeInputs(base, { ...d, expected: shown[0], actual: '' }, again, asked, kept), wants);
     });
     const begun = [expected, actual].map(line => begunAt(line, d.turn)).filter(turn => turn >= 0).sort((a, b) => b - a);
-    const asks = [leftAt(d) ?? d.turn, spentAt(d), ...begun, enteredAt(d), givenAt(d), handedAt(d, base.built.gear)].map(turn => turn && Math.max(turn, begins));
+    const asks = [leftAt(d) ?? d.turn, spentAt(d), ...begun, enteredAt(d), givenAt(d), handedAt(d, base.built.gear), ...aimedAt(d, base.built.report.hidden)].map(turn => turn && Math.max(turn, begins));
     for (const first of new Set(d.index < 0 ? [] : asks)) ways.push(async () => {
       const again = first !== undefined && await turnsAgain(base, visible, first, d.turn, channel);
       if (!again || again.start.at !== visible.slice(first, d.turn).flat().length + d.index) return;
