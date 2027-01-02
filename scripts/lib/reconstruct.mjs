@@ -1257,6 +1257,8 @@ function benchOrders(known, chosen) {
   };
 }
 
+const orderName = x => `${[...x.chosen, '', ...x.back, '', ...x.ends]}`;
+
 // The orders a side's bench can stand in, the likeliest first.
 function previewOrders(bench, team, leads, sideId, state, beatUps) {
   const duplicate = new Set(bench).size < bench.length;
@@ -1319,6 +1321,7 @@ function previewOrders(bench, team, leads, sideId, state, beatUps) {
       return [opt, beatUpOff(order.map(at => bench[at]), order.map(at => strengths[at]), state.unmaskedLines, sideId, scale, screen)];
     }));
     options.sort((a, b) => off.get(a) - off.get(b));
+    hits.off = off;
   }
   // So does a cure of the whole team, which names them in the order they stand in. Nothing in that is an estimate.
   if (options.length > 1 && cures) {
@@ -1337,7 +1340,18 @@ function previewOrders(bench, team, leads, sideId, state, beatUps) {
     }
     options.splice(0, options.length, ...fits, ...rest);
   }
-  return { options, front, weighed: Boolean(hits) };
+  if (!hits) return { options, front };
+  // Several permutations of the unseen bench can explain the same hits.
+  // Spend the next trials on distinct fits while keeping every option.
+  const tried = new Set(), next = [];
+  for (const opt of options) {
+    const score = hits.off.get(opt);
+    if (tried.has(score)) continue;
+    tried.add(score);
+    next.push(orderName(opt));
+    if (next.length === 12) break;
+  }
+  return { options, front, next: [`${state.guard}|${sideId}`, next] };
 }
 
 // When two teammates have the same nickname, prefer the details
@@ -1366,7 +1380,7 @@ function choiceFor(side, plan, state, notes) {
   if (request.teamPreview) {
     const bench = request.side.pokemon.map(p => identName(p.ident));
     // The same in every play of a trial.
-    const { options, front, weighed } = state.orders[sideId] ||= previewOrders(bench, request.side.pokemon, side.active.length, sideId, state, () => {
+    const { options, front } = state.orders[sideId] ||= previewOrders(bench, request.side.pokemon, side.active.length, sideId, state, () => {
       const { battle } = side, attack = battle.dex.moves.get('Beat Up'), { basePowerCallback } = attack;
       const strengths = side.pokemon.map(mon => basePowerCallback?.call(battle, mon, mon, { allies: [mon] }));
       // The simulator can read a different Attack or Defence on a
@@ -1416,10 +1430,7 @@ function choiceFor(side, plan, state, notes) {
       };
       return { strengths, scale, screen };
     });
-    const nameOf = x => `${[...x.chosen, '', ...x.back, '', ...x.ends]}`;
-    // The hits of a Beat Up only say about which order it was, so the next ones stay at hand.
-    if (weighed) state.orders[sideId].next = [`${state.guard}|${sideId}`, options.slice(0, 12).map(nameOf)];
-    const { back, chosen, ends } = options.length > 1 ? state.pick(options, nameOf, true, sideId) : options.at(0);
+    const { back, chosen, ends } = options.length > 1 ? state.pick(options, orderName, true, sideId) : options.at(0);
     if (state.sizes[sideId] < bench.length) {
       for (const i of chosen) notes.push(`${sideId} brought a Pokemon that never appeared - assumed ${bench[i]}`);
     }
@@ -1571,13 +1582,17 @@ function choiceFor(side, plan, state, notes) {
       const loc = shown && action.target ? targetLoc(side, action.target) : null;
       const hint = plan.hints?.[sideId][i] || order[at]?.tried;
       const named = order[at]?.chosen && slot.moves.some(m => m.id === hint && !m.disabled);
+      const crystal = !action && !transform && slot.canZMove;
+      const fitting = id => {
+        const [lo, hi, prio] = priorityRange(battle, sideId, i, id, plan);
+        return { prio, miss: hi < minPrio ? minPrio - hi : lo > maxPrio ? lo - maxPrio : 0 };
+      };
       const usable = slot.moves
         .map((m, j) => {
-          const [lo, hi, prio] = priorityRange(battle, sideId, i, m.id, plan);
-          const miss = hi < minPrio ? minPrio - hi : lo > maxPrio ? lo - maxPrio : 0;
+          const { prio, miss } = fitting(m.id);
           // A powered choice can be offered even when its ordinary
           // slot is disabled. Being knocked out hides it completely.
-          const powered = m.disabled && !action && !transform && slot.canZMove?.[j];
+          const powered = m.disabled && crystal?.[j];
           // A field effect may already put the move outside the order
           // its base priority would fit. Try one that fits now before
           // the Speed comparison, which can still change this turn.
@@ -1591,6 +1606,10 @@ function choiceFor(side, plan, state, notes) {
           || Math.abs(a.prio) - Math.abs(b.prio)
           || state.selfSwitchLast(a, b)
           || a.j - b.j);
+      // A Z-Crystal can take from a move the priority that puts it too early.
+      if (crystal && !named && usable.every(m => m.miss)) {
+        usable.unshift(...slot.moves.map((m, j) => ({ ...m, j, powered: crystal[j] })).filter(m => m.powered && !fitting(toID(m.powered.move)).miss));
+      }
       const options = [];
       for (const m of usable) {
         const mode = m.powered ? ' zmove' : transform;
