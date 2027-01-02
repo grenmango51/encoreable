@@ -809,6 +809,8 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
   };
   // Each way that more than one can be wrong gets its share of plays.
   const rest = () => { for (const { changes, step, late } of singles) if (late) ask(changes, step); };
+  // What puts something else there on the way to the deeper ones is where those go on from as well.
+  const open = x => { if (x) front.push(x); };
   for (const pair of onlyOrder ? [unlock, deeper, rest] : [
     stripped,
     // What it holds can keep Showdown from asking for what it should hold.
@@ -817,13 +819,13 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
         const reads = [];
         plays++;
         again.play([...first, ...changes], step, {}, (pid, event) => reads.push({ pid, event, step }));
-        for (const next of inputs(reads)) if (!next.late && clash(next.changes, changes) && !singles.some(x => same(x.changes, next.changes))) ask(next.changes, next.step);
+        for (const next of inputs(reads)) if (!next.late && clash(next.changes, changes) && !singles.some(x => same(x.changes, next.changes))) open(ask(next.changes, next.step));
       }
     },
-    () => { for (const a of dice) for (const b of less) together(a, b); },
+    () => { for (const a of dice) for (const b of less) open(together(a, b)); },
     // A die that does nothing was thrown for what somebody could have held.
-    () => { for (const a of idle) for (const b of soon) if (b.changes[0].field === 'item' && b.changes[0].value) together(a, b); },
-    () => { for (const x of silent.values()) for (const next of inputs(x.more)) if (isLess(next)) together(x, next); },
+    () => { for (const a of idle) for (const b of soon) if (b.changes[0].field === 'item' && b.changes[0].value) open(together(a, b)); },
+    () => { for (const x of silent.values()) for (const next of inputs(x.more)) if (isLess(next)) open(together(x, next)); },
     unlock,
     deeper,
     // A choice that had been barred can take one more of those the line names before it shows.
