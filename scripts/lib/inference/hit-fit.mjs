@@ -918,8 +918,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const change = back?.step || raisedStep(line.healed?.raised, total, line.by, share && { share: share[0] / share[1], times: 1 }, cutsOf(line, shared.sign));
         const step = line.part = !dealt && line.cover ? amount => amount < hit.behind ? change(amount) : [] : change;
         const amounts = wasRolled(hit) && (first.length ? withEach(hit, first, x => [step(x)].flat().map(Math.abs)) : amountsOf(hit, x => [step(x)].flat().map(Math.abs)));
+        // Hits before this one that are in the sum gave their part of it, each with a roll of its own.
+        const rest = [1, low].map(by => first.reduce((sum, x) => sum + (x.roll ? x.amount / x.roll * by : x.amount), 0) * shared.part / line.max);
         found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(line.who), max: line.max, raises, against, paced: pacedBy(hit),
-          top: hit.amount * shared.part / (hit.roll || 1), low: hit.roll ? low : 1, takes: [from - 1 / line.max, full ? Infinity : to + 1 / line.max],
+          top: hit.amount * shared.part / (hit.roll || 1), low: hit.roll ? low : 1, takes: [Math.max(0, from - 1 / line.max - rest[0]), full ? Infinity : to + 1 / line.max - rest[1]],
           ...(amounts && { exact: { of: dealt && `${dealt.turn}|${dealt.index}`, room: max => {
             const was = wholes(last, max), is = wholes(line, max);
             return was && is && (shared.sign > 0 ? [is[0] - was[1], full ? Infinity : is[1] - was[0]] : [was[0] - is[1], full ? Infinity : was[1] - is[0]]);
