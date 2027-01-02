@@ -2388,6 +2388,11 @@ async function fitHistory({ end, partner, lines, roots, related, tied, moreDonor
         const fitting = failed && end.step && field.fitting?.(sets);
         const near = fitting?.length ? fitting : !failed && field.first || all;
         patches = slot === end.slot && !end.meets ? near.slice(0, 12) : end.step ? near.toReversed() : near;
+      } else if (failed && end.step && end.last?.hit && !partner && slot === end.slot &&
+          moved.length === 1 && moved[0].slot === slot && moved[0].stat === 'hp') {
+        // A new maximum can move the damage roll off both hits.
+        // Try the recipient's defence before changing either attacker.
+        patches = all;
       } else if (failed) {
         // A later residual can force the recipient far away from its
         // first maximum. Recompute the size of the knockout drain too.
