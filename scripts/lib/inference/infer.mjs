@@ -3820,17 +3820,6 @@ async function inferClosed(options) {
       .sort((a, b) => priority(b) - priority(a) || weight(b.value) - weight(a.value) || a.hooks - b.hooks)
       .map(({ value }) => value);
   };
-  // Everything is read on this play, and with the item it holds as one that is possible: one that takes part in the
-  // hits leaves the more open. So where the battle plays with the item most at hand that does the least, it is that one.
-  for (const { s, i } of playback.playedWith && playback.built.report.complete ? fielded : []) {
-    const set = currentSets[s][i], [plain] = set.boxes?.item === 'assumed' ? rank(set, 'item', available(s, i, 'item', currentSets)) : [];
-    if (plain === undefined || toID(plain) === toID(set.item)) continue;
-    const own = await playback.playedWith(`p${s + 1}`, i, { item: plain, ability: set.ability }, { ...CLASS_PLAY, maxTrials: 2 }, sets => rareIn(sets) <= rareIn(currentSets));
-    count(`closed rebuilds ${own ? 'moved to' : 'without'} a plainer item`);
-    if (!own) continue;
-    playback = { ...playback, ...own };
-    currentSets = cloneTeamsWithBoxes(own.sets);
-  }
   const beyond = new Set();
   const candidatesFor = (s, i, field, teams = currentSets) => available(s, i, field, teams, beyond.size
     ? value => beyond.has(`${s}:${i}:${field}`) || beyond.has(`${s}:${i}:${field}:${toID(value)}`) : null);
@@ -4757,12 +4746,24 @@ async function inferClosed(options) {
             else seen.push(c.knowledge);
           }
         }
+        // The classes of these items, each cut off from the other items it has.
+        const classesOf = (pid, names) => {
+          const covered = new Set(names), classes = equipClasses.get(pid) || [];
+          for (const c of [...classes]) {
+            const items = c.items.filter(name => covered.has(name));
+            if (!items.length || items.length === c.items.length) continue;
+            classes.push({ ...c, items: c.items.filter(name => !covered.has(name)) });
+            c.items = items;
+          }
+          return classes.filter(c => covered.has(c.items[0]));
+        };
         const full = refBase.wantTurns.length - 1;
         const scoutCost = readingEvents() - groupStart;
         const unfinished = open.map(({ s, i }) => {
           const pid = `p${s + 1}:${i}`;
           return { s, i, pid, abilities: scout[pid].abilities };
         });
+        const unfinishedOf = [...unfinished];
         const agenda = channel ? unfinished.map(t => {
           const { items, statefulItems } = scout[t.pid];
           return { ...t, groups: groupedItems(dex, items, statefulItems) };
@@ -4791,24 +4792,12 @@ async function inferClosed(options) {
           const groups = channel ? [...items].map(item => ({ item })) : [{ pool: [...items] }];
           return { s, i, pid, abilities, groups, union, natures };
         };
-        // A holder is as wide as the widest of its groups. With events to spare after all that, this one is split
-        // on for as long as its halves come out narrower: each group is also read with the item of the rebuild.
-        const halved = channel ? unfinished.map(t => ({ ...t, widest: Infinity })) : [];
-        const halve = ({ widest, ...task }) => {
-          const classes = equipClasses.get(task.pid) || [], volume = byClassKnowledge(kn => spreadsLeft(kn));
-          const most = Math.max(0, ...classes.map(c => volume(c.knowledge))), others = classes.filter(c => volume(c.knowledge) < most);
-          const pool = [...new Set(classes.filter(c => !others.includes(c)).flatMap(c => c.items))];
-          if (most >= widest || pool.length < 2) return null;
-          const union = others.length ? cloneOneKn(others[0].knowledge) : undefined;
-          for (const c of others.slice(1)) uniteKnowledge(union, c.knowledge);
-          return { ...task, groups: split(pool), union, widest: most };
-        };
-        targets: while (withinGroups() && (agenda.length || refine.length || extra.length || unfinished.length || halved.length)) {
+        targets: while (withinGroups() && (agenda.length || refine.length || extra.length || unfinished.length)) {
           // A holder can enter and leave without taking or dealing a
           // hit. Finish the covers with damage evidence first, including
           // any groups that need another split.
           const hit = agenda.findIndex(t => best.hitPartners?.get(t.pid)?.length);
-          const task = agenda.length ? agenda.splice(Math.max(0, hit), 1)[0] : refine.shift() || extra.shift() || (unfinished.length ? finish(unfinished.shift(), !!channel) : halve(halved.shift()));
+          const task = agenda.length ? agenda.splice(Math.max(0, hit), 1)[0] : refine.shift() || extra.shift() || finish(unfinished.shift(), !!channel);
           if (!task) continue;
           const { s, i, pid, abilities, groups } = task;
           const base = prunedBaseKn.get(pid);
@@ -4865,7 +4854,7 @@ async function inferClosed(options) {
               // unread. If even after splitting the remaining work has
               // halved, try to finish it now. Otherwise let the other
               // holders go first. Only the entire cover can narrow.
-              if (pool?.length > 1 && !task.widest) {
+              if (pool?.length > 1) {
                 count('closed item groups split');
                 groups.unshift(...split(pool));
                 task.union = union;
@@ -4878,17 +4867,8 @@ async function inferClosed(options) {
             // The whole slot needs a complete cover. A subset of a
             // class can already keep this group's bound, since the read
             // left all its abilities open. Leave the other items alone.
-            const covered = new Set(pool || [item]), classes = equipClasses.get(pid) || [];
             const narrow = byClassKnowledge(kn => clampTo(read.focusKn, kn));
-            for (const c of classes) {
-              const items = c.items.filter(name => covered.has(name));
-              if (!items.length) continue;
-              if (items.length < c.items.length) {
-                classes.push({ ...c, items: c.items.filter(name => !covered.has(name)) });
-                c.items = items;
-              }
-              c.knowledge = narrow(c.knowledge);
-            }
+            for (const c of classesOf(pid, pool || [item])) c.knowledge = narrow(c.knowledge);
             if (!union) union = cloneOneKn(read.focusKn);
             else uniteKnowledge(union, read.focusKn);
             // Split all pools keeping half the input or more. If none
@@ -4909,18 +4889,13 @@ async function inferClosed(options) {
             else if (keep) uniteKnowledge(next.union, keep);
           }
           if (!union) continue;
-          if (task.widest) {
-            count('closed item groups split on');
-            halved.push(task);
-            delete next.union;
-          }
           tighten(union);
           const bound = clampTo(union, base), remaining = spreadsLeft(bound);
           if (remaining >= before) {
             // A split can leave one or two items accounting for most
             // of the uncertainty. Read those with fixed items, keeping
             // every other class in the cover, including unread ones.
-            if (task.retry && !task.widest && next.left * 2 >= before && withinGroups()) {
+            if (task.retry && next.left * 2 >= before && withinGroups()) {
               const last = finish(task);
               if (last) extra.push(last);
             }
@@ -4936,6 +4911,49 @@ async function inferClosed(options) {
             (task.retry || next.left * 2 < before ? extra : refine).push(next);
           }
         }
+        // Each group was read on the rebuild, with the item it holds there among its own. Where that one takes part in
+        // a hit it leaves a group more than its own items do. So the widest is read again without it, the one of them
+        // that does the least in its place, for as long as that tells more.
+        for (const { s, i, pid, abilities } of channel ? unfinishedOf : []) {
+          const held = bestSets[s][i].item || '', before = spreadsLeft(prunedBaseKn.get(pid)), gone = new Set(), read = new Set();
+          classesOf(pid, [held]);
+          while (withinGroups()) {
+            const classes = equipClasses.get(pid) || [], volume = byClassKnowledge(kn => spreadsLeft(kn));
+            const open = classes.filter(c => toID(c.items[0]) !== toID(held) && !read.has(c.knowledge)), most = Math.max(0, ...open.map(c => volume(c.knowledge)));
+            const pool = [...new Set(open.filter(c => volume(c.knowledge) === most).flatMap(c => c.items))].sort((a, b) => itemHooks(a) - itemHooks(b));
+            if (!pool.length) break;
+            const candSets = withItemClause(cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { item: pool[0] } : {})), s, i), patches = diffPatches(candSets);
+            const last = refBase.moveInfoByPid.get(pid)?.lastTurn ?? Infinity, inputLog = patches.length ? patchInputLogTeams(refBase.rawInput, formatid, patches) : best.built.inputLog;
+            const { empty, focusKn } = await settleClosedFocus({
+              inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn, focusId: pid, cache: cacheFor(inputLog), simCache, disguiseCandidates, deadline, eventDeadline: until,
+              hidden: { ...prunedHiddenOf(candSets, pid, pool.length === 1), [pid]: { ...(pool.length > 1 ? { items: pool } : {}), ...(abilities ? { abilities } : {}) } },
+              focusSet: focusSetFor(pid), beforeTurn: last + 1 < full ? last + 1 : Infinity, ...QUICK_READ,
+            });
+            count(`closed item groups read without the rebuild's item, ${empty ? 'emptied' : focusKn && spreadsLeft(focusKn) < most ? 'narrower' : 'as wide'}`);
+            const own = classesOf(pid, pool);
+            if (empty) {
+              for (const name of pool) gone.add(name);
+              equipClasses.set(pid, equipClasses.get(pid).filter(c => !own.includes(c)));
+              continue;
+            }
+            const narrow = byClassKnowledge(kn => (focusKn ? clampTo(focusKn, kn) : kn));
+            for (const c of own) read.add(c.knowledge = narrow(c.knowledge));
+            if (Math.max(...own.map(c => volume(c.knowledge))) >= most) break;
+          }
+          const classes = equipClasses.get(pid) || [];
+          if (!classes.length) continue;
+          if (gone.size) survivingItems.set(pid, survivingItems.get(pid).filter(name => !gone.has(name)));
+          const union = cloneOneKn(classes[0].knowledge);
+          for (const c of classes.slice(1)) uniteKnowledge(union, c.knowledge);
+          tighten(union);
+          const bound = clampTo(union, prunedBaseKn.get(pid));
+          if (spreadsLeft(bound) >= before) continue;
+          prunedBaseKn.set(pid, bound);
+          const narrow = byClassKnowledge(kn => clampTo(kn, bound));
+          for (const c of classes) c.knowledge = narrow(c.knowledge);
+          count('closed holders narrowed without the item of the rebuild');
+        }
+        if (channel) applyItemCuts();
         count('closed grouped item reads events', eventsNow() - groupEvents);
       }
     }
