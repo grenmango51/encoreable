@@ -314,7 +314,8 @@ function planSegment(segment, dex, readAnnouncements) {
       reviver = null;
       continue;
     }
-    if (ACTION_START.has(kind) || kind === 'faint') reviver = null;
+    // Also where it is used again (Instruct).
+    if (ACTION_START.has(kind) || kind === 'faint') reviver = kind === 'move' && toID(parts[3]) === 'revivalblessing' ? { slot: identSlot(parts[2]) } : null;
 
     if (kind === 'swap') {
       const side = identSide(parts[2]);
@@ -421,7 +422,6 @@ function planSegment(segment, dex, readAnnouncements) {
     }
 
     if (kind === 'move') {
-      if (toID(parts[3]) === 'revivalblessing') reviver = { slot: identSlot(parts[2]) };
       const from = tagsOf(line).from;
       // A `[from]` move was executed by something other than a fresh choice -
       // Copycat, Instruct, Dancer, Magic Bounce, Sleep Talk. `lockedmove` is the
