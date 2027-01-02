@@ -14,6 +14,8 @@ const { extractChannelMessages } = createRequire(import.meta.url)('pokemon-showd
 // The line that shows an action as it is taken.
 const SHOWS = [[/switch$/, /^\|switch\|/], [/^terastallize$/, /^\|-terastallize\|/], [/^megaEvo/, /^\|-(?:mega|burst)\|/], [/^runDynamax$/, /^\|-start\|[^|]*\|(?:Dyna|Giganta)max/], [/^(?:beforeTurn|priorityCharge)Move$/, /^\|-singleturn\|/], [/^move$/, /^\|(?:move|cant)\|/]];
 const SOFT = /^\|(?:tier|rated|rule|showteam|teampreview)\b/;
+// Whether a handler adds lines of this kind itself.
+const addsSuch = (handler, kind) => String(handler ?? '').includes(`.add("${kind.split('|')[1]}"`);
 /** Where the lines of a turn show an action of its queue, which for a switch is that of the one going out. */
 export function shownAt(dex, action, lines) {
   const mon = holderOf(action), [out, shows] = SHOWS.find(([choice]) => choice.test(action.choice)) || [];
@@ -22,7 +24,7 @@ export function shownAt(dex, action, lines) {
   // One in disguise can drop it before it acts.
   const real = lines.find(line => line.startsWith(`|replace${slot}`)), whose = out.test('switch') ? [slot] : [`|${mon}|`, ...real ? [`|${real.split('|')[2]}|`] : []];
   // What comes before a move can stop it without a word of it (confusion, Bide).
-  const stops = (line, kind) => action.choice === 'move' && line.startsWith(kind) && dex.conditions.get(line.split('|')[3]?.replace(/^move: /, '')).onBeforeMove;
+  const stops = (line, kind) => action.choice === 'move' && line.startsWith(kind) && addsSuch(dex.conditions.get(line.split('|')[3]?.replace(/^move: /, '')).onBeforeMove, kind);
   const own = line => whose.some(name => line.replace(/^\|[^|]*/, '').startsWith(name));
   const at = lines.findIndex(line => (shows.test(line) || stops(line, '|-activate|')) && !/\[from\](?! ?lockedmove)/.test(line) && own(line));
   // A Bide that comes to nothing shows only its end.
@@ -335,10 +337,7 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
       const has = mon => [mon.getAbility?.(), mon.getItem?.(), ...Object.keys(mon.volatiles || {}).map(id => this.dex.conditions.get(id))];
       const asked = mon => (each === 'Update' && !mon.isStarted ? [] : has(mon).filter(answers));
       // What another of its handlers prints is no answer to this one (Attract, before a move).
-      const elsewhere = (x, line) => {
-        const text = on => String(x[on] ?? ''), adds = `.add("${line.split('|')[1]}"`;
-        return each && !text(`on${each}`).includes(adds) && Object.keys(x).some(on => /^on[A-Z]/.test(on) && typeof x[on] === 'function' && text(on).includes(adds));
-      };
+      const elsewhere = (x, line) => each && !addsSuch(x[`on${each}`], line) && Object.keys(x).some(on => /^on[A-Z]/.test(on) && typeof x[on] === 'function' && addsSuch(x[on], line));
       // A line about somebody else names whose it is behind that (Hospitality).
       // What something else did to it is no answer of its own (Frisk, which names its item).
       // Another forme is, though its line names only that (Disguise).

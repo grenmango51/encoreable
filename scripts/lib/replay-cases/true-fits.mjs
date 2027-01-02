@@ -123,6 +123,9 @@ const BATTLES = [
       [{ species: 'Oranguru', ability: 'Symbiosis', item: 'Choice Scarf', evs: { spe: 252 }, moves: ['Calm Mind'] }, { species: 'Snorlax', ability: 'Thick Fat', item: 'White Herb', moves: ['Curse'] }]] },
   { why: 'What one that is in love says before it moves is no answer to what comes before that', formatid: 'gen9nationaldex', seeds: ['1,2,3,4', '2,2,3,4', '3,2,3,4'], choices: [['move 1', 'move 1'], ['move 2', 'move 1'], ['move 2', 'move 1']],
     teams: [[{ species: 'Grimmsnarl', ability: 'Prankster', item: 'Sitrus Berry', moves: ['Attract', 'Substitute'] }], [{ species: 'Blissey', ability: 'Natural Cure', evs: { spe: 252 }, moves: ['Seismic Toss'] }]] },
+  { why: 'What a Destiny Bond says of the one that fell is no move of its own', formatid: 'gen9doublesou', choices: [['move 1, move 1', 'move 1, move 1 1'], ['move 1, move 2 1', 'move 2 1, pass']],
+    teams: [[{ species: 'Jolteon', ability: 'Volt Absorb', evs: { spe: 252 }, moves: ['Agility'] }, { species: 'Meowscarada', ability: 'Protean', evs: { atk: 252 }, moves: ['Hone Claws', 'Sucker Punch'] }],
+      [{ species: 'Mismagius', ability: 'Levitate', evs: { spa: 4 }, moves: ['Destiny Bond', 'Shadow Ball'] }, { species: 'Weezing', ability: 'Levitate', moves: ['Memento'] }]] },
 ];
 
 export default async ({ played, bench, heldTo, refused }) => {
