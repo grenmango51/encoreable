@@ -142,6 +142,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       naturals = holdAgain(b, shown, channel);
       const { switchIn } = b.actions;
       b.actions.switchIn = function (mon, ...rest) {
+        mixed.delete(mon);
         const at = b.log.length, gives = switchIn.call(this, mon, ...rest), line = b.log.findIndex((line, i) => i >= at && line.startsWith('|split|'));
         entered.push({ at, side: mon.side.id, place: mon.getSlot()[2], as: (mon.illusion || mon).name, name: mon.name });
         // What it healed on its way out shows here, or that it was enough.
@@ -401,7 +402,11 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // A Speed can be that of somebody else by now (Transform, Speed Swap). One that is nobody's here says nothing.
         const given = mon => this.spreadModify(mon.species.baseStats, modelOf(mon).set).spe;
         const whose = mon => {
-          const { spe } = mon.storedStats, from = given(mon) === spe ? mon : this.getAllActive().find(x => x !== mon && !x.transformed && given(x) === spe);
+          const { spe } = mon.storedStats, mix = mixed.get(mon)?.spe;
+          // Of a swap it is known whose it was, wherever that one is by now.
+          const own = mix?.value === spe && mix.reads[mix.gives([1, 2]) - 1];
+          if (own?.slot) return { slot: own.slot, species: own.species };
+          const from = given(mon) === spe ? mon : this.getAllActive().find(x => x !== mon && !x.transformed && given(x) === spe);
           return from && { slot: modelOf(from).slot, species: from.species.name };
         };
         const pairOf = (first, second) => {
