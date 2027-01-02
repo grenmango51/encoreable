@@ -162,7 +162,7 @@ Random battles and Gen 9 VGC are out of scope.
 | `npm run battle` | Record a new battle in two windows |
 | `npm run reconstruct` | Rebuild an input log from a saved replay with `--from <replay>`. The additional formats infer both sides by default. Supply `--teams <key> --infer p1\|p2\|both`, or `--p1 <export.txt>` and/or `--p2 <export.txt>` for explicit sides (the missing one is inferred), with `--sheets closed` to withhold the sheet and `--certify`/`--outside` to test range ends. `--all --rung s1\|s2\|s3` runs over `recordings/local/`. `--saved` runs over the owner's saved games |
 | `npm run catalog` | Every effect Reg M-D allows, put through small battles: what it reveals and whether the inference uses it. The full pool takes about 14 hours on 15 threads (2026-11-24); unchanged effects reuse `.cache/catalog/`, where the reports `evidence-open-sheets.md` and `evidence-closed-sheets.md` are written. Also `--regress`, `--fuzz <n> --seed <s>`, `--dump`, `--check` |
-| `npm run score` | The grade: every battle in `scripts/fixtures/benchmark.js` (recordings, generated battles and mimic battles) inferred from three views - p2 from p1's screen, p1 from p2's, both from a spectator's - and the battles marked `closed` also from each player's screen with no sheet (`p2@p1/closed`, `p1@p2/closed`: in the fast and full tiers, and one such case in the quick slice), with the closed battles from a spectator's screen and generated battles of the eight formats outside VGC in the full tier, and checked against the answers it was played with: real spreads kept (with no sheet, the whole real set: nature, ability, an item or ability read off the log, and every move the log showed it choose), the result, spreads left, where the real spread ranks by usage, work. Then compared with the baseline as five tests with a verdict each: open or closed sheets with one or neither side known, and the other formats (`--test <name>` runs some, and `--accept` wants each test it makes worse named with `--replace`). `--tier quick\|fast\|full` (fast: every battle from both players' views, about 10 minutes on all workstations - run it while you work; the full tier before merging), `--timings <run.json>` (longest cases first; `score.sh` passes the last full run), `--queue <dir>`, the cases run by the shared queue of the Aalto workstations, which `score.sh` there uses (`--submit-only`, then `--collect runs/<id>`), `--only`, `--views`, `--merge`, `--accept`, `--budget <n>`, every search limit n times as wide, which is never a baseline, `--certify <n>`, rebuilding one case in n one Stat Point outside every kept range, `--trace`, every step of a case's search, `--census`, a run's work counted by kind and its biggest hits (with `--merge` for a saved run: look there first for work that produced nothing or a shortcut that keeps declining), and `--mimic-dir <dir>[,<dir>...]`, every game in those folders or frozen open-sheet `.jsonl` / `.jsonl.gz` bundles instead of the benchmark: a sweep, compared with nothing, where `--log <file>` keeps each record as it ends and a run started again goes on from it. The full tier is about 40 minutes over the workstations (2026-12-22), nearly all of it closed cases: its slowest took 28 minutes. A search in which every start gives up runs them all again four times wider, each start begun ahead on a thread left idle |
+| `npm run score` | The grade: every battle in `scripts/fixtures/benchmark.js` (recordings, generated battles and mimic battles) inferred from three views - p2 from p1's screen, p1 from p2's, both from a spectator's - and the battles marked `closed` also from each player's screen with no sheet (`p2@p1/closed`, `p1@p2/closed`: in the fast and full tiers, and one such case in the quick slice), with the closed battles from a spectator's screen and generated battles of the eight formats outside VGC in the full tier, and checked against the answers it was played with: real spreads kept (with no sheet, the whole real set: nature, ability, an item or ability read off the log, and every move the log showed it choose), the result, spreads left, where the real spread ranks by usage, work. Then compared with the baseline as five tests with a verdict each: open or closed sheets with one or neither side known, and the other formats (`--test <name>` runs some, and `--accept` wants each test it makes worse named with `--replace`). `--tier quick\|fast\|full` (fast: every battle from both players' views, about 10 minutes on all workstations - run it while you work; the full tier before merging), `--timings <run.json>` (longest cases first; `score.sh` passes the last full run), `--queue <dir>`, the cases run by the shared queue of the Aalto workstations, which `score.sh` there uses (`--submit-only`, then `--collect runs/<id>`), `--only`, `--views`, `--merge`, `--accept`, `--budget <n>`, every search limit n times as wide, which is never a baseline, `--certify <n>`, rebuilding one case in n one Stat Point outside every kept range, `--trace`, every step of a case's search, `--census`, a run's work counted by kind and its biggest hits (with `--merge` for a saved run: look there first for work that produced nothing or a shortcut that keeps declining), and `--mimic-dir <dir>[,<dir>...]`, every game in those folders or frozen open-sheet `.jsonl` / `.jsonl.gz` bundles instead of the benchmark: a sweep, compared with nothing, where `--log <file>` keeps each record as it ends and a run started again goes on from it. The full tier is about 40 minutes over the workstations (2026-12-22), nearly all of it closed cases: its slowest took 28 minutes. |
 | `npm run false` | Audit spread links on the quick slice. `--joint-samples <first>[:<count>]` samples whole teams in open-sheet views, with a uniform component fallback after 10,000 rejected proposals. It replays rebuilt witnesses, proves verdicts by bounded simulator search, and appends JSONL with `--out` (shard and resume supported). `--sample-report <files>` pools matching audit revisions, simulator fingerprints, preview modes and verifier settings and prints a bound among resolved samples. `--oracle` proves short fixtures, `--audit` widens their panels, `--sheets closed` tries legal alternatives to the hidden sets from each player's view. Select one field with `--field nature` (also `item`, `ability`, `corner`, `move`). `--candidate-limit <n>` bounds alternatives per view, keeping the planted control. For fixtures and mimic battles, `--draw-limit <n>` sets the draw budget and `--node-limit <n>` retries unresolved candidates over choices and dice. Add `--item-pairs <n>` to test up to n distinct legal pairs of unshown items per view instead, plus the planted control. It tries swaps first and grades only whole teams inside the usage cut for those pairs. `--fuzz <first-last>` hunts seeded battles for new fixtures, and `--rebuild` also searches dice for the original pair probes. After a late module load, the oracle reports the module and count, fails the run, publishes no new exclusion, and marks every later row while leaving earlier rows unmarked and valid. Fuzz resume reruns older audit revisions. `ENCOREABLE_VERIFY_ORACLE=1` compares the snapshot search with replay from the start and exits 2 for incomplete parity when no check failed. `ENCOREABLE_VERIFY_CHOICES=1` checks each side's accepted choices before Showdown commits the turn and samples compound orders through the next request (`ENCOREABLE_VERIFY_CHOICES_LIMIT` caps trials per request). Not part of the grade |
 | `npm run crawl` | Replays of every format read here (Reg M-D and Reg M-C first) from Showdown's replay server into daily gzipped bundles (`--out`, default `.cache/crawl/`), and the live server's version over time. `--usage <YYYY-MM>` rewrites `usage-spreads.json` from Smogon's stats. `--usage-equipment <YYYY-MM>[,<YYYY-MM>...]` updates `usage-equipment.json`. `--pick <n> --day <date>` copies Reg M-D Bo3 games into `recordings/showdown/others-open/` for mimic battles, or with `--to <dir>` into a sweep folder (`--all-games` keeps games 2 and 3, repeated teams and short games too, `--format` reads Bo1, `--skip <dir>` leaves out games already picked). The corpus is `~/projects/encoreable-corpus/` on the Aalto home, crawled daily from the home server (`~/projects/encoreable-auto/crawl.sh`, `encoreable-crawl.timer`) |
 | `npm run mutate` | Planted bugs: one mechanical change at a time to the elimination code (`evidence`, `knowledge`, `speed`, `infer`), screened by the quick slice, then hunted on fuzz battles beyond the benchmark (`--hunt <id> --seeds a-b`). A battle that catches one the benchmark missed joins `benchmark.js`, named with it; nothing else comes out of it. Run after a batch of engine changes on the workstations. Generate a screen with `node scripts/local-mutate.mjs --queue-units --sample <n> --seed <s>`, submit its lines with `audit.sh` on the same commit, then report it with `--merge-queue <run-dir>`. The run includes an unmutated control. Mutants count only when that control passes and the sample manifest matches. For hunts, put `node scripts/local-mutate.mjs --queue-hunt --hunt <id> --seeds <a-b>` in an audit units file. On 2026-11-01 the quick slice caught 31% of 270; most of the rest change nothing |
@@ -178,9 +178,9 @@ saved replay is always S4.
 | Path | What |
 |---|---|
 | `scripts/local-<name>.mjs` | One per command, with a `package.json` script and a root `<name>.bat` |
-| `scripts/lib/` | Shared Node machinery. `reconstruct.mjs` rebuilds a battle. `replay-source.mjs` reads any source, and its `setsFromLog` reads a replay with no sheet. `replay-teams.mjs` matches supplied teams and makes legal guesses for closed replays. `protocol.mjs` is the one log filter and diff. `rng-control.mjs` and `truncate.mjs` are the dice and the cut. `fuzz.mjs` plays a fuzz battle from its number; `mimic.mjs` plays a real game again with planted Stat Points, making each real choice while it is legal. `speculate.mjs` runs the starts a search that gives up runs next on threads to spare, taken in order only if needed |
+| `scripts/lib/` | Shared Node machinery. `reconstruct.mjs` rebuilds a battle. `replay-source.mjs` reads any source, and its `setsFromLog` reads a replay with no sheet. `replay-teams.mjs` matches supplied teams and makes legal guesses for closed replays. `protocol.mjs` is the one log filter and diff. `rng-control.mjs` and `truncate.mjs` are the dice and the cut. `fuzz.mjs` plays a fuzz battle from its number; `mimic.mjs` plays a real game again with planted Stat Points, making each real choice while it is legal. |
 | `scripts/lib/replay-cases/` | Small battles the search has to solve, a file per topic, run by `npm run check` or alone with `node scripts/lib/replay-cases.mjs <topic>`. A new test of the search goes here, not into `check-formats.mjs` |
-| `scripts/lib/inference/` | `infer.mjs`: rounds of guess, rebuild, evidence; with open sheets or one side guessed, a round that stops on an HP figure reads on past lines that differ only in HP, which steers the next guess and never narrows anything. `knowledge.mjs`: what is still possible. `evidence.mjs`: the simulator hooked at every hit, HP change and item check; a later pass of the same input on narrower knowledge replays the first pass's recorded trace instead of simulating again. Dry probes of stored-stat writes restore off-field recipients too. `replay-search.mjs` tries legal whole teams for closed replays outside VGC. Its trials seed a branch and never eliminate a set. The census distinguishes unresolved natures from unmapped writes. Each shortcut (`ENCOREABLE_VERIFY_TRACE`, `_ROWS`, and `_TARGETS` in `reconstruct.mjs`) also runs the slow way under its switch and throws on any difference: run the fast tier with all three after changing one. A nature pass is shared by the natures that give the same on every stat it read (`ENCOREABLE_VERIFY_NATURES` reads each one and compares). `ENCOREABLE_VERIFY_HIDDEN` (`npm run score -- --verify hidden`) checks each hit's rows under every single hidden item and ability lie within the union, and `ENCOREABLE_HIDDEN_DEBUG` tells on stderr which questions an unshown one bore on and, with a grader's truth, where a pass first lost a real spread. `speed.mjs`: order, read from every speed sort. `usage.mjs`: what people run, which orders what survives and is where a search starts. `census.mjs`: the work an inference did, counted by kind, kept in every score record. `joints.mjs`: damage stars share a partner's attack and Speed support across equivalent keys, then check every key when projecting it back. A pair is searched as each side's key classes against the other side's row profiles, since a class meets its partner only through that profile. A Pokémon whose spread is known joins pairs and stars as that one spread, through a copy nothing writes to |
+| `scripts/lib/inference/` | `infer.mjs`: rounds of guess, rebuild, evidence; with open sheets or one side guessed, a round that stops on an HP figure reads on past lines that differ only in HP, which steers the next guess and never narrows anything. `knowledge.mjs`: what is still possible. `evidence.mjs`: the simulator hooked at every hit, HP change and item check; a later pass of the same input on narrower knowledge replays the first pass's recorded trace instead of simulating again. Dry probes of stored-stat writes restore off-field recipients too. `replay-search.mjs` tries legal whole teams for closed replays, including VGC priority pools. Its trials seed a branch and never eliminate a set. The census distinguishes unresolved natures from unmapped writes. Each shortcut (`ENCOREABLE_VERIFY_TRACE`, `_ROWS`, and `_TARGETS` in `reconstruct.mjs`) also runs the slow way under its switch and throws on any difference: run the fast tier with all three after changing one. A nature pass is shared by the natures that give the same on every stat it read (`ENCOREABLE_VERIFY_NATURES` reads each one and compares). `ENCOREABLE_VERIFY_HIDDEN` (`npm run score -- --verify hidden`) checks each hit's rows under every single hidden item and ability lie within the union, and `ENCOREABLE_HIDDEN_DEBUG` tells on stderr which questions an unshown one bore on and, with a grader's truth, where a pass first lost a real spread. `speed.mjs`: order, read from every speed sort. `usage.mjs`: what people run, which orders what survives and is where a search starts. `census.mjs`: the work an inference did, counted by kind, kept in every score record. `joints.mjs`: damage stars share a partner's attack and Speed support across equivalent keys, then check every key when projecting it back. A pair is searched as each side's key classes against the other side's row profiles, since a class meets its partner only through that profile. A Pokémon whose spread is known joins pairs and stars as that one spread, through a copy nothing writes to |
 | `scripts/server/` | Runs inside the Showdown server: CommonJS, copied into `runtime/config/`. `rng-command.js` is the one RNG interceptor |
 | `scripts/client/` | Browser scripts served over HTTP |
 | `scripts/fixtures/` | CommonJS. `teams.js` holds the owner's teams as export text; `catalog.js` holds the catalog's cast and hand-set battles; `benchmark.js` the battles `npm run score` grades. `score-baseline.json` is written by `npm run score -- --accept`, and `usage-spreads.json` by `npm run crawl -- --usage`, never by hand. `usage-formats.json` holds starting guesses from `npm run crawl -- --usage-formats <YYYY-MM> --formats <ids>` |
@@ -216,86 +216,45 @@ the whole support keeps and the key's room fits, they become a keyed pair tie: a
 held under `KEYED` in a ties object, so code that copies ties by name drops it and keeps more.
 Scans only those ties need spend work of their own, and stop the ties, not the search.
 
-In the additional formats, a callback that reproduces a move-slot change
-can show whether the acquired move survives a switch. It stays out of
-the original moves. A wildcard preview can try other legal formes before
-the first entrance. Prefer guesses whose gender still matches the
-preview after validation. Guessed moves can be dropped to pass a team rule.
-Different opening announcements can suggest an order for the leads.
-When a third lead announces first after a trial change, try moving it too.
-When two replacements change the field in succession, the second
-announcement can be missing if the trial ran that effect first.
-The search goes through up to five orders (`ORDERS`), each on from the longest
-reproduced prefix. When our team and their preview are known, or for EV
-doubles, try common sets first. Otherwise start by following edits through
-earlier hits. A blocked status can still produce an announcement. If the recording
-lacks that line, try the other outcome of the secondary draw. A rule that refuses one
-says so in a message, which shows that the draw came up.
-When an HP figure still differs, the search can try nearby simulator maxima.
-When fitting a sequence of recoveries, try changing the HP IV and
-investment together for maxima neither change reaches alone. A changed
-announcement can trigger an earlier redraw. A failed trial with identical packed teams and
-input pins can guide another edit. A retry from the longest match can change
-both participants in consecutive HP lines or repair a refused choice and an
-earlier hit together, including a different ability on the other participant.
-A Speed edit can also require a second change to preserve a previous
-order. A forme change can separate natures tied on entry, so the
-search tries each even at the same initial Speed. At a different order the search can pair a change of
-item, guided by Showdown's Speed reads, with another Pokémon's investment
-or an earlier order. A repair of the earlier order tries to keep the
-other stats used in hits matched before the item changed. If restoring that order disturbs a hit, refit
-it with the new item and Speeds. When resuming a trial after team selection, a refused choice
-points back to the original preview slot. If the simulator did not offer the observed move,
-the search also tries another item and a shorter legal move list with
-the optional guesses removed. When the refusal names another move,
-try removing a guess that let a foe disable the recorded choice.
-A guessed move that acts too early can
-give way to a lower-priority alternative from the species' move pool.
-A move stopped before execution can need both a different priority
-and the removal of an item that locked its user to a previous choice.
-For a field announcement in either log the search can revisit
-the item Showdown checked earlier and refit the holder's hit under that item.
-In EV formats it tries items checked on the fewest holders first and
-can repair the last turns before trying another starting team. An HP
-line naming an earlier teammate can trigger the same repair, trying both
-participants' investments and preserving later rolls after a changed hit.
-When one HP line names the next recipient, the search can refit an
-earlier hit on the first holder, including across opposing sides.
-For a larger difference in HP, a private trial of the hit can suggest a
-maximum and another investment together, including a different HP IV.
-A private trial after a shared HP change may try a different defence
-at the same maximum, starting from the simulator's HP. A one-stat IV
-change keeps the other IVs the validator supplied for the team.
-On a hit after a switch, try changing the recipient's investment before
-its item. If the proposed spread disturbs a hit by a different attacker,
-the repair can change both spreads and replay both hits.
-If an ability changes earlier hits, try changing the attack stats
-Showdown read on two teammates, preferring rolls that restore the earlier HP.
-A teammate whose hit no longer fits can also drop a guessed item.
-The next loss after a direct hit can need different rolls for the
-first recipient and a new investment for the second.
-A different knockout can change the lines that follow that hit.
-For a recovery by a move, private trials can run the same callback
-used for evidence on the recipient after its earlier hit.
-The shared `solveHistory` search fits connected HP changes together.
-Its proposals still need a replay from the beginning.
-For repeated recoveries, try the same spread with the earlier damage
-rolls that led to that HP. When two recipients share an attacker,
-try its investment with earlier rolls for both. Recalculate entry
-hazards and delayed heals in Showdown under the trial state. A
-change to a recovery can also need a new spread on the other side.
-These guesses only propose teams and dice for a fresh replay.
-Where no fraction fits a named effect but it changed HP by the same
-amount at every maximum tried, the search uses that amount to order
-new guesses. A trial can also reuse the size of an
-unlabelled HP change with the rolls that reached its starting HP.
-When the same recipient takes another hit or recovers in that turn,
-private trials can also use earlier rolls on spread targets. Those
-rows cannot narrow ranges. When a move calls another move,
-the search can try its index in the array Showdown sampled. A locked
-continuation still needs a choice in the replay. Its release gives
-no further evidence about starting move slots. A choice refused over a
-lock, or a move only one log shows as locked, redraws how long the lock lasts.
+For closed replays, `searchReplay` in `inference/replay-search.mjs` looks for legal teams,
+choices and dice that let Showdown reproduce the log. It can start again with different
+dice and resume the best ordinary play with a wider budget. A repeated mismatch can end
+the retries early. `heldSearch` in `inference/held-search.mjs` separates two questions.
+
+1. Can the team explain which lines appeared? In a trial, `scripts/lib/hold.mjs` follows
+   the recorded HP and the observed order where only Speed separates actions. At a
+   mismatch, `inference/what-if.mjs` replays the turn with alternatives for the hidden
+   inputs Showdown consulted. A change can disturb earlier turns, so this only orders guesses.
+2. Can one set of spreads and rolls reproduce the hits, heals and orders together?
+   `inference/hit-fit.mjs` fits them across the prefix. A hit that still differs can
+   send the search back to an item or ability that affected it without printing a line.
+
+Only an ordinary simulation that reproduces the log supplies a complete witness. A held
+play cannot be returned as an answer. Neither trial rankings nor unsuccessful fits can
+remove possibilities from the evidence.
+
+The census counts spread fitting separately from simulator events. It reports
+annealing steps, constraint scores, roll and HP path queries, and how often
+the final chase reduces the number of constraints left wrong.
+For a single edit the score of a constraint whose stat inputs stay
+the same can be reused. `ENCOREABLE_VERIFY_FITS` scores it again.
+
+When a later replacement identifies a disguised
+actor, the trial edits follow that identity back to the earlier lines.
+With no replacement an entrance can still have been the Illusion user. The search
+reads one that way where a stop names it, or once the plain reading has run out
+(`searchReadings`), and goes on from whichever reading got furthest. Nothing changes HP
+on the bench unseen, so a Pokémon that comes back with other HP than it left with asks
+for such a reading from the start (`steadyReadings`). Such a reading
+rebuilds the battle and settles nothing: every spread stays open.
+
+Reg M-D spectators with both teams hidden and no possible disguise also
+try legal whole teams before the closed search. A player's view with one
+hidden team tries the likeliest equipment first, then a few whole teams,
+then takes turns between the search over equipment and the rest of the whole
+teams. A complete replay seeds the same equipment and spread reading.
+Otherwise the original priority pools remain available.
+
 A move's BasePower handler runs inside each guarded EV damage row.
 An unmodelled stat, HP read or extra draw still discards that hit.
 An EV damage reading can reuse a successful accuracy check
@@ -316,211 +275,6 @@ charge during preparation can read the attacker's slot. Any other
 unresolved slot read still drops the proof. No log shows a happiness either: a guess
 takes the one that gives its moves the most power, and a hit by a hidden set that
 goes by it narrows nothing.
-For an exact hit on a supplied team, try the opposing attacker's
-investment with one compatible roll for each earlier hit on the
-same stat. A repeated action in consecutive turns can suggest the same
-repair under a guessed maximum when both parties are hidden.
-When the same move on the same target prints a different animation,
-try each stat Showdown read preparing it, including the target’s.
-An earlier hit may then need investment in place of a guessed item.
-A changed stat announcement can suggest lowering a second
-investment. Even a trial hit that knocks out the recipient can
-suggest an edit for a nonlethal hit.
-When the first of two hits already matches,
-try adjusting a stat Showdown read on the second target first.
-When the earlier hit no longer matches, the search can try another roll
-or change the earlier attacker's investment and item together. These
-trials never narrow the evidence. A repair that reaches later turns can
-use up to one more start's worth of trials.
-On simultaneous switches the outgoing Pokémon of a supplied team gives
-a fixed Speed for the opposite side to fit. The search tries changes to the Pokémon occupying
-those positions when Showdown asked for the choices, including an HP
-change to preserve a previous hit. A change to both outgoing investments
-can require adjusting a third actor to keep an earlier order.
-When a later replacement identifies a disguised
-actor, the trial edits follow that identity back to the earlier lines.
-With no replacement an entrance can still have been the Illusion user. The search
-reads one that way where a stop names it, or once the plain reading has run out
-(`searchReadings`), and goes on from whichever reading got furthest. Nothing changes HP
-on the bench unseen, so a Pokémon that comes back with other HP than it left with asks
-for such a reading from the start (`steadyReading`). Such a reading
-rebuilds the battle and settles nothing: every spread stays open.
-At a hit it can try an item with a different investment in a stat
-Showdown read. It can fit a new Speed investment to the earlier hits
-and try investments giving both actors the same action Speed. If an
-earlier tie disappears, later turns can reuse the old rolls at new indices.
-A missing announcement between actions can
-also lead to another face of an earlier draw in the simulator's trace.
-When an HP display is close the search can also revisit rolls on earlier
-hits to the same recipient, including before a switch.
-Only a fresh simulation can supply a witness.
-In Champions the search can vary the nature and investment of the holder of
-a wrong HP display against its earlier hits.
-It can also ask the VGC inference rounds for
-investments under guessed equipment and, in spectator views, guessed natures.
-Only the proposed spreads and dice go to the validator and replay. No
-conditional ranges are kept.
-Reg M-D spectators with both teams hidden and no possible disguise also
-try legal whole teams before the closed search. A player's view with one
-hidden team tries the likeliest equipment first, then a few whole teams,
-then takes turns between the search over equipment and the rest of the whole
-teams. A complete replay seeds the same equipment and spread reading.
-Otherwise the original priority pools remain available.
-
-An edit can explain one line and undo an earlier one. The search then mends the
-earlier line from the edited team before it drops the edit. It follows such
-edits in a chain, which is how every start begins. A missed hit, drain or recoil
-shows by how much one stat of the attacker or the target is off, by the
-simulator's own stat formula. The two stats are the ones Showdown read for that
-hit; a transformed Pokémon's, its Speed too, are changed on the one it copied. A
-Substitute prints no HP, but whether it held or broke tells which way the hit was
-off, and a hit too small to move the percentage was at most half a point. The
-chain moves that stat within the range the sixteen rolls allow, goes to the hit the edit
-undoes, and mends that one with a stat it has not moved that way yet. Each step
-holds every other stat a move uses at its value, under another nature if the
-budget needs it and with any value of the moved stat the hit allows, with only IVs the validator takes. Where two hits want one stat
-moved both ways, or one is already at the end of its range, the chain tries the
-items Showdown consulted there. Showdown's own damage for that hit, all with the
-same dice, says which of them move it the right way (`itemWeights`), and only
-those get a trial, the nearest first. One that overshoots, or undoes an earlier
-hit, is kept for the stats to bring back. A knockout is told from another
-by how far it went past zero. A hit a Focus Sash, a Sturdy or an Endure held at 1 HP
-counts as the knockout it would have been (`heldHit`), where the replay shows what held it or that Pokémon can have
-nothing else. A confused Pokémon that hurts itself deals and
-takes a hit. Another type of Hidden Power comes with the nearest IVs that leave
-the stats already read alone. Where an edit leaves two actions in the wrong order, it tries
-another Speed for either; where that puts other pairs wrong, it learns each pair
-from the trial that got it wrong and gives all of them Speeds that fit together.
-Two that moved in either order share one Speed. An order is mended this way before
-any item is tried for it. Two that are replaced go by the Speeds of those that left,
-and two that move by those Showdown last sorted them by, after a Mega Evolution too.
-Where new Speeds for both undo an earlier hit, one of them moves alone.
-If the order of two effects makes an earlier hit differ, refit the hits at the new Speeds. An item or an
-ability that turns a wrong line into a wrong order is followed the same way. Where a
-choice nothing showed only moves a wrong order one line on, the Speeds are fitted from
-the trial before that choice as well. A Pokémon dragged out or knocked out before it acted
-had chosen a move that comes later than those it is known by, by the priorities Showdown
-gave the moves still available in that request (`tryLater`), or an attack where a Sucker Punch or an Upper Hand hit it (`tryAttacks`). One that sleep,
-a flinch or its own confusion stopped can have chosen a move of any priority: one of each finds its place (`tryStopped`).
-A flinch no move explains asks for an item or an ability that causes one (`flinches`). A boost
-that goes to the best stat names it: the spread then has to make that one the best
-(`tryBest`). A cure of the whole team prints in the order of the party, which tells how the
-team stood when the battle began (`curedInOrder`). So do the hits of a Gen 3 Beat Up, which are as strong
-as each member's base Attack, one never sent out included (`beatUpOrder`, which only orders guesses): a critical hit is
-scaled first, a knockout says only the least it did, and a hit counts by how exactly its percentage tells it. Where no Speeds give the order shown, an ability that only the guess gave
-someone in it (Unburden) goes first, and then either one, or a third that an earlier order ties them to, tries an item Showdown lets
-change its Speed, with new Speeds for all and the hits before fitted again (`tryPacers`).
-
-A line that is not about HP can still rule a guess out. What an ability tells of the foes' moves names one of them or
-says that none is stronger, so a guess it would have told of goes (`tryForeseen`), a berry that did or did not confuse limits the nature (`tryTaste`), sun or rain that changes a
-Hidden Power tells its type, and the places a spread move reached tell who was immune. A switch that Showdown refuses in the
-trial suspects the ability of whoever stands there, and a Pokémon in disguise is known by its own name in the trial's lines
-as well. A forme that changes on the way out, a cure and what an ability raised belong to the switch. A move a refusal names (`|cant|`) is the first one tried for
-that choice.
-
-How far off an amount is counts only against a line with the same cause: what a Rocky
-Helmet left is no nearer to what recoil should have. HP that two Pokémon share out
-is printed out of both maxima, so the two lines say how many times one is the other.
-Recoil off a knockout, like a drain, is a share of the HP the target had left.
-
-Outside VGC a search that no order gets further starts over (`FRESH_STARTS`), by turns
-from the other opening and from other dice, before it tries more teams from where it stopped:
-every order goes on from the spreads and equipment the first hits suggested, and those
-hang on where it began and on the dice. In EV formats, if another seed stops on exactly the same pair of
-lines without a comparable amount, go straight to the wider search.
-A refused choice still gets every seed.
-
-An amount that follows from the maximum HP alone first tries the maxima that can
-print the most of the percentages shown. What share of a maximum an effect moves,
-or a heal by the Pokémon's own move, is read off the trials' own logs. HP that one Pokémon gave another, or that two
-shared out, follows from either maximum. So does a drain or a recoil once the hit
-itself is right: a few maxima for each side are tried, each with the defences its
-hits used moved the other way. A heal a point off in a percentage can
-also come from the hit before it, and a maximum can move again while its heal
-comes closer. A heal that goes by another Pokémon's stat (Strength Sap) moves that stat.
-
-The census counts spread fitting separately from simulator events. It reports
-annealing steps, constraint scores, roll and HP path queries, and how often
-the final chase reduces the number of constraints left wrong.
-For a single edit the score of a constraint whose stat inputs stay
-the same can be reused. `ENCOREABLE_VERIFY_FITS` scores it again.
-Where the first few steps of a chain do not mend a hit, and before any of them once
-every order has run out, the search solves all hits so far at once (`hit-fit.mjs`). One more play of the trial says which two stats Showdown read for
-each hit. Damage goes by the first over the second, so spreads under which every
-hit can take what its line shows are found without a trial for each. A hit deals one of sixteen amounts and none between them, so
-a spread counts by how many of them fit, cut to whole numbers the way Showdown cut this one (`amountsOf`). Every HP
-printed between two hits narrows what both took, and a drain or a recoil is the same
-hit shown out of another maximum: only rolls of that hit that print both lines count. Under each maximum only some whole numbers of HP print every line between two hits, so what
-a hit can have taken is worked out again for each maximum a spread gives. Each hit can fit by itself where no HP goes through all of them, so the solver follows every whole number from hit to hit (`readHits` gives the `chains`) and counts where none gets to the next line. The solver goes straight from one maximum that prints the most lines to another, also for a Pokémon no hit names, and works a maximum out by the forme that has it in battle (`bodyOf`: a Terapagos has more HP as soon as it enters). The share of a maximum an effect takes is the one
-Showdown asked for before it cut it to a whole number, and Toxic takes a sixteenth that is cut first a number of times; what Leech Seed or a Wish gives can be any amount its giver's maxima allow. A hit on itself in confusion goes by
-the Pokémon's own Attack over its own Defense. What share a printed HP stands for is read off the simulator's
-own display (`printedShares`): Champions rounds a percentage down and marks which side of a half or a fifth it is on, other
-formats round it up. A Substitute bounds the hit it stopped, a delayed hit up to Gen 4 (Doom Desire) goes by the stats
-of the turn its move was used, and of the stats an effect compared (Download) the one it took stays the largest, or becomes it where
-the line shows that it took another. A Wish goes by the maximum of the one that made it, Strength Sap by the Attack it read. An amount that goes by HP and by no stat (Endeavor, what Leech Seed gives) says how
-many times one Pokémon's maximum is another's; the HP Showdown's own damage rule reads tells which. Showdown then plays the answer: a line it still
-gets wrong bounds the hit behind it, or only rules out the same hit again where some of its rolls already fit, since then
-a weaker one can be right as well as a stronger one. The next answer starts from this one, until
-one gets no further; the smallest changes are tried before spreads from anywhere,
-and a maximum that cannot print the HP shown counts against them. The rolls are chosen together too: the fewest changes
-that leave every Pokémon with a whole number of HP that prints all its lines. A roll that also sets a drain or a recoil has
-to suit both Pokémon, and one a play refused is not asked for again.
-When the last hit took what HP was left, the search can change the
-earlier rolls of both Pokémon together to match the share it gave.
-The Speeds stay as they are at first. Where a hit still does not fit, its points can come out of Speed, or go into it, as far as
-every pair that only Speed put in order stays in that order. Where no spreads fit every hit, another item can be missing in the
-hands of a Pokémon that has no part in the missed line: Showdown says how many times larger each item it consulted makes each
-of that Pokémon's hits (`itemTimes`), and only an item under which everything fits is played (`solveSwapped`). Another maximum
-moves every hit on a Pokémon at once, so there the ones that print the most lines are set first and held. An item Showdown
-asked about by its name at the missed line (Heavy-Duty Boots) is tried as well, and the hits before are then solved again without the
-item they were fitted with. The hits of a Beat Up go by the Attack of each party member in turn, so they order a bench that never came in.
-Once every order has run out, and an amount that no hit dealt is still off, the hits are solved again from each of
-the likeliest maxima: a heal cut to a whole number leaves only a few that print every line. What share of a maximum each cause
-takes is learned from the trials, for all Pokémon together and for each alone (Stealth Rock goes by the type). Where one of those asks
-for a hit no spread deals, they are solved once more under another ability, with the item that one needs where it stops sooner, and
-under each item Showdown consulted there that moves it the right way (`solveHolding`). What changes a hit at its end (Life Orb) is asked
-after the line that says how effective it was, and still counts for that hit.
-
-A Speed that puts two actions in order can undo an amount before them: the same
-chain mends that amount and holds the Speed. Where one Speed acts too early and
-another too late, under the item held or one Showdown consulted for Speed, it
-halves the gap; so it does for a third actor the first two leave out of order.
-It also tries each Speed with the actor's other abilities, and fits all Speeds
-again under an ability that upsets the order or an item that only now shows it was
-wrong. An ability or item that puts something else on the same line may have mended
-one of two wrong guesses, so the search tries the other from there, also on a
-bystander whose ability stopped the move. When a Pokémon could
-not move, hit itself or fainted before it acted, its choice was never shown, so
-where its place in the order is wrong a trial walks every choice of that turn,
-also where only an edit put it there; so it does for a move printed without its
-target. A guess for it that fits an earlier turn stays beside the next one. It tries first the choices whose priority and Speed fit that place. Where an
-ability says it drew a move in, the target shown is the last one to try. A line
-`[from]` a move that brings queued ones forward (Round, the pledges) is still its
-user's own choice. A move
-that needs no target but names another one than the replay has that die drawn
-again, and after several Speeds were put in order at once so has any other line
-that isn't the next actor's. A choice Showdown refuses is mended before anything else, one slot at a
-time. An unwanted secondary can hide that the wrong Pokémon acts next, or what an item
-or ability did: the trial reports the line behind it.
-
-A guess can sit where nothing points at it: an item given for an earlier hit
-that now announces itself, keeps a move from being chosen, lets entry damage or
-a secondary effect through or fails to make a field effect last, or the ability that stops a move.
-The search asks which ability or item Showdown consulted there, changes that,
-and the chain refits the hit it had been guessed for. In place of an item that
-announces itself it first tries those that change that hit the same way. An item
-that keeps an effect away can uncover an ability of the same holder, and that is
-followed at once, as is a second effect that also ended too early. An ability a
-transformed Pokémon shows is the one it copied. Where a move goes by the order of its
-user's moves (Conversion) or its happiness, the search tries another first move, or
-the other end of the happiness. Where
-Download tells two defences apart, both stay as set while the chain mends the
-hit before it.
-
-An edit can add a die early or take one away, which gives every later die
-another number: the trial moves them along and plays again. A duration drawn
-earlier that comes out another length is drawn again. After every order of the search has run once, it goes on from the best
-team with wider limits for as long as that reaches later turns.
 
 `npm run crawl -- --history --until <UTC> --out <dir> --from <dirs>` walks all
 eight ladders and Reg M-D including Bo3, each to an empty public search page.
