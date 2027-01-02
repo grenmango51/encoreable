@@ -1321,7 +1321,9 @@ async function barredMoves(validator, trial, { s, i, items: free }, turn, moves)
     const { makeRequest } = b;
     b.makeRequest = function (...args) {
       const mon = !barred && this.turn === turn && this.getAllActive().find(x => x.set === this.sides[s].team[i]);
-      if (mon) barred = withEach(this, mon, names, () => {
+      // Keep the starting item in the proposed team. The first
+      // probe needs the item this Pokémon actually holds now.
+      if (mon) barred = withEach(this, mon, names.with(0, mon.item), () => {
         const { moveSlots } = mon;
         mon.moveSlots = moves.map(name => ({ ...dex.moves.get(name), move: name, pp: 1, ...moveSlots.find(x => x.id === toID(name)), disabled: false }));
         try {
