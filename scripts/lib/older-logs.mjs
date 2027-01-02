@@ -1232,7 +1232,8 @@ export function delayedOrder(header, lines) {
   const singles = header.includes('|gametype|singles');
   const grouped = stamp * 1000 >= SLOT_ORDER;
   const immediate = !heals && stamp * 1000 < Date.UTC(2025, 4, 15, 18, 39, 46);
-  if (!(stamp > 0) || grouped && (heals || !singles && !immediate || stamp * 1000 >= STIRRED)) return;
+  const lateCopy = stamp * 1000 < Date.UTC(2025, 4, 25, 19, 57, 58);
+  if (!(stamp > 0) || grouped && (heals || !singles && !lateCopy || stamp * 1000 >= STIRRED)) return;
   // Before 3db46c58e a cure or ejection could interrupt the move
   // while a copy waited. Today both wait for AfterMove. Only trade
   // adjacent items, each with all its own announcements.
@@ -1260,9 +1261,19 @@ export function delayedOrder(header, lines) {
     if (!who || !Dex.moves.get(move).flags.futuremove) return;
     if (lines[i + 1] === `|-immune|${who}`) return { who, end: i + 2 };
     let end = from(lines, i + 1, line => /^\|-(?:resisted|supereffective|crit)\|/.test(line) && line.split('|')[2] === who);
-    if (lines[end] === `|-activate|${who}|move: Substitute|[damage]`) return { who, end: end + 1 };
-    if (!lines[end]?.startsWith(`|-damage|${who}|`) || lines[end].includes('|[from]')) return;
-    return { who, end: afterFaint(end + 1, who) };
+    const sub = lines[end] === `|-activate|${who}|move: Substitute|[damage]` || lines[end] === `|-end|${who}|Substitute`;
+    if (!sub && (!lines[end]?.startsWith(`|-damage|${who}|`) || lines[end].includes('|[from]'))) return;
+    // A hit can announce the target's ability and consume its item
+    // before the other slot resolves, even behind a substitute.
+    const event = sub ? 'onAfterSubDamage' : 'onDamagingHit';
+    end = from(lines, end + 1, line => {
+      const [, kind, holder, name, attack, source] = line.split('|');
+      if (holder !== who) return false;
+      if (kind === '-enditem') return !attack && Dex.items.get(name)[event];
+      return kind === '-start' && attack === move && source?.startsWith('[from] ability: ') &&
+        Dex.abilities.get(source.slice('[from] ability: '.length))[event];
+    });
+    return { who, end: afterFaint(end, who) };
   }
   const pairs = [];
   let hitEnd, restarted = false;
@@ -1305,17 +1316,21 @@ export function delayedOrder(header, lines) {
     // Terastallization waited until the first move ended. Never move
     // it past another boost, and require Showdown to print the same copy.
     if (grouped) {
-      if (!singles || stamp * 1000 >= Date.UTC(2025, 4, 25, 19, 57, 58)) continue;
-      const [, foe] = /^\|-terastallize\|(p[12]a: [^|]+)\|/.exec(lines[i]) || [];
+      if (!lateCopy) continue;
+      const [, foe] = /^\|-terastallize\|(p[12][ab]: [^|]+)\|/.exec(lines[i]) || [];
       if (!foe) continue;
       const boost = from(lines, i + 1, l => l.startsWith(`|detailschange|${foe}|`) || l.startsWith(`|-ability|${foe}|`));
       const [, kind, who, stat, amount] = lines[boost]?.split('|') || [];
-      const move = boost + 1, holder = lines[move]?.split('|')[2];
-      if (kind !== '-boost' || who !== foe || !holder || holder[1] === foe[1] || !lines[move].startsWith('|move|')) continue;
+      if (kind !== '-boost' || who !== foe) continue;
+      // Either partner can hold the item. The other side can also
+      // Terastallize before the first move, without a second boost.
+      const start = boost + 1;
+      const move = start + Number(lines[start]?.startsWith('|-terastallize|'));
+      if (!lines[move]?.startsWith('|move|')) continue;
       const used = from(lines, move + 1, l => /^\|-(?:supereffective|resisted|crit|damage|start|status|miss)\|/.test(l));
-      const item = lines[used]?.split('|')[3];
-      if (lines[used] === `|-enditem|${holder}|${item}` && Dex.items.get(item).onAnyAfterTerastallization &&
-          lines[used + 1] === `|-boost|${holder}|${stat}|${amount}|[from] item: ${item}`) pairs.push([move, used, used + 2]);
+      const [, holder, item] = usedOnBoost(lines[used]) || [];
+      if (holder && holder[1] !== foe[1] && Dex.items.get(item).onAnyAfterTerastallization &&
+          lines[used + 1] === `|-boost|${holder}|${stat}|${amount}|[from] item: ${item}`) pairs.push([start, used, used + 2]);
       continue;
     }
     if (heals ? !lines[i].startsWith('|-heal|') : !/^\|-(?:end|hint)\|/.test(lines[i])) continue;
