@@ -3946,6 +3946,8 @@ function scoreOf(run, t) {
     if (crossActorMove && i === 4) continue;
     if (want[i] === got[i]) shared++;
   }
+  // One that fails names no target, and can still have been aimed right. One that names another was not.
+  if (sameMoveHead(wantText, gotText) && want[4] && got[4] && want[4] !== got[4]) shared = fields - 1;
   // Two misses of one spread move are two draws: each target right is closer.
   const [here, there] = [want, got].map(line => /^\[spread\] (.*)$/.exec(line[fields] ?? '')?.[1].split(',').filter(Boolean));
   if (here && there) {
