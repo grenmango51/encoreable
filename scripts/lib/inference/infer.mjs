@@ -4802,12 +4802,26 @@ async function inferClosed(options) {
           return classes.filter(c => covered.has(c.items[0]));
         };
         const unfinishedOf = [...unfinished];
+        // A holder keeps what any of its classes leaves.
+        const cover = (pid) => {
+          const classes = equipClasses.get(pid) || [], base = prunedBaseKn.get(pid);
+          if (!classes.length) return false;
+          const union = cloneOneKn(classes[0].knowledge);
+          for (const c of classes.slice(1)) uniteKnowledge(union, c.knowledge);
+          tighten(union);
+          const bound = clampTo(union, base);
+          if (spreadsLeft(bound) >= spreadsLeft(base)) return false;
+          prunedBaseKn.set(pid, bound);
+          const narrow = byClassKnowledge(kn => clampTo(kn, bound));
+          for (const c of classes) c.knowledge = narrow(c.knowledge);
+          return true;
+        };
         // Each group was read on the rebuild, with the item it holds there among its own. Where that one takes part in
         // a hit it leaves a group more than its own items do. So the widest is read again without it, the one of them
         // that does the least in its place, for as long as that tells more.
         const readWithoutHeld = async () => {
           for (const { s, i, pid, abilities } of unfinishedOf) {
-            const held = bestSets[s][i].item || '', before = spreadsLeft(prunedBaseKn.get(pid)), gone = new Set(), read = new Set();
+            const held = bestSets[s][i].item || '', gone = new Set(), read = new Set();
             classesOf(pid, [held]);
             while (withinGroups()) {
               const classes = equipClasses.get(pid) || [], volume = byClassKnowledge(kn => spreadsLeft(kn));
@@ -4832,45 +4846,58 @@ async function inferClosed(options) {
               for (const c of own) read.add(c.knowledge = narrow(c.knowledge));
               if (Math.max(...own.map(c => volume(c.knowledge))) >= most) break;
             }
-            const classes = equipClasses.get(pid) || [];
-            if (!classes.length) continue;
-            if (gone.size) survivingItems.set(pid, survivingItems.get(pid).filter(name => !gone.has(name)));
-            const union = cloneOneKn(classes[0].knowledge);
-            for (const c of classes.slice(1)) uniteKnowledge(union, c.knowledge);
-            tighten(union);
-            const bound = clampTo(union, prunedBaseKn.get(pid));
-            if (spreadsLeft(bound) >= before) continue;
-            prunedBaseKn.set(pid, bound);
-            const narrow = byClassKnowledge(kn => clampTo(kn, bound));
-            for (const c of classes) c.knowledge = narrow(c.knowledge);
-            count('closed holders narrowed without the item of the rebuild');
+            if (gone.size && equipClasses.get(pid).length) survivingItems.set(pid, survivingItems.get(pid).filter(name => !gone.has(name)));
+            if (cover(pid)) count('closed holders narrowed without the item of the rebuild');
           }
-          applyItemCuts();
         };
-        let again = !!channel;
-        // A holder is as wide as the widest of its groups. With events to spare after all that, this one is split
-        // on for as long as its halves come out narrower: each group is also read with the item of the rebuild.
-        const halved = channel ? unfinished.map(t => ({ ...t, widest: Infinity })) : [];
-        const halve = ({ widest, ...task }) => {
-          const classes = equipClasses.get(task.pid) || [], volume = byClassKnowledge(kn => spreadsLeft(kn));
-          const most = Math.max(0, ...classes.map(c => volume(c.knowledge))), others = classes.filter(c => volume(c.knowledge) < most);
-          const pool = [...new Set(classes.filter(c => !others.includes(c)).flatMap(c => c.items))];
-          if (most >= widest || pool.length < 2) return null;
-          const union = others.length ? cloneOneKn(others[0].knowledge) : undefined;
-          for (const c of others.slice(1)) uniteKnowledge(union, c.knowledge);
-          return { ...task, groups: split(pool), union, widest: most };
-        };
-        targets: while (withinGroups() && (agenda.length || refine.length || extra.length || unfinished.length || again || halved.length)) {
-          if (again && !agenda.length && !refine.length && !extra.length && !unfinished.length) {
-            again = false;
-            await readWithoutHeld();
-            continue;
+        // One odd item leaves the group it is in as wide as it is by itself, and then the half with it as well. So the
+        // group that adds most to its holder is halved until that item is alone or neither half tells more.
+        const splitOn = async () => {
+          for (const { s, i, pid, abilities } of unfinishedOf) {
+            const last = refBase.moveInfoByPid.get(pid)?.lastTurn ?? Infinity, settled = new Set();
+            while (withinGroups()) {
+              const classes = equipClasses.get(pid) || [], kinds = [];
+              for (const c of classes) {
+                const alike = kinds.find(kn => sameClassKnowledge(kn, c.knowledge));
+                if (alike) c.knowledge = alike;
+                else kinds.push(c.knowledge);
+              }
+              const without = kn => kinds.reduce((sum, other) => {
+                if (other === kn) return sum;
+                if (!sum) return cloneOneKn(other);
+                uniteKnowledge(sum, other);
+                return sum;
+              }, null);
+              const all = without(null), added = kn => (kinds.length > 1 ? spreadsLeft(all) - spreadsLeft(without(kn)) : Infinity);
+              const most = kinds.filter(kn => !settled.has(kn)).map(kn => ({ kn, adds: added(kn) })).filter(x => x.adds > 0).reduce((a, b) => (a && a.adds >= b.adds ? a : b), null);
+              if (!most) break;
+              const wide = spreadsLeft(most.kn), pool = [...new Set(classes.filter(c => c.knowledge === most.kn).flatMap(c => c.items))];
+              let told = false;
+              for (const half of pool.length > 1 ? split(pool) : []) {
+                if (!withinGroups()) break;
+                const { empty, focusKn } = await settleClosedFocus({
+                  inputLog: best.built.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn, focusId: pid, cache: cacheFor(best.built.inputLog), simCache, disguiseCandidates,
+                  deadline, eventDeadline: until, hidden: { ...finalHidden, [pid]: { items: [...new Set([bestSets[s][i].item || '', ...half.pool])], abilities } },
+                  focusSet: focusSetFor(pid), beforeTurn: last + 1 < full ? last + 1 : Infinity, ...QUICK_READ,
+                });
+                count('closed item groups split on');
+                if (empty || !focusKn) continue;
+                const both = clampTo(focusKn, most.kn);
+                if (spreadsLeft(both) >= wide) continue;
+                told = true;
+                for (const c of classesOf(pid, half.pool)) if (c.knowledge === most.kn) c.knowledge = both;
+              }
+              if (!told) settled.add(most.kn);
+            }
+            if (cover(pid)) count('closed holders narrowed by splitting on');
           }
+        };
+        targets: while (withinGroups() && (agenda.length || refine.length || extra.length || unfinished.length)) {
           // A holder can enter and leave without taking or dealing a
           // hit. Finish the covers with damage evidence first, including
           // any groups that need another split.
           const hit = agenda.findIndex(t => best.hitPartners?.get(t.pid)?.length);
-          const task = agenda.length ? agenda.splice(Math.max(0, hit), 1)[0] : refine.shift() || extra.shift() || (unfinished.length ? finish(unfinished.shift(), !!channel) : halve(halved.shift()));
+          const task = agenda.length ? agenda.splice(Math.max(0, hit), 1)[0] : refine.shift() || extra.shift() || finish(unfinished.shift(), !!channel);
           if (!task) continue;
           const { s, i, pid, abilities, groups } = task;
           const base = prunedBaseKn.get(pid);
@@ -4927,7 +4954,7 @@ async function inferClosed(options) {
               // unread. If even after splitting the remaining work has
               // halved, try to finish it now. Otherwise let the other
               // holders go first. Only the entire cover can narrow.
-              if (pool?.length > 1 && !task.widest) {
+              if (pool?.length > 1) {
                 count('closed item groups split');
                 groups.unshift(...split(pool));
                 task.union = union;
@@ -4962,18 +4989,13 @@ async function inferClosed(options) {
             else if (keep) uniteKnowledge(next.union, keep);
           }
           if (!union) continue;
-          if (task.widest) {
-            count('closed item groups split on');
-            halved.push(task);
-            delete next.union;
-          }
           tighten(union);
           const bound = clampTo(union, base), remaining = spreadsLeft(bound);
           if (remaining >= before) {
             // A split can leave one or two items accounting for most
             // of the uncertainty. Read those with fixed items, keeping
             // every other class in the cover, including unread ones.
-            if (task.retry && !task.widest && next.left * 2 >= before && withinGroups()) {
+            if (task.retry && next.left * 2 >= before && withinGroups()) {
               const last = finish(task);
               if (last) extra.push(last);
             }
@@ -4988,6 +5010,11 @@ async function inferClosed(options) {
             // Spend spare reads only after the broad covers finish.
             (task.retry || next.left * 2 < before ? extra : refine).push(next);
           }
+        }
+        if (channel) {
+          await readWithoutHeld();
+          await splitOn();
+          applyItemCuts();
         }
         count('closed grouped item reads events', eventsNow() - groupEvents);
       }
