@@ -427,6 +427,22 @@ export function hypotheses({ formatid, known, sets, observed, battleDate, pin, p
     if (!given.has(key)) given.set(key, ivsLeftOpen(current, set, training.ivCap));
     return given.get(key) ? { ...set, ivs: { ...given.get(key) } } : set;
   };
+  // Each of several low IVs can be legal alone and not beside the others: Showdown wants a number of perfect ones
+  // of some Pokemon, more with a move of the first games. How many stats can go below what the set has, up to `most`.
+  const together = new Map();
+  training.lowerable = (set, most) => {
+    const key = JSON.stringify([set.species, set.ability, set.moves, set.hpType, set.ivs, most]);
+    if (!together.has(key)) {
+      const ivs = TeamValidator.fillStats(set.ivs || null, training.ivCap);
+      const low = STAT_IDS.map(stat => [stat, ivsOf(set, stat, true)[0]]).filter(([stat, iv]) => iv < ivs[stat]);
+      const legal = n => legalSet(current, { ...set, ivs: { ...ivs, ...Object.fromEntries(low.slice(0, n)) } });
+      let n = most;
+      // One refused whatever its IVs are tells nothing of them.
+      if (!legal(n) && legal(0)) while (--n > 1 && !legal(n));
+      together.set(key, n);
+    }
+    return together.get(key);
+  };
   const old = usage && usage.format !== baseFormat(formatid) ? TeamValidator.get(usage.format) : null;
   const slots = [];
   const clause = current.ruleTable.has('itemclause') && dex.formats.get('itemclause').onValidateTeam;

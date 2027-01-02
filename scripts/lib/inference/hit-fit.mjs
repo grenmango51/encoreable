@@ -62,7 +62,7 @@ function sharing(line, dex) {
   });
 }
 
-// Showdown wants three perfect IVs of most legendary Pokemon.
+// Showdown wants three perfect IVs of most legendary Pokemon, and more of some sets (`training.lowerable`).
 const MOST_LOWERED = 3;
 // How many spreads near one that fits every hit are asked whether rolls lead through them all, and how far off they are.
 const MOST_ASKED = 400, MOST_OFF = 16;
@@ -1888,7 +1888,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
           excess -= take;
         }
       }
-      states.set(slot, { slot, set, given, own, held, locked, least, first, evs, nature: own, legal, tables: new Map(), hits: [], chains: [],
+      const most = Math.max(least && training.lowerable?.(set, MOST_LOWERED) || MOST_LOWERED, lowered(first));
+      states.set(slot, { slot, set, given, own, held, locked, least, most, first, evs, nature: own, legal, tables: new Map(), hits: [], chains: [],
         worn: 0, gear: [null, ...!locked && gear?.get(slot) || []],
         natures: fixed(slot) ? [own] : [...kinds.values()].filter(kind => (paces || kind.signs.spe === own.signs.spe) && (tastes?.get(slot)?.has(kind.name) ?? true)) });
     }
@@ -2708,7 +2709,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
       next[from] -= take;
       excess -= take;
     }
-    return excess > 0 || lowered(next) > Math.max(MOST_LOWERED, lowered(first)) ? null : next;
+    return excess > 0 || lowered(next) > state.most ? null : next;
   };
   const anywhere = (least = 0) => (least && random() < 0.1 ? -Math.ceil(random() * -least / step) : Math.floor(random() * (cap / step + 1))) * step;
   // The investment that brings a stat nearest to this many times what it is, as a logarithm.
@@ -2744,7 +2745,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
       next[s] -= take;
       excess -= take;
     }
-    return excess > 0 || lowered(next) > Math.max(MOST_LOWERED, lowered(state.first)) ? null : next;
+    return excess > 0 || lowered(next) > state.most ? null : next;
   };
   // The accepted score still holds if a single edit leaves every
   // table input unchanged. A dependent roll includes the earlier
