@@ -108,6 +108,16 @@ const BATTLES = [
   { why: 'One that held on at 1 HP has that, also where the recoil knocks the other out', formatid: 'gen9ou', choices: [['move 1', 'move 1'], ['move 2', 'move 1'], ['', 'switch 2'], ['move 1', 'move 1']],
     teams: [[{ species: 'Blissey', ability: 'Natural Cure', item: 'Leftovers', evs: { def: 252 }, moves: ['Seismic Toss', 'Endure'] }],
       [{ species: 'Staraptor', ability: 'Intimidate', evs: { atk: 252 }, moves: ['Brave Bird'] }, { species: 'Umbreon', ability: 'Inner Focus', moves: ['Swift'] }]] },
+  { why: 'One that had no reason to eat before its recoil says nothing of who was asked first', formatid: 'gen9ou', choices: [['move 1', 'move 1'], ['move 2', 'move 1']],
+    teams: [[{ species: 'Staraptor', ability: 'Intimidate', item: 'Sitrus Berry', evs: { atk: 252 }, moves: ['Substitute', 'Brave Bird'] }], [{ species: 'Snorlax', ability: 'Thick Fat', item: 'Sitrus Berry', moves: ['Amnesia'] }]] },
+  { why: 'One with nothing to give was asked before the one that gave', formatid: 'gen9doublesou', choices: [['move 1, move 1', 'move 1, move 1']],
+    teams: [[{ species: 'Delphox', ability: 'Magician', moves: ['Dazzling Gleam'] }, { species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }],
+      [{ species: 'Umbreon', ability: 'Inner Focus', evs: { hp: 252, spe: 252 }, moves: ['Calm Mind'] }, { species: 'Snorlax', ability: 'Thick Fat', item: 'Leftovers', evs: { hp: 252 }, moves: ['Curse'] }]] },
+  { why: 'Nor does one give what nobody can take', formatid: 'gen9championsdoublesou', full: true, choices: [['move 1, move 1', 'move 1, move 1']],
+    teams: [[{ species: 'Delphox', ability: 'Magician', evs: { hp: 32 }, moves: ['Dazzling Gleam'] }, { species: 'Milotic', ability: 'Marvel Scale', evs: { hp: 32 }, moves: ['Recover'] }],
+      [{ species: 'Kangaskhan', ability: 'Scrappy', item: 'Kangaskhanite', evs: { hp: 32, spe: 32 }, moves: ['Sunny Day'] }, { species: 'Snorlax', ability: 'Thick Fat', item: 'Leftovers', evs: { hp: 32 }, moves: ['Curse'] }]] },
+  { why: 'Of two that become one another the line of each names both', formatid: 'gen9ou', choices: [['move 1', 'move 1']],
+    teams: [[{ species: 'Ditto', ability: 'Imposter', item: 'Choice Scarf', moves: ['Transform'] }], [{ species: 'Ditto', ability: 'Imposter', item: 'Life Orb', moves: ['Transform'] }]] },
 ];
 
 export default async ({ played, bench, heldTo, refused }) => {

@@ -311,12 +311,19 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
     // Where both it names have that effect, either can have done it to the other (Frisk). A status that is cured did not do that.
     const unsaid = (line, by) => by?.effect?.effectType === 'Status' && line.startsWith('|-curestatus|') ||
       by && by.effect?.name === causeOf(line) && [/^\|[^|]*\|([^|]*)/, /\|\[of\] ([^|]*)/].map(whose => whose.exec(line)?.[1]).every((name, i, two) => name !== two[1 - i] && list.some(y => y.effect === by.effect && `${holderOf(y)}` === name));
-    const first = (mon, name, by) => { const at = name ? lines.findIndex(line => about(line, mon, by) && says(line, name) && !unsaid(line, by)) : -1; return at < 0 ? Infinity : at; };
+    // Nor is it the one that another with that effect did it to (Imposter).
+    const undergone = (line, mon, by) => by && !line.includes('|[of] ') && line.split('|')[2] !== `${mon}` && list.some(y => y !== by && y.effect === by.effect && `${holderOf(y)}` === line.split('|')[2]);
+    const first = (mon, name, by) => { const at = name ? lines.findIndex(line => about(line, mon, by) && says(line, name) && !unsaid(line, by) && !undergone(line, mon, by)) : -1; return at < 0 ? Infinity : at; };
     if (comparator || list.every(x => x.getAbility)) {
       if (list.some(mon => first(mon, this.effect?.name) < Infinity)) {
         // Where one gives to somebody else nobody was asked before.
-        const gives = !comparator && !each && lines.some(line => line.includes(this.effect.name) && /^\|[^|]*\|p[12][a-d]?: /.test(line) && outside(line));
-        place(list, () => true, mon => first(mon, this.effect.name), () => (gives ? lines.length : Infinity));
+        const gives = !comparator && !each && lines.find(line => line.includes(this.effect.name) && /^\|[^|]*\|p[12][a-d]?: /.test(line) && outside(line));
+        // Save one that had no item to take (Magician), or one that nobody can take.
+        const taken = mon => {
+          const at = this.log.length, item = mon.getItem(), asks = [[item, mon.itemState], [mon.getAbility(), mon.abilityState]];
+          try { return item.exists && asks.every(([effect, state]) => singleEvent.call(this, 'TakeItem', effect, state, mon, this.event?.target, null, item) !== false); } finally { this.log.length = at; }
+        };
+        place(list, () => true, mon => first(mon, this.effect.name), mon => (gives && (!gives.startsWith('|-item|') || taken(mon)) ? lines.length : Infinity));
         return;
       }
       // Where what happens to all prints nothing of its own, what each of them has can answer it at once: an event
@@ -332,7 +339,8 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
       const own = mon => {
         const all = names(mon), at = lines.findIndex(line => [`|${mon}|`, `|[of] ${mon}|`].some(whose => `${line}|`.includes(whose)) && (all.some(name => line.includes(name) && (causeOf(line) ?? name) === name) || all.length && /^\|(?:detailschange|-formechange)\|/.test(line)));
         // Once something else it has printed a line, which has no answer to this, this is over (a Booster Energy behind a Terrain).
-        const over = each && lines.slice(0, at).some(line => about(line, mon) && has(mon).some(x => x?.name && !answers(x) && says(line, x.name)));
+        // Nor was there anything to answer yet where something else befell it first (a berry behind a recoil).
+        const over = each && lines.slice(0, at).some(line => about(line, mon) && (each === 'Update' || has(mon).some(x => x?.name && !answers(x) && says(line, x.name))));
         return at < 0 || over ? Infinity : at;
       };
       // Everybody is asked for an update after almost anything, so there it takes two in a row.
