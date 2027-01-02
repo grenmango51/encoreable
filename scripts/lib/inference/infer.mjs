@@ -3911,7 +3911,7 @@ async function inferClosed(options) {
     const kept = [...holders];
     const keep = team.slice();
     const clashing = [];
-    for (const slot of [...slots.filter(played), ...slots.filter(slot => !played(slot))]) {
+    for (const slot of slots) {
       const set = team[slot.i];
       if (itemClauseProblems(formatid, [...kept, set])?.length) clashing.push(slot);
       else kept.push(set);
