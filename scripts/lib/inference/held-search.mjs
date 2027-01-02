@@ -618,12 +618,26 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       // The later such a line the more of the replay agrees with it.
       return [...made, ...parting.filter(x => x.chance), ...parting.filter(x => !x.chance).sort((a, b) => b.at - a.at).slice(0, 6)];
     };
+    // Another hidden choice (party order or Z-Move base) can change
+    // either the spread fit itself or the rolls that remain after it.
+    async function* alternatives(trial) {
+      for (const picks of trial.built.report.alike || []) {
+        if (done()) return;
+        const again = await play(trial.sets, { ...trial, built: choosing(trial.built, picks) }, { hold: true, again: true });
+        if (again && !beyond(trial.score, again.score)) yield again;
+      }
+    }
     let real, trial = start;
     try {
       for (let round = 0; round < 6 && !done(); round++) {
         const end = endOf(trial);
         const reading = async trial => { const hits = await read(trial, end); await taste(trial, hits.tasted); return { trial, hits, patches: fit(hits, trial.sets) }; };
         let now = await reading(trial), least = now, astray = 0;
+        if (now.patches.unfit) for await (const again of alternatives(trial)) {
+          const next = await reading(again);
+          if (farOff(next.patches) < farOff(least.patches)) least = now = next;
+          if (!now.patches.unfit) break;
+        }
         const open = [], met = new Set([toldBy(now.patches)]);
         for (let more = 0; more < 6 && amiss(now.patches) && !done(); more++) {
           for (const other of await otherwise(now.trial, now.hits, now.patches, end)) open.push({ from: now.trial, than: now.patches, ...other });
@@ -657,12 +671,9 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         const torn = trial.built.pins && !amiss(patches);
         const leads = patches => rolled({ trial, hits, patches }).stop;
         for (const way of torn ? [[true, 1], [false, 1]] : []) if (!rolls) other({ trial, hits, patches: fit(hits, trial.sets, [way], undefined, leads) });
-        // So can a party in another order, where a move went by the one it stands in (Beat Up), or the other move that
-        // becomes the same Z-Move.
-        for (const picks of torn && trial.built.report.alike || []) {
-          if (rolls || done()) break;
-          const again = await play(trial.sets, { ...trial, built: choosing(trial.built, picks) }, { hold: true, again: true });
-          if (again && !beyond(trial.score, again.score)) other(await reading(again));
+        if (torn && !rolls) for await (const again of alternatives(trial)) {
+          other(await reading(again));
+          if (rolls) break;
         }
         const { pins } = trial.built, from = rolls ? { ...trial, built: { ...trial.built, pins: withRolls(pins, rolls) } } : trial;
         const played = await play(sets, from, { again: true });

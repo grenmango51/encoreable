@@ -25,6 +25,15 @@ export default async ({ played, readOff, searchReplay }) => {
   const { built: replay } = await searchReplay({ ...short, known: [true, true], maxTrials: 16 });
   assert(replay.report.complete, JSON.stringify(replay.report.diffs[0]));
 
+  // With the weak attacker listed first on the bench, no spread can
+  // explain even the measured hit until the order changes.
+  const [lead, strong, third, weak, ...rest] = short.sets[0];
+  const early = played(short.formatid, [[lead, weak, strong, third, ...rest], short.sets[1]],
+    ['team 136425', 'team 1'], [['move 2', 'move 2'], ['move 1', 'move 1']], 0);
+  for (const mon of early.sets[0]) Object.assign(mon, { nature: null, level: 100, boxes: { item: 'read', ability: 'read' } });
+  const result = await searchReplay({ ...early, known: [false, true], maxTrials: 20 });
+  assert(result.built.report.complete, JSON.stringify(result.built.report.diffs[0]));
+
   const same = played('gen3ou', [
     [{ species: 'Dugtrio', ability: 'Arena Trap', moves: ['Beat Up'] },
       { species: 'Heracross', ability: 'Swarm', moves: ['Protect'] },
