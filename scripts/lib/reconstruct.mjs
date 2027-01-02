@@ -1310,12 +1310,7 @@ function previewOrders(bench, team, leads, sideId, state, beatUps) {
       for (const full of permutations([...known, ...chosen, ...last])) addOrder(full, chosen, []);
     }
   }
-  // So does a cure of the whole team, which names them in the order they stand in.
-  if (options.length > 1 && cures) {
-    const fits = opt => curedInOrder([...front, ...opt.back, ...opt.ends].map(at => bench[at]), state.unmaskedLines, sideId);
-    options.sort((a, b) => Number(fits(b)) - Number(fits(a)));
-  }
-  // And the hits of a Beat Up, each as strong as the one it goes by.
+  // The hits of a Beat Up tell it too, each as strong as the one it goes by.
   const hits = options.length > 1 && partyHits && beatUps();
   if (hits) {
     const { strengths, scale, screen } = hits;
@@ -1324,6 +1319,11 @@ function previewOrders(bench, team, leads, sideId, state, beatUps) {
       return [opt, beatUpOff(order.map(at => bench[at]), order.map(at => strengths[at]), state.unmaskedLines, sideId, scale, screen)];
     }));
     options.sort((a, b) => off.get(a) - off.get(b));
+  }
+  // So does a cure of the whole team, which names them in the order they stand in. Nothing in that is an estimate.
+  if (options.length > 1 && cures) {
+    const fits = opt => curedInOrder([...front, ...opt.back, ...opt.ends].map(at => bench[at]), state.unmaskedLines, sideId);
+    options.sort((a, b) => Number(fits(b)) - Number(fits(a)));
   }
   // Prefer a party that can show the later disguises. The hit
   // estimates still order the parties within each group.
