@@ -5546,10 +5546,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const set = best.sets[slot.s][slot.i], own = required(slot), others = set.moves.filter(m => !own.includes(m)).slice(0, 3 - own.length);
         const fits = [...replayMovePool(dex, formatid, dex.species.get(set.species).id)].map(id => dex.moves.get(id))
           .filter(move => !set.moves.includes(move.name) && told(move.name) && (!named || move.id === named));
+        const tied = d.turn === 0 && isLater(d) ? [] : null;
         for (const move of fits.slice(0, 4)) {
-          if (await tryChange(slot, { moves: [...own, ...others, move.name] })) return true;
+          if (await tryChange(slot, { moves: [...own, ...others, move.name] }, best, null, tied)) return true;
           if (named && others.length && await tryChange(slot, { moves: [...own, move.name] })) return true;
         }
+        // Restoring a warning can leave it behind another lead's
+        // announcement. Keep a triggering move while ordering them.
+        if (tied?.length && await tryOrder(tied[0])) return true;
       }
       return false;
     };
@@ -7375,6 +7379,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (ability && identName(String(other.actual).split('|')[2] || '') === slot.name && await tryForeseen(trial, base)) return true;
         if (other.turn !== diff.turn || other.index !== diff.index || other.actual === actual) continue;
         if (base === best) noteTurned(slot, trial, { [field]: value });
+        // Silencing a guessed ability can leave both real lead
+        // announcements present, in the opposite order.
+        if (ability && other.turn === 0 && isLater(other) && await tryOrder(trial)) return true;
         // Removing the announcement can expose another entrant's hazard on the same line.
         if (base === best && ability && level(trial.score, best.score) && await trySparing(trial)) return true;
         if (await tryAnnouncement(trial, new Set([...changed, `${slot.side}:${slot.i}:${field}`]), undone)) return true;
