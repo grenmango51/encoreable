@@ -649,12 +649,12 @@ export function offering(again, inputs, wants) {
  *  - two that each do the same hide one another, and what a die did can have been prevented
  *    whichever way it came out: take away both.
  */
-export function explaining(again, inputs, { most = 400, share = 200, deep = 3, wide = 6 } = {}) {
+export function explaining(again, inputs, { most = 400, share = 200, deep = 3, wide = 6, cause } = {}) {
   const { start, wanted } = again, line = wanted[start.at] ?? '', isAct = line => /^\|(?:move|switch|cant)\|/.test(line), acts = isAct(line) && again.whose(line.split('|')[2]);
   const [side, i] = acts ? acts.split(':') : [], actor = acts && { side, i: Number(i) };
   const aboutOf = line => (line?.match(/p[12][a-d]?: [^|]+/g) || []).map(again.whose);
   const found = [], near = [], sooner = [], lost = [], met = new Set([start.line]), refused = new Map(), silent = new Map(), idle = [], likewise = new Map();
-  let first = actor ? [{ ...actor, field: 'next' }] : [], plays = 0, limit = most;
+  let first = cause ? cause.changes : actor ? [{ ...actor, field: 'next' }] : [], plays = 0, limit = most;
   const kindOf = line => line?.split('|')[1], stopped = /^\|cant\|[^|]*\|[^|]*\|([^|]+)/.exec(line)?.[1];
   // How much of the wanted line this is, where the same one does the same, and of whom it reaches how many.
   const reached = line => /\[spread\] ?([^|]*)/.exec(line)?.[1].split(',').filter(Boolean) ?? [];
@@ -671,7 +671,7 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
     const play = other => { plays++; reads.length = 0; return again.play([...first, ...changes], step, other, (pid, event) => reads.push({ pid, event, step })); };
     let best = null;
     // Two dice can both show in the line that is wanted (whom a move is aimed at, and whom it misses): one that brings it nearer stays.
-    const ways = [known || {}], like = [0];
+    const ways = [known || cause?.other || {}], like = [0];
     for (let k = 0; k < ways.length && plays < limit; k++) {
       const to = play(ways[k]);
       if (!to) break;
@@ -721,9 +721,11 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
       if (!did && alone && changes[0].field === 'die') idle.push({ changes, step });
       return;
     }
-    if (seen === met && changes.length === 1) likewise.set(to.line, [...likewise.get(to.line) || [], { changes, step }]);
-    if (seen.has(to.line)) return;
-    seen.add(to.line);
+    // The same line on the way there is another one.
+    const shows = to.at === start.at ? to.line : `${to.at} ${to.line}`;
+    if (seen === met && changes.length === 1) likewise.set(shows, [...likewise.get(shows) || [], { changes, step }]);
+    if (seen.has(shows)) return;
+    seen.add(shows);
     // One that gives itself away there explains nothing, unless somebody else was first with the like.
     if (!changes.some(({ field, value, choice }) => field !== 'die' && [value, choice].some(name => name && typeof name === 'string' && name !== stopped && to.line?.includes(name)))) return { changes, step, reads, about: aboutOf(to.line) };
     if (kindOf(to.line) === kindOf(line) && changes.every(x => x.field === 'item')) near.push(to);
@@ -732,9 +734,9 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
   const ordering = () => inputs(again.asked.filter(({ event }) => /Priority|ModifySpe/.test(event)));
   // Where only the order is wrong, no line needs a reason: somebody chose another move than the
   // trial has it choose, or acts sooner or later with it.
-  const ahead = actor && isAct(start.line) && attempt([], again.steps - 1);
-  const onlyOrder = ahead?.at > start.at;
-  if (onlyOrder) first = [];
+  const ahead = actor && !cause && isAct(start.line) && attempt([], again.steps - 1);
+  const onlyOrder = cause || ahead?.at > start.at;
+  if (onlyOrder && !cause) first = [];
   // A move that failed can have been aimed at anyone, and so can one that was chosen on an earlier turn.
   const [, foe, place] = /^\|move\|[^|]*\|[^|]*\|(p[12])([ab]): /.exec(line) || [], shown = foe && (foe === side ? -1 : 1) * (1 + (place === 'b'));
   const failed = /^\|move\|[^|]*\|[^|]*\|\|/.test(line), goesOn = /\[from\] ?lockedmove/.test(line);
@@ -748,7 +750,7 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
   const dice = again.dice.filter(die => die.turn === again.last && (/\|(?:chance|sample)\|/.test(die.key) || die.key.includes('|random|100||'))).slice(-10)
     .flatMap(({ key, nth, value, outcomes, step }) => (typeof value === 'number' && !key.includes('|sample|') ? percents(key) : outcomes).filter(x => x !== value)
       .map(to => ({ step, changes: [{ field: 'die', value: key, nth, to }] })));
-  const singles = onlyOrder ? ordering().map(x => ({ ...x, step: 0 })) : [...aims, ...dice, ...lasting(again), ...inputs(again.asked)], soon = singles.filter(x => !x.late);
+  const singles = onlyOrder ? ordering().filter(x => !clash(x.changes, first)).map(x => ({ ...x, step: 0 })) : [...aims, ...dice, ...lasting(again), ...inputs(again.asked)], soon = singles.filter(x => !x.late);
   const isLess = ({ changes: [{ field, value }] }) => field === 'ability' || field === 'item' && !value, less = singles.filter(isLess);
   // The trial already had each die fall every way that shows, so one alone comes last.
   const isDie = ({ changes: [x, y] }) => !y && x.field === 'die';
@@ -868,11 +870,9 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
   const causes = distinct(all), [top] = causes;
   if (top && !top.ordered && found.length) {
     // The first that brings the order can give itself away on an earlier turn, as an ability that announces itself does.
-    const both = [];
-    for (const { changes, late } of ordering()) {
-      if (both.length < 3 && !late && !clash(changes, top.changes) && ordered([...top.changes, ...changes], top.other)) both.push({ ...top, ordered: 1, changes: [...top.changes, ...changes] });
-    }
-    if (both.length) causes.splice(0, 1, ...both);
+    const { found: orders, plays: more } = explaining(again, inputs, { most, share, deep, wide, cause: top });
+    plays += more;
+    if (orders.length) causes.splice(0, 1, ...orders.slice(0, 3).map(({ changes }) => ({ ...top, ordered: 1, changes: [...top.changes, ...changes] })));
   }
   return { plays, found: causes, all, unasked };
 }
