@@ -281,19 +281,25 @@ function replaced(lines) {
     if (first < i) out.splice(first, 0, ...out.splice(i, 1));
     // Before 5ead2874e an earlier entrance could leave a copy pending.
     // On returning, the ability then spoke before the entry conditions.
+    // Logs still show the old order on 11 October, after the upstream fix.
     const entered = line => line?.startsWith(`|switch|${copier}|`) || line?.startsWith(`|drag|${copier}|`);
-    if (!entered(out[first - 1]) || !playedBefore(lines, Date.UTC(2025, 9, 7)) || !out.slice(0, first - 1).some(entered)) continue;
-    let end = from(out, i + 1, line => {
-      if (!HAS_HP.test(line) || line.split('|')[2] !== copier) return false;
-      const cause = line.split('|[from] ')[1]?.replace(/^move: /, '');
-      return cause && Dex.conditions.get(cause).onSwitchIn;
-    });
-    // An entry condition can announce itself and drop a stat.
-    const [, kind, who, source] = out[end]?.split('|') || [];
-    if (kind === '-activate' && who === copier && source?.startsWith('move: ') &&
-        Dex.conditions.get(source.slice(6)).onSwitchIn && out[end + 1]?.startsWith(`|-unboost|${copier}|`)) end += 2;
+    if (!entered(out[first - 1]) || !playedBefore(lines, Date.UTC(2025, 9, 12)) || !out.slice(0, first - 1).some(entered)) continue;
+    if (out[i + 1] === `|-ability|${copier}|${ability}|boost` && out[i + 2]?.startsWith(`|-boost|${copier}|`)) i += 2;
+    // A stat drop can precede another entry condition.
+    let end = i + 1;
+    while (out[end]?.split('|')[2] === copier) {
+      const line = out[end], source = line.split('|')[3];
+      if (HAS_HP.test(line)) {
+        const cause = line.split('|[from] ')[1]?.replace(/^move: /, '');
+        if (!cause || !Dex.conditions.get(cause).onSwitchIn) break;
+        end++;
+      } else if (line.startsWith('|-activate|') && source?.startsWith('move: ') &&
+          Dex.conditions.get(source.slice(6)).onSwitchIn && out[end + 1]?.startsWith(`|-unboost|${copier}|`)) end += 2;
+      else break;
+    }
     // A pending copy could announce its start twice. The original
     // holder may have announced its own entry between the two.
+    if (end > i + 1 && i === first + 1 && out[i] === `|-ability|${copier}|${ability}` && out[end] === out[i]) out.splice(end, 1);
     const start = `|-start|${copier}|ability: ${ability}`;
     if (first === i && out[end] === start && out[end + 1] === start) out.splice(end + 1, 1);
     if (i === first + 2 && out[first + 1] === `|-activate|${copier}|ability: ${ability}` &&
