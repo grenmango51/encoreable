@@ -3390,25 +3390,36 @@ function cloneSnapSet(s) {
   };
 }
 
+/** A battle that goes on from a saved state, which stays as it was. */
+export function reopened(saved) {
+  // Showdown looks for each move a Pokemon knows among those it has now, of which it can have copied fewer.
+  const more = [], state = {
+    ...saved,
+    log: saved.log.slice(),
+    sides: saved.sides.map((side, s) => ({
+      ...side,
+      pokemon: side.pokemon.map((p, i) => {
+        const own = p.baseMoveSlots, has = p.moveSlots.length;
+        if (own?.length > has) more.push([s, i, own.slice(has)]);
+        return { ...p, set: cloneSnapSet(p.set), ...own?.length > has && { baseMoveSlots: own.slice(0, has) } };
+      }),
+    })),
+  };
+  const battle = Battle.fromJSON(state);
+  for (const [s, i, slots] of more) battle.sides[s].pokemon[i].baseMoveSlots.push(...structuredClone(slots));
+  printAsBefore(battle);
+  battle.restart(() => {});
+  return battle;
+}
+
 /** A battle rebuilt from a snapshot, with the interceptor where it left off. */
 function restoreSnapshot(snap, subs) {
   let battle;
   try {
-    const parsed = snap._parsed || (snap._parsed = JSON.parse(snap.json));
-    const state = {
-      ...parsed,
-      log: parsed.log.slice(),
-      sides: parsed.sides.map(side => ({
-        ...side,
-        pokemon: side.pokemon.map(p => ({ ...p, set: cloneSnapSet(p.set) })),
-      })),
-    };
-    battle = Battle.fromJSON(state);
-    printAsBefore(battle);
+    battle = reopened(snap._parsed ||= JSON.parse(snap.json));
   } catch {
     return null;
   }
-  battle.restart(() => {});
   const st = install(battle);
   st.draws = snap.draws;
   st.reseeds = snap.reseeds;

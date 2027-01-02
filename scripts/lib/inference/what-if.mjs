@@ -12,13 +12,12 @@
  */
 import { createRequire } from 'module';
 import { battleLines } from '../protocol.mjs';
-import { SOFT_PRETURN, sameButHp } from '../reconstruct.mjs';
-import { printAsBefore } from '../historical-printing.mjs';
+import { reopened, SOFT_PRETURN, sameButHp } from '../reconstruct.mjs';
 import { beforeStart, holdAgain, holdTo } from '../hold.mjs';
 import { install } from '../rng-control.mjs';
 import { installClosedLookups, rosterIndexOf } from './equipment.mjs';
 
-const { Battle, BattleStream, Dex } = createRequire(import.meta.url)('pokemon-showdown');
+const { BattleStream, Dex } = createRequire(import.meta.url)('pokemon-showdown');
 const { extractChannelMessages } = createRequire(import.meta.url)('pokemon-showdown/dist/sim/battle.js');
 
 // With how much HP it comes back is no matter of its spread, but for what `holdTo` already allows.
@@ -314,13 +313,6 @@ export async function turnsAgain(trial, turns, first, last, channel) {
   const lately = turns[last] || [];
   const open = [...Map.groupBy(after.slice(0, after.findIndex(line => /^\|(?:switch|drag|cant)\|/.test(line)) >>> 0).filter(line => line.startsWith('|move|') && !line.includes('[from]')), line => line.split('|')[2])]
     .map(([ident, [line]]) => [whose(ident), Dex.toID(line.split('|')[3])]);
-  const reopen = ({ state }) => {
-    const battle = Battle.fromJSON({ ...state, log: state.log.slice(), sides: state.sides.map(side => ({ ...side,
-      pokemon: side.pokemon.map(mon => ({ ...mon, set: { ...mon.set, moves: mon.set.moves.slice() } })) })) });
-    printAsBefore(battle);
-    battle.restart(() => {});
-    return battle;
-  };
   // What they could choose can change as well: ask again as Showdown does when a turn ends.
   const askChoices = battle => {
     for (const mon of battle.getAllActive()) {
@@ -330,7 +322,7 @@ export async function turnsAgain(trial, turns, first, last, channel) {
     }
   };
   const play = (changes, at = 0, other = {}, ask, past = false, then, begins = false) => {
-    const { used, places, commands: done } = steps[at], battle = reopen(steps[at]);
+    const { used, places, commands: done } = steps[at], battle = reopened(steps[at].state);
     const left = new Map([...thrown].map(([key, values]) => [key, values.slice(used.get(key) || 0)]));
     const odd = [], { log } = battle, thrownAt = [];
     // What stops a move throws the same die whichever move it is.
@@ -454,7 +446,7 @@ export async function turnsAgain(trial, turns, first, last, channel) {
   /** Whether each of `wants` could choose so with these changes as the last of these turns begins: a move by its id, or to leave with none. */
   const offers = (changes, wants, ask) => {
     if (first < last) return Boolean(play(changes, 0, {}, ask, false, (battle, party) => battle.turn === last && canChoose(battle, party, wants), true)?.then);
-    const battle = reopen(steps[0]), party = new Map(battle.sides.flatMap(side => side.pokemon).map((mon, k) => [mon, steps[0].places[k]]));
+    const battle = reopened(steps[0].state), party = new Map(battle.sides.flatMap(side => side.pokemon).map((mon, k) => [mon, steps[0].places[k]]));
     const find = pid => [...party].find(([, other]) => other === pid)[0];
     try {
       for (const { side, i, field, value, patch } of changes) if (value !== undefined) swapped(battle, find(`${side}:${i}`), field, field === 'stats' ? patch : value);
@@ -469,7 +461,7 @@ export async function turnsAgain(trial, turns, first, last, channel) {
   const turning = (side, i, abilities) => {
     const step = abilities.length > 1 && steps.findLast(({ state, places }) => state.sides.flatMap(side => side.pokemon)[places.indexOf(`${side}:${i}`)]?.isActive);
     if (!step) return;
-    const battle = reopen(step), mon = battle.sides.flatMap(side => side.pokemon)[step.places.indexOf(`${side}:${i}`)];
+    const battle = reopened(step.state), mon = battle.sides.flatMap(side => side.pokemon)[step.places.indexOf(`${side}:${i}`)];
     const passes = ability => { if (ability) swapped(battle, mon, 'ability', ability); return mon.ignoringItem(); };
     const own = passes();
     try { return abilities.find(ability => passes(ability) !== own); } finally { battle.destroy(); }
