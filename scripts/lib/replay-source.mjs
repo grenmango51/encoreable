@@ -128,6 +128,7 @@ function lengthened(dex, lines, unfinished, unextended) {
     const source = { hasItem: id => { pool.set(at, id); return false; }, hasAbility: () => false };
     effect.durationCallback.call({}, source, source, null);
   };
+  const ending = new Set(lines.flatMap((line, at) => (line === '|upkeep' ? [lines.lastIndexOf('|', at)] : [])));
   for (const [at, line] of lines.entries()) {
     const [, kind, first = '', second = ''] = line.split('|');
     if (kind === '-swapsideconditions') {
@@ -135,9 +136,10 @@ function lengthened(dex, lines, unfinished, unextended) {
       for (const [key] of sides) since.delete(key);
       for (const [key, from] of sides) since.set((key[1] === '1' ? 'p2' : 'p1') + key.slice(2), from);
     }
-    // By the time a delayed attack lands, Showdown has collected the
-    // residual handlers. An effect it starts first counts down next turn.
+    // Showdown collects the residual handlers before any of them runs: what starts at the end of a turn first counts
+    // down on the next one. An empty line begins that end, or a delayed attack that lands.
     if (kind === 'upkeep') { turn++; residual = false; }
+    else if (kind === '' && line === '|') residual = ending.has(at);
     else if (kind === '-end' && delayedTarget(line, dex)) residual = true;
     if (!/^-(?:weather|(?:side|field)(?:start|end))$/.test(kind)) continue;
     const place = kind.startsWith('-side') ? first.slice(0, 2) : kind.slice(1, 6);
