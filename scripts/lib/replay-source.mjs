@@ -1956,6 +1956,14 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
     if (ms.acquired?.has(move.id)) return;
     const mon = monOf(ms.origin);
     const others = pools && mon && disguisers.filter(other => other !== mon && pools.get(other).has(move.id));
+    // A move none of the disguisers can use favors the displayed
+    // teammate for every choice on the same stay, including earlier
+    // shared moves competing for its remaining slots.
+    if (pools && choice && mon && !pools.has(mon)) {
+      (ms.chosen ||= new Set()).add(move.name);
+      if (!others.length) ms.own = true;
+      if (ms.own) for (const name of ms.chosen) (mon.preferred ||= new Set()).add(name);
+    }
     // If the displayed species lacks one of the moves, try the whole
     // stay on a possible disguiser before filling its slots with guesses
     // from earlier stays. The moves remain optional on every candidate.
