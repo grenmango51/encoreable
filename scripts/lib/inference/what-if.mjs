@@ -403,6 +403,8 @@ export async function turnsAgain(trial, turns, first, last, channel) {
         const aim = k => (battle.requestState === 'move' ? aimed.get(`${battle.turn}|${side}:${k}`) : undefined);
         for (const [k, part] of parts.entries()) if (aim(k)) parts[k] = `${part.replace(/ [+-]?[12]$/, '')} ${aim(k)}`;
         const others = deciding ? [...parts.keys()].filter(k => chosen.has(`${side}:${k}`)) : [];
+        // One with nothing left is offered a single move, whatever the trial had it choose.
+        for (const [k, { moves = [] } = {}] of (battle[side].activeRequest?.active || []).entries()) if (moves.length === 1 && moves[0].id === 'struggle' && parts[k]?.startsWith('move ') && !others.includes(k)) parts[k] = 'move 1';
         // Showdown says which target such a move takes, or one that is no longer locked into its own.
         const added = k => WITH_MOVE.find(([shows]) => lately.some(line => shows.test(line) && line.split('|')[2].startsWith(`${side}${'abcd'[k]}: `)))?.[1] || '';
         // One that is not told that all its moves are barred chooses any of them, and struggles.
