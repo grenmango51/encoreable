@@ -13179,7 +13179,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const preparedHit = { ...hit, preparation: prep, fixedCrit, readImmunity, alignChance: !ev && !fixedDamage };
     const replay = preparedReplay(preparedHit, ctx, ({ branch, effect, hasEvent, compareHealth, watchEvent, assign, immune, reversed, uncertain, shift }) => {
       if (!verifying) {
-        mayMiss ||= uncertain && !ev;
+        
         // A table that used to stop at the miss must not displace
         // a later hit or its independent link to the HP history.
         if (shift) {
