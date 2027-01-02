@@ -652,8 +652,12 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
   const found = [], near = [], sooner = [], lost = [], met = new Set([start.line]), refused = new Map(), silent = new Map(), idle = [], likewise = new Map();
   let first = actor ? [{ ...actor, field: 'next' }] : [], plays = 0, limit = most;
   const kindOf = line => line?.split('|')[1], stopped = /^\|cant\|[^|]*\|[^|]*\|([^|]+)/.exec(line)?.[1];
-  // How much of the wanted line this is, where the same one does the same.
-  const likeness = other => { const [a, b] = [line, other || ''].map(x => x.split('|')); return a.slice(0, 4).join() === b.slice(0, 4).join() ? a.filter((x, k) => x === b[k]).length : 0; };
+  // How much of the wanted line this is, where the same one does the same, and of whom it reaches how many.
+  const reached = line => /\[spread\] ?([^|]*)/.exec(line)?.[1].split(',').filter(Boolean) ?? [];
+  const likeness = other => {
+    const [a, b] = [line, other || ''].map(x => x.split('|')), [all, those] = [line, other || ''].map(reached);
+    return a.slice(0, 4).join() === b.slice(0, 4).join() ? a.filter((x, k) => x === b[k]).length - (all.length + those.length - 2 * all.filter(x => those.includes(x)).length) / 8 : 0;
+  };
   // The furthest that a play with these changes gets. A die nobody threw before can also fall another
   // way. Those its user throws for a choice that was never shown would come after it, but for the
   // one that stops it, or where another move took its place.
