@@ -56,8 +56,7 @@ function caught(lines) {
     if (line.startsWith('|cant|') || selfHit) {
       const next = lines[from(lines, i + 1, l => l === '|' || l.startsWith('|t:|'))];
       const slot = next?.startsWith('|switch|') && next.split('|')[2].slice(0, 3);
-      if (slot && slot !== line.split('|')[2].slice(0, 3) && lines.includes('|gametype|singles') &&
-          playedBefore(lines, Date.UTC(2026, 8, 12, 2, 2, 40))) {
+      if (slot && slot !== line.split('|')[2].slice(0, 3) && lines.includes('|gametype|singles')) {
         let j = beforeMoving(lines, i, line.split('|')[2]) - 1;
         while (EVOLVED.test(lines[j]) || lines[j] === '|' || lines[j]?.startsWith('|t:|')) j--;
         if (lines[j]?.startsWith('|turn|') && !next.includes('[from]')) {
