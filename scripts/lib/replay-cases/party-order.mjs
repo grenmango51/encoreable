@@ -8,6 +8,22 @@ const { Teams } = createRequire(import.meta.url)('pokemon-showdown');
 // opening hit can leave no roll for the next one after the heal.
 // Keep the fielded sets fixed and replay with the guessed bench.
 export default async ({ played, readOff }) => {
+  // The target falls to the third hit. Only the second separates the five
+  // bench members. Reordering those after it gives no new fit to try.
+  const short = played('gen9nationaldex', [
+    [{ species: 'Weavile', ability: 'Pressure', moves: ['Beat Up'] },
+      { species: 'Kartana', ability: 'Beast Boost', moves: ['Swords Dance'] },
+      { species: 'Blissey', ability: 'Natural Cure', moves: ['Protect'] },
+      { species: 'Chansey', ability: 'Natural Cure', moves: ['Protect'] },
+      { species: 'Ditto', ability: 'Limber', moves: ['Transform'] },
+      { species: 'Mew', ability: 'Synchronize', moves: ['Protect'] }],
+    [{ species: 'Kadabra', ability: 'Synchronize', moves: ['Calm Mind'] }],
+  ], ['team 123456', 'team 1'], [['move 1', 'move 1']], 0);
+  assert(short.observed.includes('|-hitcount|p2: Kadabra|3'));
+  const { report } = await reconstruct({ ...short, packedTeams: short.sets.map(team => Teams.pack(team)) });
+  assert(report.complete);
+  assert.equal(report.alike.length, 4);
+
   const same = played('gen3ou', [
     [{ species: 'Dugtrio', ability: 'Arena Trap', moves: ['Beat Up'] },
       { species: 'Heracross', ability: 'Swarm', moves: ['Protect'] },

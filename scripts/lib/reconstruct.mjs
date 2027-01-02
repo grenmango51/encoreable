@@ -1314,14 +1314,14 @@ function previewOrders(bench, team, leads, sideId, state, beatUps) {
   }
   // The hits of a Beat Up tell it too, each as strong as the one it goes by.
   const hits = options.length > 1 && partyHits && beatUps();
+  let off;
   if (hits) {
     const { strengths, scale, screen } = hits;
-    const off = new Map(options.map(opt => {
+    off = new Map(options.map(opt => {
       const order = [...front, ...opt.back, ...opt.ends];
       return [opt, beatUpOff(order.map(at => bench[at]), order.map(at => strengths[at]), state.unmaskedLines, sideId, scale, screen)];
     }));
     options.sort((a, b) => off.get(a) - off.get(b));
-    hits.off = off;
   }
   // So does a cure of the whole team, which names them in the order they stand in. Nothing in that is an estimate.
   if (options.length > 1 && cures) {
@@ -1345,7 +1345,7 @@ function previewOrders(bench, team, leads, sideId, state, beatUps) {
   // Spend the next trials on distinct fits while keeping every option.
   const tried = new Set(), next = [];
   for (const opt of options) {
-    const score = hits.off.get(opt);
+    const score = off.get(opt);
     if (tried.has(score)) continue;
     tried.add(score);
     next.push(orderName(opt));
@@ -1589,10 +1589,10 @@ function choiceFor(side, plan, state, notes) {
       };
       const usable = slot.moves
         .map((m, j) => {
-          const { prio, miss } = fitting(m.id);
           // A powered choice can be offered even when its ordinary
           // slot is disabled. Being knocked out hides it completely.
           const powered = m.disabled && crystal?.[j];
+          const { prio, miss } = fitting(powered ? toID(powered.move) : m.id);
           // A field effect may already put the move outside the order
           // its base priority would fit. Try one that fits now before
           // the Speed comparison, which can still change this turn.
@@ -1608,7 +1608,8 @@ function choiceFor(side, plan, state, notes) {
           || a.j - b.j);
       // A Z-Crystal can take from a move the priority that puts it too early.
       if (crystal && !named && usable.every(m => m.miss)) {
-        usable.unshift(...slot.moves.map((m, j) => ({ ...m, j, powered: crystal[j] })).filter(m => m.powered && !fitting(toID(m.powered.move)).miss));
+        const powered = usable.filter(m => !m.powered && crystal[m.j] && !fitting(toID(crystal[m.j].move)).miss);
+        usable.unshift(...powered.map(m => ({ ...m, powered: crystal[m.j] })));
       }
       const options = [];
       for (const m of usable) {
