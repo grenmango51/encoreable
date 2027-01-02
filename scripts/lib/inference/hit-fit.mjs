@@ -232,6 +232,37 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         }
         return modifyDamage.call(this, base, ...args);
       };
+      // What else than the move itself goes by the HP of one of the two does so at some share of its maximum (Overgrow,
+      // Multiscale): which one, found by halves, and how many times this hit one beyond it makes. Any such share is a
+      // whole number of this maximum.
+      const WHOLE = 720720;
+      const turnOf = (mon, hit, prng, ask) => {
+        const { hp, maxhp } = mon, { log: { length } } = b, covered = naturals.covered?.get(length);
+        const users = [hit.source, hit.target].map(x => [x, ...['eatItem', 'useItem'].map(k => Object.getOwnPropertyDescriptor(x, k))]);
+        const forceAt = now => {
+          const other = current = { ...hit, reads: [], cuts: [], steps: undefined, event: undefined, side: undefined, rolls: undefined };
+          [mon.hp, mon.maxhp] = [now, WHOLE];
+          withDice(b, prng.clone(), () => { other.amount = ask(); });
+          return other.raw && other.roll && amountsOf(other)?.(1e3)?.[0];
+        };
+        for (const [x] of users) x.eatItem = x.useItem = () => true;
+        pacing = true;
+        try {
+          let [low, high] = [1, WHOLE];
+          const [least, most] = [low, high].map(forceAt);
+          if (!least || !most || least === most) return null;
+          while (high - low > 1) { const half = (low + high) >> 1, force = forceAt(half); if (force === least) low = half; else if (force === most) high = half; else return null; }
+          const at = (low + high) / 2 / WHOLE, under = hp / maxhp < at;
+          return { at, under, by: under ? most / least : least / most };
+        } finally {
+          [mon.hp, mon.maxhp] = [hp, maxhp];
+          for (const [x, ...had] of users) ['eatItem', 'useItem'].forEach((k, i) => { delete x[k]; if (had[i]) Object.defineProperty(x, k, had[i]); });
+          if (covered !== undefined) naturals.covered.set(length, covered);
+          b.log.length = length;
+          pacing = false;
+          current = hit;
+        }
+      };
       b.actions.getDamage = function (source, target, ...rest) {
         // Some go past a Substitute (Infiltrator).
         const cover = b.event?.id === 'TryPrimaryHit' ? target?.volatiles?.substitute : null;
@@ -267,7 +298,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           };
         }
         try {
-          const taken = getDamage.call(this, source, target, ...rest), amount = mine.behind && naturals.covered?.get(b.log.length) || taken;
+          const prng = b.prng.clone(), taken = getDamage.call(this, source, target, ...rest);
+          if (!damageCallback && mine.raw && mine.roll) mine.turns = mine.left.map(({ mon }) => (mine.hps?.has(mon) && mon.hp ? turnOf(mon, mine, prng, () => getDamage.call(this, source, target, ...rest)) : null));
+          const amount = mine.behind && naturals.covered?.get(b.log.length) || taken;
           // A damage callback can return a fraction. Match the integer
           // Showdown passes to the Damage event, even without a draw.
           if (typeof amount === 'number' && (amount > 0 || damageCallback)) hits.push(Object.assign(mine, { amount: b.clampIntRange(amount, 1), ...(amount !== taken && { took: taken }), waits: Boolean(move?.flags?.futuremove) && mine.reads.length > 0, drain: move?.drain, recoil: move?.recoil }));
@@ -811,12 +844,14 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     // The replay leaves more than one HP for a power that goes by it (Eruption). The move's own
     // callback says how many times this power another HP out of another maximum gives.
     const flexOf = hit => {
-      const { used, hps, left } = hit, k = [0, 1].find(k => used?.basePowerCallback && hps?.has(left[k].mon));
-      if (k === undefined) return null;
-      const { mon, hp, max } = left[k], who = `${mon.side.id} ${mon.name}`, shown = lines.findLast(x => x.at <= hit.at && x.who === who)?.shown;
+      const { used, hps, left, turns } = hit, own = [0, 1].find(k => used?.basePowerCallback && hps?.has(left[k].mon));
+      return own === undefined ? [0, 1].map(k => turns?.[k] && flexBy(hit, k, turns[k])).find(Boolean) || null : flexBy(hit, own);
+    };
+    const flexBy = ({ used, left, at }, k, turn) => {
+      const { mon, hp, max } = left[k], who = `${mon.side.id} ${mon.name}`, shown = lines.findLast(x => x.at <= at && x.who === who)?.shown;
       const powerAt = (hp, maxhp) => { const read = { hp, maxhp }; return Math.max(1, Math.floor(used.basePowerCallback.call({ debug() {} }, k ? {} : read, k ? read : {}, used))); };
       try {
-        const own = powerAt(hp, max), times = (hp, max) => powerAt(hp, max) / own, [from, to] = shown || [];
+        const own = turn || powerAt(hp, max), times = (hp, max) => (turn ? hp / max < turn.at === turn.under ? 1 : turn.by : powerAt(hp, max) / own), [from, to] = shown || [];
         const every = shown && new Set([hp, Math.max(1, from * max), to * max, ...Array.from({ length: max }, (_, i) => i + 1).filter(x => x >= from * max && x <= to * max)].map(hp => times(hp, max)));
         return every?.size > 1 && [...every].every(Number.isFinite) ? { who, slot: holders.get(who), max, body: mon.species.name, times, every: [...every] } : null;
       } catch { return null; }
