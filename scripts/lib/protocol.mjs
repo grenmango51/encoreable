@@ -396,7 +396,30 @@ export function unmaskIllusion(lines, sheets = null, forced = null) {
     out[shown.at] = head.join('|');
   }
   if (sheets) for (const side of ['p1', 'p2']) unmaskBySheet(out, side, sheets[side], disguises, forced);
+  unmaskBench(out, lines);
   return { lines: out, disguises };
+}
+
+/**
+ * Until December 2026 Showdown named one on the bench as its Illusion had last shown it
+ * (`benchednamemod`). Where a cure of the whole team names one that had nothing to be
+ * cured of, it was the one last shown as that.
+ */
+function unmaskBench(out, lines) {
+  const shown = new Map(), ill = new Set();
+  for (const [i, line] of out.entries()) {
+    const [, kind, who, what, hp] = String(line).split('|'), [, side, slot, name] = /^(p[1-4])([a-d]?): (.+)$/.exec(who) || [];
+    if (!side) continue;
+    let mon = `${side}: ${name}`;
+    if (kind === '-curestatus' && !slot && !ill.has(mon)) {
+      mon = [...ill].find(one => one.startsWith(side) && shown.get(one) === name) || mon;
+      out[i] = line.replace(who, () => mon);
+    }
+    const enters = kind === 'switch' || kind === 'drag', token = enters ? hp : /^-(?:damage|heal|sethp)$/.test(kind) ? what : '';
+    if (enters) shown.set(mon, String(lines[i]).split('|')[2].slice(5));
+    if (kind === '-status' || token) ill[kind === '-status' || / (?!fnt)/.test(token) ? 'add' : 'delete'](mon);
+    if (kind === '-curestatus' || kind === 'faint') ill.delete(mon);
+  }
 }
 
 const idOf = s => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
