@@ -1209,7 +1209,7 @@ function standInMoves(dex, species, count, formatid, shown = [], refusedBy = [])
  * has a single Pokemon capable of `Illusion`, with (`pools`) every move each can
  * have and the simulator's level-matched `[minHp, maxHp]` span for each previewed species.
  */
-export function illusionSheetsFromLog(lines, formatid, poolSide = null, pools = Boolean(poolSide)) {
+export function illusionSheetsFromLog(lines, formatid, poolSide = null, pools = Boolean(poolSide), several = false) {
   const dex = Dex.forFormat(formatid);
   const out = {};
   for (const side of ['p1', 'p2']) {
@@ -1243,7 +1243,8 @@ export function illusionSheetsFromLog(lines, formatid, poolSide = null, pools = 
       const abilities = shownAbilities(dex, sp.name).map(toID);
       return { mon: m, sp, rawName, abilities, illusion: abilities.includes('illusion') };
     });
-    if (entries.filter(e => e.illusion).length !== 1) continue;
+    const users = entries.filter(e => e.illusion).length;
+    if (!users || users > 1 && !several) continue;
     // A preview wildcard can hide the Illusion user's forme. Give it
     // the union of the whole family's move pools, never guessed moves.
     const poolOf = (e) => {
