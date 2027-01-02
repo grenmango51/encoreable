@@ -315,7 +315,7 @@ function planSegment(segment, dex, readAnnouncements) {
       continue;
     }
     // Also where it is used again (Instruct).
-    if (ACTION_START.has(kind) || kind === 'faint') reviver = kind === 'move' && toID(parts[3]) === 'revivalblessing' ? { slot: identSlot(parts[2]) } : null;
+    if (ACTION_START.has(kind) || kind === 'faint') reviver = kind === 'move' && /^(?:Z-)?Revival Blessing$/.test(parts[3]) ? { slot: identSlot(parts[2]) } : null;
 
     if (kind === 'swap') {
       const side = identSide(parts[2]);
