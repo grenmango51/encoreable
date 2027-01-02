@@ -1621,7 +1621,10 @@ function choiceFor(side, plan, state, notes) {
     // still offers them, and choosing one makes the Pokemon Struggle.
     // The choice is read before it is turned into Struggle, so a move that
     // takes a target is written with one.
-    if (at < 0 && action.moveid === 'struggle' && slot.moves.length) return `move 1${targetOptions(side, i, slot.moves[0].target)[0]}${transform}`;
+    if (at < 0 && action.moveid === 'struggle' && slot.moves.length) {
+      (state.unspent ||= []).push(actor.fullname);
+      return `move 1${targetOptions(side, i, slot.moves[0].target)[0]}${transform}`;
+    }
     if (at < 0) {
       // The simulator is not offering the move the log says was used. That is a
       // real divergence, not something to paper over.
@@ -1640,12 +1643,11 @@ function choiceFor(side, plan, state, notes) {
       // Failed choices can look alike but leave different PP. Prefer a
       // foe without a deduction handler over a guess from a later use.
       const guess = action.landsOn && !action.aimed && !side.battle.dex.moves.get(action.moveid).flags.charge;
-      if ((!action.target || guess) && options.length > 1) {
-        const extra = suffix => side.foe.active[Number(suffix) - 1]?.getAbility().onDeductPP;
-        if (extra(options[0])) {
-          const free = options.findIndex(s => Number(s) > 0 && !extra(s));
-          if (free > 0) options.unshift(...options.splice(free, 1));
-        }
+      const extra = suffix => side.foe.active[Number(suffix) - 1]?.getAbility().onDeductPP;
+      const unseen = (!action.target || guess) && options.length > 1, dear = unseen && options.find(s => Number(s) > 0 && extra(s));
+      if (dear && extra(options[0])) {
+        const free = options.findIndex(s => Number(s) > 0 && !extra(s));
+        if (free > 0) options.unshift(...options.splice(free, 1));
       }
       if (action.redirected && options[0] === ` ${loc > 0 ? '+' : ''}${loc}`) options.push(options.shift());
       // A fainted target can lose the letter of its position but
@@ -1654,6 +1656,8 @@ function choiceFor(side, plan, state, notes) {
         options.sort((a, b) => Number(b.startsWith(' -')) - Number(a.startsWith(' -')));
       }
       suffix = state.pick(options, s => s, false, `${sideId}:${i}`);
+      // The one that costs more, for a replay that shows later that the PP ran out.
+      if (dear && !extra(suffix) && !state.open.at(-1).digit) (state.cheap ||= []).push({ of: actor.fullname, pick: { [`${state.guard}|${sideId}:${i}`]: dear } });
     }
     return `move ${at + 1}${suffix}${transform}`;
   }).join(', ');
@@ -3305,7 +3309,7 @@ const pinsBefore = (subs, draws) => Object.keys(subs || {})
  * refuses, and it is installed again on restore. A battle the serializer cannot
  * take gets no snapshot, and its probes replay from the start as before.
  */
-function takeSnapshot(battle, { k, subs, variants, logAt, starts, gear, open, notes, hidden, alike }) {
+function takeSnapshot(battle, { k, subs, variants, logAt, starts, gear, open, notes, hidden, alike, cheap }) {
   const st = battle.__rng;
   let json;
   delete battle.__rng;
@@ -3335,6 +3339,7 @@ function takeSnapshot(battle, { k, subs, variants, logAt, starts, gear, open, no
     notes: notes.slice(),
     hidden: hidden.slice(),
     alike: alike.slice(),
+    cheap: cheap.slice(),
   };
 }
 
@@ -3620,6 +3625,8 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, sub
   const hidden = from ? from.hidden.slice() : [];
   // The other choices, each by its turn, for which the replay would show the same.
   const alike = from ? from.alike.slice() : [];
+  // The uses of a move whose target nothing shows, each taken for the one that costs less PP.
+  const cheap = from ? from.cheap.slice() : [];
   // Each choice written, with how long the log was when it was: like a die, a
   // choice cannot change a line written before it.
   const choices = [];
@@ -3634,7 +3641,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, sub
 
   for (let k = from ? from.turn : 0; k < segments.length; k++) {
     if (snaps && (!from || k > from.turn) && k === stopAt && k >= 1) {
-      const snap = takeSnapshot(battle, { k, subs, variants, logAt, starts, gear, open, notes, hidden, alike });
+      const snap = takeSnapshot(battle, { k, subs, variants, logAt, starts, gear, open, notes, hidden, alike, cheap });
       if (snap) {
         if (roster || battle.sides.some(side => side.pokemon.length !== side.team.length)) {
           snap.roster = battle.sides.map(side => side.pokemon.map(p => slotOf(side, p)));
@@ -3749,6 +3756,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, sub
     open[k] = state.open;
     if (state.invisible && !hidden.includes(k)) hidden.push(k);
     for (const pick of state.alike || []) alike.push({ [k]: pick });
+    for (const use of state.cheap || []) cheap.push({ turn: k, ...use });
     const slice = battle.log.slice(logAt);
     logAt = battle.log.length;
 
@@ -3787,6 +3795,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, sub
 
     if (diff) {
       const describe = (diff, lines) => {
+        if (state.unspent) diff.unspent = state.unspent;
         if (state.disabled && !diff.refused) diff.refused = state.disabled.map(p => `${p.side.id}:${slotOf(p.side, p)}`);
         const [, kind, who, hp] = String(diff.actual || '').split('|');
         const over = kind === '-damage' && hp === '0 fnt' && excess.findLast(x => x.who === who);
@@ -3831,6 +3840,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, sub
     notes,
     hidden,
     alike,
+    cheap,
     picked,
     plain,
     trace,
@@ -4296,10 +4306,27 @@ async function reconstructOnce({
     run = await playThrough({ ...common, why: 'after clearing a turn', subs });
   }
 
+  // Those of one that struggles here in the replay and was still offered a move in the trial, the latest first.
+  const spentMore = ({ badTurn, diffs: [d] }, cheap) => cheap.filter(use => use.turn < badTurn && d?.unspent?.includes(use.of)).reverse();
+  // No snapshot says what was picked before it.
+  const choose = to => { if (to !== picks) { common.picks = picks = to; common.snaps = new Map(); } };
+
   // Why the search ended, when the rebuild did not reproduce the whole log.
   let stop = null;
   for (let t = run.badTurn, last = -1; t !== null; last = t, t = run.badTurn) {
     if (Date.now() >= deadline) { stop = 'deadline'; break; }
+    // As many of its targets as it takes were the other one.
+    const before = picks;
+    let fits = null;
+    for (const { turn, pick } of spentMore(run, run.cheap)) {
+      const was = picks;
+      choose({ ...picks, [turn]: { ...picks?.[turn], ...pick } });
+      const next = await playThrough({ ...common, why: 'after more PP was spent', subs });
+      if (next.badTurn !== null && next.badTurn < t) choose(was);
+      else if (next.badTurn !== t || !spentMore(next, run.cheap).length) { fits = next; break; }
+    }
+    if (fits) { run = fits; t = -1; continue; }
+    choose(before);
     // The search of a turn plays it as the whole game does. Where the game still fails on it, it would again.
     if (t <= last) { stop = run.diffs[0]?.index === -1 ? run.diffs[0].cap || 'refused' : 'stuck'; break; }
     onProgress(`turn ${t}: settling draws - observed ${run.diffs[0]?.expected ?? '(nothing)'}`);
