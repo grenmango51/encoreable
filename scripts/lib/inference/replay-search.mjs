@@ -7302,11 +7302,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (plain) choices = others([plain, ...choices]);
         }
         if (readable(trial)) undone.push(step);
-        // A guessed item can hide the order of two real effects.
-        // Keep the empty slot while placing them or an earlier move.
+        // Removing a guessed effect can expose two actions in the
+        // wrong order. Keep the silent ability when trying their Speeds.
         else if (actorsOf(other).length || !value && closing(other)) {
-          if (base === best && level(base.score, trial.score) && other.expected.startsWith('|cant|') &&
-              await tryOrder(trial)) return true;
+          if (base === best && level(base.score, trial.score) && (ability || other.expected.startsWith('|cant|')) &&
+              await tryOrder(trial, Boolean(ability))) return true;
           const earlier = await placed(step);
           if (further()) return true;
           if (earlier) undone.push(earlier);
