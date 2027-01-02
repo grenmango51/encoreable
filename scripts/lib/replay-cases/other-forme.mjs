@@ -30,7 +30,21 @@ export default async ({ played }) => {
   const alternative = other.sets[1][0];
   assert(p.contains(alternative.evs, alternative.nature, alternative.ivs));
 
-  // If the target itself changes forme its initial defence cannot be used.
-  const changed = await read(play({ ...defend, moves: ['Earthquake'] }, attack, ['move 1', 'move 1 mega']));
-  assert(!changed.hits.some(e => e.what.includes('Earthquake')));
+  // The target's own Mega Evolution changes its defence. The
+  // maximum is unchanged, so the first hit can use the entrance bar.
+  const changed = def => play({ ...defend, moves: ['Earthquake'] },
+    { ...attack, evs: { hp: 252, def } }, ['move 1', 'move 1 mega']);
+  await read(changed(0));
+  const initial = changed(252), after = await read(initial);
+  assert(after.hits.some(e => e.what.includes('Earthquake')));
+  let matches = 0, rejected = 0;
+  for (let def = 0; def <= 252; def += 4) {
+    const other = changed(def), [set] = other.sets[1];
+    const kept = after.p.contains(set.evs, set.nature, set.ivs);
+    if (visible(initial).join('\n') === visible(other).join('\n')) {
+      assert(kept, String(def));
+      matches++;
+    } else if (!kept) rejected++;
+  }
+  assert(matches > 1 && rejected > 0);
 };
