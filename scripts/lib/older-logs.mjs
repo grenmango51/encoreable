@@ -1212,8 +1212,10 @@ function spokenFirst(lines) {
 
 // Until feb9974e6 (16 June 2023, a little later on the tournament server) a move that
 // leaves a hazard where it hits did so before anything answered the hit.
+// Until ff257f62d (31 July 2023) one that ends the terrain did that before them as well.
 function hazardFirst(lines) {
-  if (!playedBefore(lines, Date.UTC(2023, 5, 19))) return lines;
+  const lays = playedBefore(lines, Date.UTC(2023, 5, 19)), ends = playedBefore(lines, Date.UTC(2023, 7, 2));
+  if (!lays && !ends) return lines;
   const out = [...lines], answers = line => line.split('|').slice(2).some(part => {
     const name = part.replace(/^(?:\[from\] ?)?(?:(?:ability|item): )?/, '');
     return [Dex.abilities.get(name), Dex.items.get(name)].some(effect => effect.exists && (effect.onDamagingHit || effect.onSourceDamagingHit));
@@ -1224,13 +1226,28 @@ function hazardFirst(lines) {
       const [, move, aim] = /^\|move\|[^|]*\|([^|]*)\|(p[1-4])[a-d]: /.exec(out[i]) || [];
       target = aim && Dex.moves.get(move).onAfterHit && aim;
     }
-    if (!target || !out[i].startsWith(`|-sidestart|${target}: `)) continue;
+    if (!target || !(lays && out[i].startsWith(`|-sidestart|${target}: `) || ends && /^\|-fieldend\|(?:move: )?[^|]* Terrain$/.test(out[i]))) continue;
     let end = i + 1;
     for (let at = end; out[at] && (out[at].startsWith('|replace|') || !NEXT_ACTION.test(out[at])); at++) if (answers(out[at])) end = at + 1;
     // What such an ability does to stats or to a side has lines of its own.
     while (end > i + 1 && /^\|-(?:boost|unboost|sidestart)\|/.test(out[end])) end++;
     out.splice(end - 1, 0, ...out.splice(i, 1));
     target = undefined;
+  }
+  return out;
+}
+
+// Until 140dc9b38 (22 December 2022, a little later on the tournament server) Tidy Up raised its user's stats first, then
+// cleared each kind of hazard off both sides, naming itself every time, and a Substitute last.
+function tidied(lines) {
+  const out = [...lines];
+  for (const [end, line] of lines.entries()) {
+    const who = /^\|-activate\|([^|]*)\|move: Tidy Up$/.exec(line)?.[1], start = who ? lines.slice(0, end).findLastIndex(line => line.startsWith(`|move|${who}|Tidy Up|`)) + 1 : 0;
+    const done = lines.slice(start, end), rises = done.filter(line => line.startsWith(`|-boost|${who}|`));
+    if (!start || !rises.length) continue;
+    const clears = side => done.filter(line => line.startsWith('|-sideend|') && line.startsWith(`|-sideend|${who.slice(0, 2)}: `) === side).map(line => line.split('|', 4).join('|'));
+    const today = [...done.filter(line => /^\|-end\|[^|]*\|Substitute/.test(line)), ...clears(true), ...clears(false)];
+    if (today.length + rises.length === done.length) out.splice(start, done.length + 1, ...today, line, ...rises);
   }
   return out;
 }
@@ -2210,5 +2227,5 @@ function powered(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, namedPlayers, named, bred, leftOpen, crowned, returned, spokenFirst, hazardFirst, takenWhole, masked, ended, caught, genderImmunity, prepared, powered, hosted, stirred, waited, afterSuppression, simultaneousBoost, balloonFirst, counted, balloonOnEntry, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, blockedDrain, refusedHeal, full, syrupOnce, fallen, missedAfterSwitch, gen3, takesFirst, bothProtected, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, namedPlayers, named, bred, leftOpen, crowned, returned, spokenFirst, hazardFirst, tidied, takenWhole, masked, ended, caught, genderImmunity, prepared, powered, hosted, stirred, waited, afterSuppression, simultaneousBoost, balloonFirst, counted, balloonOnEntry, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, blockedDrain, refusedHeal, full, syrupOnce, fallen, missedAfterSwitch, gen3, takesFirst, bothProtected, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }
