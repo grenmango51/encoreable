@@ -3697,6 +3697,8 @@ const HOLDER_PLAY = { maxTrials: 2, maxProbes: 12 };
 const HANDLERS_AT_ONCE = 24;
 // The steps the loop over a team's equipment gets, at what they cost on average there, between these two amounts of work.
 const LOOP_STEPS = 96, LOOP_LEAST = 2_500_000, LOOP_MOST = 6_000_000;
+// What a class counts as adding to a holder that nothing is settled of yet.
+const UNREAD_BITS = 4;
 // A Stage 2B read: one evidence pass, its hits read over the natures left
 // open, none read again a nature at a time. Reading each class so leaves
 // more narrowed for the events than reading fewer classes to the end.
@@ -4734,7 +4736,7 @@ async function inferClosed(options) {
           if (!adds(c.knowledge)) h.todo.delete(c);
           else if (!first || adds(c.knowledge) > adds(first.knowledge)) first = c;
         }
-        return h.next = { own: [...h.todo].filter(c => c.knowledge === first.knowledge), share: first ? adds(first.knowledge) / h.had : 0 };
+        return h.next = { own: [...h.todo].filter(c => c.knowledge === first.knowledge), bits: !first ? 0 : h.sum ? Math.log2(1 + adds(first.knowledge) / spreadsLeft(h.sum)) : UNREAD_BITS };
       };
       const readOn = async (h, own, sets, log, held = []) => {
         const { s, i, pid } = h, items = [...new Set([...held, ...itemsOf(h, own)])], abilities = [...new Set(own.flatMap(c => c.abilities))];
@@ -4808,8 +4810,8 @@ async function inferClosed(options) {
           else uniteKnowledge(h.sum, c.knowledge);
         }
       };
-      // Each holder once, then the one whose next class adds most for what its steps have cost.
-      const worth = h => addsMost(h).share && (h.steps ? addsMost(h).share * h.steps / Math.max(1, h.spent) : Infinity);
+      // Each holder once, then the one whose next class widens it most, in bits, for what its steps have cost.
+      const worth = h => addsMost(h).bits && (h.steps ? addsMost(h).bits * h.steps / Math.max(1, h.spent) : Infinity);
       while (within()) {
         const h = holders.reduce((a, b) => (a && worth(a) >= worth(b) ? a : b), null);
         if (!h || !worth(h)) break;
