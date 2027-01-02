@@ -21,7 +21,7 @@ import { withDice } from '../rng-control.mjs';
 import { printAsBefore } from '../historical-printing.mjs';
 import { evidencePass } from './evidence.mjs';
 import { count } from './census.mjs';
-import { comparedCategory, coveredHistory, fitHits, fitSharedHits, fittingRolls, readCalculation, readHits, rollsFor, spareMove, wished } from './hit-fit.mjs';
+import { comparedCategory, coveredHistory, fitHits, fitSharedHits, fittingRolls, readCalculation, readHits, rollsFor, spareMove, transferSteps, wished } from './hit-fit.mjs';
 
 const { Battle, BattleStream, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
@@ -1887,7 +1887,7 @@ function usualMaxima(log) {
 // unlabelled hit can be of any size. This only says where to look first: a share
 // read wrong costs a few trials. What a Leech Seed took from another one can be told
 // as `given`: the maximum and the share by `drainedBy`.
-export function unshownBy(formatid, set, shares, slot, turns, { returned, tables = new Map(), portions } = {}) {
+export function unshownBy(formatid, set, shares, slot, turns, { returned, tables = new Map(), steps } = {}) {
   const battle = new Battle({ formatid });
   const about = p => HP_FIELD[p[1]] && identSide(p[2]) === slot.side && identName(p[2]) === slot.name;
   const shown = [], tokens = new Map(), count = countCauses(battle.dex);
@@ -1901,7 +1901,9 @@ export function unshownBy(formatid, set, shares, slot, turns, { returned, tables
       const after = left !== undefined && p[1] === '-damage' && before.split('|')[2] === p[2] && left;
       const [name, time] = count(p, line);
       const gift = drainedBy(before, line, tokens, shares) || returned?.(before, line);
-      shown.push({ at, portion: portions?.get(at), kind: p[1], token: hpToken(p), name, time, gift, after });
+      const step = steps?.get(at);
+      const effect = gift?.effect || step?.heal && tagsOf(line).from;
+      shown.push({ at, kind: p[1], token: hpToken(p), name, time, gift, after, effect, ...step });
     } else count(p);
     if (HP_FIELD[p[1]] && /^p[12]/.test(p[2]) && !hpToken(p).startsWith('0')) tokens.set(`${identSide(p[2])} ${identName(p[2])}`, hpToken(p));
     before = line;
@@ -1916,11 +1918,13 @@ export function unshownBy(formatid, set, shares, slot, turns, { returned, tables
     const amount = shares.get(constant(keys[1]));
     return amount ? [[name, { amount }]] : [];
   }));
-  // Ask the holder's item about the effect the donor announced.
+  // Ask the proposed item about both a transfer and a recovery
+  // on the holder. Either amount can change when the item changes.
   const item = mon.getItem();
-  for (const { gift } of shown) if (gift?.effect && item.onTryHeal) {
-    item.onTryHeal.call({ chainModify: by => { gift.modify = hp => battle.modify(hp, by); } },
-      1, mon, null, battle.dex.conditions.get(gift.effect));
+  if (item.onTryHeal) for (const step of shown) {
+    if (!step.effect) continue;
+    item.onTryHeal.call({ chainModify: by => { step.modify = hp => battle.modify(hp, by); } },
+      1, mon, null, battle.dex.conditions.get(step.effect));
   }
   // The format and public display mode fix how Showdown prints each
   // maximum. Share its answers across holders in this search order.
@@ -1947,7 +1951,7 @@ export function unshownBy(formatid, set, shares, slot, turns, { returned, tables
   return (max, given, paid) => {
     const displays = displaysAt(max);
     let hidden, previous, wrong = 0;
-    for (const { at, portion, kind, token, name, time, gift: source, after } of shown) {
+    for (const { at, portion, kind, token, name, time, modify, heal, rolls: hit, gift: source, after } of shown) {
       const last = previous, held = hidden;
       previous = token;
       let all = displays.get(token) || [];
@@ -1970,12 +1974,14 @@ export function unshownBy(formatid, set, shares, slot, turns, { returned, tables
       // A hit that read only the current HP can separate two values
       // behind the same display. Reuse the roll walk's step here too.
       if (portion) hidden = all.filter(hp => held.some(from => hp === from + portion(from)));
-      else if (simple || gift) {
+      else if (hit) hidden = all.filter(hp => held.some(from => hit.has(from - hp)));
+      else if (simple || gift || heal) {
         // Any less simple share would blur whether half of an odd maximum is cut
         // down or up. The last of its HP can be less than a whole share.
-        const amounts = gift && source.shares ? source.shares(gift.max) :
-          gift ? lastOf(source.last, gift, at).map(hp => source.modify ? source.modify(hp) : hp) : simple.amount ? [simple.amount] :
-          simple.parts.map(by => Math.max(1, Math.floor(max * by + 1e-9)) * (simple.grows ? time : 1)), most = Math.max(...amounts);
+        const raw = gift && source.shares ? source.shares(gift.max) :
+          gift ? lastOf(source.last, gift, at) : heal ? [heal(max)].flat() : simple.amount ? [simple.amount] :
+          simple.parts.map(by => Math.max(1, Math.floor(max * by + 1e-9)) * (simple.grows ? time : 1));
+        const amounts = modify ? raw.map(modify) : raw, most = Math.max(...amounts);
         hidden = all.filter(hp => held.some(from => {
           const moved = (hp - from) * sign;
           return amounts.includes(moved) || hp === max && moved <= most;
@@ -6093,10 +6099,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const fixed = !slot || slot.pinned;
       if (linked && fixed && await chase()) return true;
       // Before changing an item, try the whole history with the
-      // current equipment. A wrong maximum can miss in either direction.
-      if (!fixed && slot.items.length && drained(turns[diff.turn][diff.index - 1], diff.expected)) {
-        await solveHits(best, [[true, true], [true, false]]);
-        if (further() || done()) return true;
+      // current equipment. A hit from full HP can tie the maximum
+      // to the very next drain even before any transfer is seen.
+      if (!fixed && slot.items.length) {
+        const first = sharedHP && from === 'drain' && (await hitsOf(best, diff)).lines.at(-1)?.last;
+        if (drained(turns[diff.turn][diff.index - 1], diff.expected) || first?.portion && first.last?.now === first.max) {
+          await solveHits(best, [[true, true], [true, false]]);
+          if (further() || done()) return true;
+        }
       }
       // A knockout gives the donor's remaining HP to a second
       // recipient. The first drain may have needed a healing item
@@ -8463,10 +8473,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const model = new Battle({ formatid }), found = [];
       const nearer = (a, b) => (a.wrong - b.wrong || a.off - b.off) <= 0 ? a : b;
       try {
-        const portions = new Map();
-        for (const { turn, index, line, portion } of read.lines) {
-          if (portion && line) portions.set(turns.slice(0, turn).flat().length + index, portion);
-        }
+        const steps = transferSteps(read, turns);
         const groups = [], backTo = cover?.remainder.maker;
         const choicesFor = (slot, giving = false, returned) => {
           const set = training.settled(start.sets[slot.s][slot.i]), species = bodyIn(model, slot, set);
@@ -8485,7 +8492,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             }
           }
           return gear.flatMap(change => {
-            const check = unshownFor(slot, { ...set, ...change }, { returned, portions });
+            const check = unshownFor(slot, { ...set, ...change }, { returned, steps });
             return values.map(({ patch, max }) => ({ slot, check, max, item: change.item ?? set.item, off: Math.abs(max / now - 1),
               patch: 'item' in change ? { ...patch, ...change } : patch }));
           });
