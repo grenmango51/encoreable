@@ -4118,20 +4118,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const first = actors[0];
             if (fast && first && !first.pinned) {
               const set = base.sets[first.s][first.i];
-              const evs = invest(set.evs, 'spe', 0, training.budget);
+              const slow = { evs: invest(set.evs, 'spe', 0, training.budget) };
+              // After a Speed boost, zero investment can still leave
+              // the stopped actor ahead. Lower its IV at the same time.
+              if (training.evs && boosted.get(`${first.side}: ${first.name}`)?.has('spe')) {
+                slow.ivs = { ...set.ivs, spe: training.ivsOf(set, 'spe')[0] };
+              }
               // The old item can have supplied some of the damage.
               // Refit those hits without losing either Speed change.
-              const sets = replace(replace(base.sets, by, { ...fast, item }), first, { evs });
+              const sets = replace(replace(base.sets, by, { ...fast, item }), first, slow);
               const initial = !done() && await test(sets, base);
               if (initial && better(initial.score, next.score)) next = initial;
               if (further()) return true;
-              // After a Speed boost, even zero investment can leave
-              // the stopped actor ahead. Try its lowest IV as well.
-              if (training.evs && (!initial || level(initial.score, base.score))) {
-                const ivs = { ...set.ivs, spe: training.ivsOf(set, 'spe')[0] };
-                const slower = !done() && await test(replace(sets, first, { ivs }), base);
-                if (slower && better(slower.score, next.score)) { next = slower; return true; }
-              }
               if (initial && Number.isFinite(initial.score[2])) {
                 for (const { slot, stat } of (await inspectStats(initial)).hints) {
                   if (slot !== by || stat === 'spe') continue;
