@@ -33,4 +33,14 @@ export default ({ played }) => {
     assert.deepEqual(inTodaysLines(observed), observed);
     if (!observed.includes(bond)) assert.deepEqual(inTodaysLines(observed.toSpliced(target + 1, 0, bond)), observed);
   }
+  // The first of two that it knocks out takes it along, and there is nobody left for the other to take.
+  const { observed } = played('gen9doublesou', [
+    [{ species: 'Hatterene', ability: 'Magic Bounce', moves: ['Dazzling Gleam'], nature: 'Modest', evs: { spa: 252 } }, { species: 'Toxapex', ability: 'Regenerator', moves: ['Protect'] }],
+    ['Gengar', 'Houndoom'].map(species => ({ species, ability: species === 'Gengar' ? 'Cursed Body' : 'Flash Fire', level: 51, moves: ['Destiny Bond'], evs: { spe: 252 } })),
+  ], ['team 12', 'team 12'], [['move 1, move 1', 'move 1, move 1']], 0, '1,2,3,4');
+  const faints = observed.flatMap((line, at) => (line.startsWith('|faint|p2') ? [at] : []));
+  assert(faints.length === 2 && observed.filter(line => line.endsWith('|move: Destiny Bond')).length === 1, observed.join('\n'));
+  assert.deepEqual(inTodaysLines(observed), observed);
+  const second = observed[faints[1]].split('|')[2];
+  assert.deepEqual(inTodaysLines(observed.toSpliced(faints[1] + 1, 0, `|-activate|${second}|move: Destiny Bond`)), observed);
 };

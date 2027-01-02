@@ -1711,26 +1711,16 @@ function freed(lines) {
 }
 
 function fallen(lines) {
-  // A Destiny Bond used to announce itself even when the attacker
-  // had already fainted. In doubles the preceding faint can instead
-  // be a partner. Check that the Pokémon using the move fell first.
+  // Until 437926906 a Destiny Bond announced itself even when the attacker had no HP left: it had
+  // fainted, paid its last for the hit, or gone with another that it knocked out.
   if (lines.includes('|gen|9')) {
-    const singles = lines.includes('|gametype|singles');
     for (let i = 2; i < lines.length; i++) {
-      if (!lines[i].endsWith('|move: Destiny Bond')) continue;
       const holder = /^\|faint\|(.+)$/.exec(lines[i - 1])?.[1];
       if (!holder || lines[i] !== `|-activate|${holder}|move: Destiny Bond`) continue;
-      // Contact damage can leave the attacker at zero before its
-      // faint is announced. Since 437926906 that is enough.
-      let before = lines[i - 2];
-      if (/^\|detailschange\|.*\|\[silent\]$/.test(before)) before = lines[i - 3];
-      const fallen = /^\|faint\|(.+)$/.exec(before)?.[1];
-      if (!singles || !fallen) {
-        const move = lines.slice(0, i - 2).findLast(l => /^\|(?:move|turn|switch)\|/.test(l));
-        const source = fallen || /^\|-damage\|([^|]+)\|0 fnt(?:\||$)/.exec(before)?.[1];
-        if (!source || source === holder || !move?.startsWith(`|move|${source}|`)) continue;
-      }
-      lines = lines.toSpliced(i--, 1);
+      const since = lines.slice(0, i - 1).findLastIndex(l => /^\|(?:move|turn|switch)\|/.test(l)), [, kind, source] = lines[since].split('|');
+      const fell = kind === 'move' && source !== holder && lines.slice(since, i - 1).some(l =>
+        l.startsWith(`|-damage|${source}|0 fnt`) || l === `|faint|${source}` || /^\|-activate\|[^|]*\|move: Destiny Bond$/.test(l));
+      if (fell || lines.includes('|gametype|singles') && lines[i - 2].startsWith('|faint|')) lines = lines.toSpliced(i--, 1);
     }
   }
   // Another server leaves out what a Pokemon without HP is, or tells its status instead.
