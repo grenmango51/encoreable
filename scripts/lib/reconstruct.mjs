@@ -1500,7 +1500,7 @@ function choiceFor(side, plan, state, notes) {
   if (side.active.length > 1 && side.active.filter(p => p && !p.fainted).length === 1 &&
       request.active.some((slot, i) => {
         const action = plan.actions[sideId][i];
-        return action?.noTarget && action.needsTarget && slot?.moves?.find(m => !m.disabled)?.id === action.moveid;
+        return action?.noTarget && !action.encored && action.needsTarget && slot?.moves?.find(m => !m.disabled)?.id === action.moveid;
       })) return 'default';
 
   return request.active.map((slot, i) => {
