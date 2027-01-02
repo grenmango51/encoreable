@@ -4821,6 +4821,7 @@ async function inferClosed(options) {
                 hidden: { ...prunedHiddenOf(candSets, pid, pool.length === 1), [pid]: { ...(pool.length > 1 ? { items: pool } : {}), ...(abilities ? { abilities } : {}) } },
                 focusSet: focusSetFor(pid), beforeTurn: last + 1 < full ? last + 1 : Infinity, ...QUICK_READ,
               });
+              process._rawDebug('[W]', pid, `${pool.length}:${pool.slice(0, 4)}`, 'most', most, 'to', empty ? 'empty' : focusKn && spreadsLeft(focusKn), 'left', until - readingEvents());
               count(`closed item groups read without the rebuild's item, ${empty ? 'emptied' : focusKn && spreadsLeft(focusKn) < most ? 'narrower' : 'as wide'}`);
               const own = classesOf(pid, pool);
               if (empty) {
@@ -4914,6 +4915,7 @@ async function inferClosed(options) {
               hidden, cache: cacheFor(inputLog), simCache, disguiseCandidates, deadline, eventDeadline: until, focusSet: focusSetFor(pid), beforeTurn, ...QUICK_READ, naturePasses: !!task.natures,
             });
             cost += readingEvents() - began;
+            process._rawDebug('[G]', pid, task.widest ? 'halve' : task.natures ? 'natures' : 'group', item !== undefined ? `1:${item}` : `${pool.length}:${pool.slice(0, 4)}`, 'held', bestSets[s][i].item, 'had', before, 'to', read.empty ? 'empty' : read.focusKn && spreadsLeft(read.focusKn), 'cost', readingEvents() - began, 'left', until - readingEvents());
             turnsRead += Math.min(beforeTurn, full);
             // The limit stops the next group. A final group that
             // crossed it can still finish the cover on this pass.
@@ -4990,6 +4992,7 @@ async function inferClosed(options) {
           }
         }
         count('closed grouped item reads events', eventsNow() - groupEvents);
+        for (const { pid } of unfinishedOf) for (const c of [...equipClasses.get(pid) || []].sort((a, b) => spreadsLeft(b.knowledge) - spreadsLeft(a.knowledge)).slice(0, 6)) process._rawDebug('[E]', pid, spreadsLeft(prunedBaseKn.get(pid)), 'class', spreadsLeft(c.knowledge), c.items.length, c.items.slice(0, 8).join(','), '/', c.abilities.join(','), 'left', until - readingEvents());
       }
     }
 
