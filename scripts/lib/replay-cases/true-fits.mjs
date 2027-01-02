@@ -37,6 +37,8 @@ const BATTLES = [
     teams: [[{ species: 'Mawile', ability: 'Intimidate', evs: { hp: 252 }, moves: ['Mud-Slap'] }], [{ species: 'Tyranitar', ability: 'Sand Stream', moves: ['Rock Slide'] }]] },
   { why: 'What Bide gives back adds up hits that went by other stats', formatid: 'gen3ou', choices: [['move 2', 'move 1'], ['move 2', 'move 1']],
     teams: [[{ species: 'Chansey', ability: 'Natural Cure', evs: { hp: 252 }, moves: ['Ice Beam', 'Strength'] }], [{ species: 'Swampert', ability: 'Torrent', evs: { hp: 252 }, moves: ['Bide'] }]] },
+  { why: 'A berry that Unnerve keeps from being eaten makes no weak hit weaker', formatid: 'gen9ou', choices: [['move 1', 'move 1'], ['move 1', 'move 1']],
+    teams: [[{ species: 'Tyranitar', ability: 'Unnerve', moves: ['Mud-Slap'] }], [{ species: 'Toxapex', ability: 'Merciless', item: 'Shuca Berry', evs: { hp: 252, spd: 252 }, moves: ['Haze'] }]] },
   { why: 'Where the two stats tie, a draw says which one a move goes by', formatid: 'gen9ou', seeds: ['1,2,3,4', '1,2,3,5', '1,2,3,6', '1,2,3,7'], choices: [['move 1', 'move 1']],
     teams: [[{ species: 'Slowbro-Galar', ability: 'Regenerator', moves: ['Shell Side Arm'] }], [{ species: 'Mew', ability: 'Synchronize', moves: ['Agility'] }]] },
   { why: 'Frisk names two berries, each of which waits for its own time', formatid: 'gen9doublesou', choices: [['move 1, move 1', 'switch 3, move 1']],

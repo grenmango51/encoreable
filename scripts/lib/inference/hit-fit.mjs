@@ -228,21 +228,26 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         }
         return got;
       };
+      // What an item does to a hit it does where Showdown lets its holder use it up (Unnerve), which here leaves it there.
+      const unspent = (mons, ask) => {
+        const had = mons.map(mon => [mon, ...['eatItem', 'useItem'].map(k => Object.getOwnPropertyDescriptor(mon, k))]);
+        const can = (mon, ...events) => Boolean(mon.item) && events.every(event => b.runEvent(event, mon, null, null, mon.getItem()));
+        for (const mon of mons) Object.assign(mon, { eatItem: force => can(mon, 'UseItem', ...force ? [] : ['TryEatItem']), useItem: () => can(mon, 'UseItem') });
+        try { return ask(); } finally { for (const [mon, ...was] of had) ['eatItem', 'useItem'].forEach((k, i) => { delete mon[k]; if (was[i]) Object.defineProperty(mon, k, was[i]); }); }
+      };
       b.actions.modifyDamage = function (base, ...args) {
         if (current && Math.floor(cut) === base) Object.assign(current, { raw: cut, steps: [] });
         const own = current?.steps && base < 12 && current;
         if (own) {
           // Cut down to next to nothing, it does not show what else goes into it. Ask what becomes of much more, and
           // of nothing at all, which Showdown can count as one (Gen 3).
-          const { log: { length }, prng } = this.battle, mons = [args[0], args[1]].map(mon => [mon, ...['eatItem', 'useItem'].map(k => Object.getOwnPropertyDescriptor(mon, k))]);
+          const { log: { length }, prng } = this.battle;
           const askFor = raw => {
             const other = current = { ...own, steps: [], cuts: [], raw };
             withDice(this.battle, prng.clone(), () => { other.amount = modifyDamage.call(this, raw, ...args); });
             return other;
           };
-          for (const [mon] of mons) mon.eatItem = mon.useItem = () => true;
-          try { [own.wide, { base: own.least }] = [1000, 0].map(askFor); } finally {
-            for (const [mon, ...had] of mons) ['eatItem', 'useItem'].forEach((k, i) => { delete mon[k]; if (had[i]) Object.defineProperty(mon, k, had[i]); });
+          try { [own.wide, { base: own.least }] = unspent([args[0], args[1]], () => [1000, 0].map(askFor)); } finally {
             this.battle.log.length = length;
             current = own;
           }
@@ -255,7 +260,6 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const WHOLE = 720720;
       const turnOf = (mon, hit, prng, ask) => {
         const { hp, maxhp } = mon, { log: { length } } = b, covered = naturals.covered?.get(length), count = [previous, ordinal];
-        const users = [hit.source, hit.target].map(x => [x, ...['eatItem', 'useItem'].map(k => Object.getOwnPropertyDescriptor(x, k))]);
         // What an effect keeps in mind of the HP it was asked at is not for the next hit (Tera Shell).
         const minds = [hit.source, hit.target].flatMap(x => [x.abilityState, x.itemState, x.statusState, ...Object.values(x.volatiles)]).filter(Boolean).map(state => [state, { ...state }]);
         const forceAt = now => {
@@ -264,20 +268,18 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           withDice(b, prng.clone(), () => { other.amount = ask(); });
           return wasRolled(other) && other.steps && amountsOf(other)?.(1e3)?.[0];
         };
-        for (const [x] of users) x.eatItem = x.useItem = () => true;
         pacing = true;
         try {
           // No line leaves more of its HP open than a 48th.
           let [low, high] = [-1, 1].map(way => Math.min(WHOLE, Math.max(1, Math.round((hp / maxhp + way / 40) * WHOLE))));
-          const [least, most] = [low, high].map(forceAt);
+          const askAt = now => unspent([hit.source, hit.target], () => forceAt(now)), [least, most] = [low, high].map(askAt);
           if (!least || !most || least === most) return null;
-          while (high - low > 1) { const half = (low + high) >> 1, force = forceAt(half); if (force === least) low = half; else if (force === most) high = half; else return null; }
+          while (high - low > 1) { const half = (low + high) >> 1, force = askAt(half); if (force === least) low = half; else if (force === most) high = half; else return null; }
           const at = (low + high) / 2 / WHOLE, under = hp / maxhp < at;
           return { at, under, by: under ? most / least : least / most };
         } finally {
           [mon.hp, mon.maxhp] = [hp, maxhp];
           for (const [state, had] of minds) { for (const key in state) if (!(key in had)) delete state[key]; Object.assign(state, had); }
-          for (const [x, ...had] of users) ['eatItem', 'useItem'].forEach((k, i) => { delete x[k]; if (had[i]) Object.defineProperty(x, k, had[i]); });
           if (covered !== undefined) naturals.covered.set(length, covered);
           b.log.length = length;
           [previous, ordinal] = count;
