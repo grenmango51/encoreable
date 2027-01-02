@@ -4743,7 +4743,7 @@ async function inferClosed(options) {
         const { empty, focusKn, whole, orders } = await settleClosedFocus({
           inputLog: log, observed: lines, channel, baseKnowledge: prunedBaseKn, focusId: pid, cache: cacheFor(log), simCache, disguiseCandidates, deadline, eventDeadline: until,
           hidden: { ...prunedHiddenOf(sets, pid, items.length === 1), ...(items.length * abilities.length > 1 ? { [pid]: { items, abilities } } : {}) },
-          focusSet: focusSetFor(pid), beforeTurn: h.beforeTurn, ...QUICK_READ,
+          focusSet: focusSetFor(pid), beforeTurn: h.beforeTurn, maxPasses: 1, naturePasses: items.length === 1,
         });
         if (h.beforeTurn < Infinity) count('closed item classes read through the last active turn');
         count(`closed item classes read${held.length ? ' with the rebuild\'s own' : ''}, ${empty ? 'emptied' : whole ? 'whole' : 'stopped short'}`);
