@@ -6797,7 +6797,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if ((shown ? !last.exists : want[1] !== 'cant') || !opensMoveAct(d.actual) || !set || slot.pinned ||
         !encored && turns[d.turn].slice(d.index).map(line => line.split('|')).some(p => p[2] === got[2] && (p[1] === 'move' || p[1] === 'cant' && p[4]))) return false;
       const required = set.moves.filter(m => !optional.includes(m)), kinds = new Map();
-      const place = (move, x = set) => placeOf(move, x);
+      // An exchange can raise the queued move's priority after
+      // the request. Ask with the ability it received as well.
+      const source = shownBy(copiedFrom(turns[d.turn].slice(0, d.index), null, got[2]));
+      const acting = source && source !== slot ? base.sets[source.s][source.i] : set;
+      const place = (move, x = acting) => placeOf(move, x);
       // A nominally slower choice can be disabled. Use the priorities
       // Showdown gave the moves available at this request.
       const actor = `${slot.side}:${identSlot(got[2])}`;
@@ -6836,9 +6840,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const [, kind, , move, to] = line.split('|');
         return kind === 'move' && to === got[2] && /\.queue\.willMove\(/.test(String(dex.moves.get(move).onTry));
       });
+      const raised = acting !== set && got[1] === 'move' ? place(dex.moves.get(got[3])) : -Infinity;
+      const earlier = Math.max(checked ? prio : lowest, raised);
       for (const id of replayMovePool(dex, formatid, dex.species.get(set.species).id)) {
         const move = dex.moves.get(id), key = `${place(move)} ${move.category === 'Status'}`;
-        if (place(move) < (checked ? prio : lowest) && place(move) <= latest && !kinds.has(key) && !set.moves.includes(move.name)) kinds.set(key, move);
+        if (place(move) < earlier && place(move) <= latest && !kinds.has(key) && !set.moves.includes(move.name)) kinds.set(key, move);
       }
       for (const move of [...kinds.values()].sort((a, b) => Math.abs(place(a)) - Math.abs(place(b)))) {
         const moves = [...required, ...optional.slice(0, 3 - required.length), move.name];
