@@ -4395,6 +4395,7 @@ async function inferClosed(options) {
       const from = eventsNow(), probe = refuted(within);
       count(`closed 2B class probes, ${probe ? 'refuted' : 'kept'} events`, eventsNow() - from);
       entry.events += eventsNow() - from;
+      process._rawDebug('[S]', cls.repItem || '(none)', cls.repAbil, 'sweep', eventsNow() - from, probe ? 'REFUTED' : 'kept', within() ? '' : 'STOPPED', 'left', stage2EventDeadline - readingEvents());
       if (!probe) return false;
       count('closed equipment class refuted by simulator');
       dbg2?.(cls, `refuted by its probe (${JSON.stringify(probe.expected)} -> ${JSON.stringify(probe.actual)})`);
@@ -4441,6 +4442,7 @@ async function inferClosed(options) {
         // Check if swapLog already reproduces observed verbatim (0 rebuilds needed!).
         let complete = !patches.length, swept = null;
         // Read with the stage's budget left: a class past it is kept unread.
+        process._rawDebug('[C]', pid, cls.repItem || '(none)', cls.repAbil, cls.items.length, 'left', stage2EventDeadline - readingEvents(), withinStage2() ? '' : 'UNREAD');
         const probeEv = eventsNow();
         if (!complete && withinStage2()) {
           // Its members play as its representative: a contradiction that
