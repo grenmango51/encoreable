@@ -45,7 +45,11 @@ export function heldSearch({ options, slots, training, validator, turns, visible
   };
   // The moves of one with another base behind what its crystal powered, one for each category and power.
   const basesFor = (set, name) => {
-    const { dex } = validator, guessed = set.boxes?.standIns || [], shown = set.moves.filter(move => !guessed.includes(move)), ways = new Map();
+    const { dex } = validator;
+    // A move offered under an unresolved disguise can belong to a
+    // teammate. Like a filler it need not occupy the fourth slot.
+    const guessed = set.moves.filter(m => set.boxes?.standIns?.includes(m) || set.boxes?.assumedMoves?.includes(m));
+    const shown = set.moves.filter(move => !guessed.includes(move)), ways = new Map();
     for (const { move } of zMoveOptions(formatid, set.species, name).sort((a, b) => set.moves.includes(b.move) - set.moves.includes(a.move))) {
       const { category, zMove } = dex.moves.get(move), power = zMove?.basePower, kind = `${category} ${power}`;
       if (!power || !set.moves.includes(move) && shown.length > 3 || ways.has(kind)) continue;
