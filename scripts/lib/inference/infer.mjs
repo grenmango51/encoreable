@@ -4813,7 +4813,7 @@ async function inferClosed(options) {
         h.next = null;
         const items = itemsOf(own);
         // What one plain item leaves is the least the holder can keep. It can be all there is.
-        const size = !h.read.size && !h.sum ? 1 : own.every(c => h.read.has(c)) ? Math.ceil(items.length / 2) : ITEMS_AT_ONCE;
+        const size = !h.asked.size ? 1 : own.every(c => h.read.has(c)) ? Math.ceil(items.length / 2) : ITEMS_AT_ONCE;
         if (size < items.length) own = cut(h, own, items.slice(0, size));
         if (size === 1 || items.length === 1) {
           const [item] = itemsOf(own);
