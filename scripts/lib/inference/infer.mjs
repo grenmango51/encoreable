@@ -4305,11 +4305,14 @@ async function inferClosed(options) {
       }
       return { pid, items, abilities, baseItem, baseAbil, inertItems, inertAbils, rawClasses };
     };
+    // With no usage cut hundreds of items can survive. Reading each class of such a holder by itself leaves most unread: the
+    // loop over the classes that add most takes them, below.
+    const pooled = pid => channel && known?.[channel - 1] && expandedFormat(formatid) && survivingItems.get(pid)?.length > 8;
     const partitions = fielded.map(({ s, i }) => partitionOf(s, i));
     // Stage 2B's budget grows with its question: the classes to read, each
     // at what the reads so far cost on average. Never reduce the
     // initial budget.
-    const classReads = partitions.reduce((n, p) => n + (!p.trivial && p.rawClasses.length > 1
+    const classReads = partitions.reduce((n, p) => n + (!p.trivial && !pooled(p.pid) && p.rawClasses.length > 1
       ? p.rawClasses.filter(c => !c.unread).length : 0), 0);
     let classReadsDone = 0;
     let classReadEvents = 0;
@@ -4338,6 +4341,11 @@ async function inferClosed(options) {
           items: [...items], abilities: [...abilities], knowledge: cloneOneKn(prunedBaseKn.get(pid)),
           ...(best.orders?.length ? { orders: best.orders } : {}),
         }]);
+        continue;
+      }
+      if (pooled(pid)) {
+        const knowledge = cloneOneKn(prunedBaseKn.get(pid));
+        equipClasses.set(pid, rawClasses.map(c => ({ items: c.items, abilities: c.abilities, knowledge })));
         continue;
       }
 
@@ -4678,44 +4686,6 @@ async function inferClosed(options) {
     }
     for (const classes of equipClasses.values()) for (const c of classes) { delete c.reread; delete c.wide; }
 
-    // Propagate newly narrowed speeds across teammates under the final pruned hidden set!
-    // It serves the whole team, so it has work of its own, whatever single classes took.
-    const finalHidden = prunedHiddenOf(bestSets);
-    const tfEv = eventsNow();
-    if (stage2bChanged && Date.now() < deadline) {
-      const sameHiddenAsFinal = hiddenSig(finalHidden) === prunedBaseHiddenSig;
-      let unchangedSkipIds = null;
-      if (sameHiddenAsFinal) {
-        if (best.orders?.length) {
-          orderSpeeds(prunedBaseKn, best.orders);
-          for (const [, k] of prunedBaseKn) if (!k.known) tighten(k);
-        }
-        unchangedSkipIds = new Set([...prunedBaseKn]
-          .filter(([id, k]) => !k.known && spreadsLeft(k) < (preStage2BSpreads.get(id) ?? Infinity))
-          .map(([id]) => id));
-      }
-      const teamFinal = await settleClosedFocus({
-        inputLog: best.built.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
-        focusId: null, hidden: finalHidden, cache: cacheFor(best.built.inputLog), simCache, disguiseCandidates, deadline,
-        eventDeadline: Math.max(stage2EventDeadline, readingEvents() + stage2bEventCap), maxPasses: 1, unchangedSkipIds,
-      });
-      for (const [pid, tkn] of teamFinal.knowledge) {
-        const bkn = prunedBaseKn.get(pid);
-        if (bkn && !bkn.known && tkn && !isEmptiedKn(tkn)) {
-          intersectKnowledge(bkn, tkn.keys, tkn.dom, tkn.ties, tkn.natures);
-          tighten(bkn);
-          const classes = equipClasses.get(pid);
-          if (classes) {
-            for (const c of classes) {
-              c.knowledge = clampTo(c.knowledge, bkn);
-            }
-          }
-        }
-      }
-      if (teamFinal.orders?.length) best.orders = teamFinal.orders;
-    }
-    count('closed 2B team settle events', eventsNow() - tfEv);
-
     // With no usage cut, hundreds of items can survive. A holder keeps what any of its classes leaves, and a class nothing was
     // read for leaves every spread. So the next class to work on is the one that adds most to its holder, among all of them.
     // It is read with an item of its own in place of the rebuild's: on the rebuild itself that one would be among the
@@ -4724,14 +4694,14 @@ async function inferClosed(options) {
     // and about those the simulator is asked again: the budget can have ended before them, and the teammates can hold less by now.
     if (expandedFormat(formatid) && (!channel || known?.[channel - 1])) {
       const groupEvents = eventsNow(), groupStart = readingEvents();
-      const until = Math.min(options.eventDeadline ?? Infinity, groupStart + (channel ? 2_500_000 : 400_000) * budgetScale);
+      const until = Math.min(options.eventDeadline ?? Infinity, groupStart + (channel ? 4_000_000 : 400_000) * budgetScale);
       const within = () => Date.now() < deadline && readingEvents() < until;
       const full = refBase.wantTurns.length - 1;
       const holders = fielded.filter(({ s, i }) => {
         const id = `p${s + 1}:${i}`;
         // With neither side known, only finish partial covers.
         if (!channel && !(equipClasses.get(id)?.length > 1)) return false;
-        return finalHidden[id]?.items?.length > 8 && !stage2bComplete.has(id);
+        return survivingItems.get(id)?.length > 8 && !stage2bComplete.has(id);
       }).map(({ s, i }) => {
         const pid = `p${s + 1}:${i}`, last = refBase.moveInfoByPid.get(pid)?.lastTurn ?? Infinity, seen = [];
         // Classes that leave the same are one until something tells them apart.
@@ -4778,7 +4748,7 @@ async function inferClosed(options) {
       };
       const readOn = async (h, own, sets, log, held = []) => {
         const { s, i, pid } = h, items = [...new Set([...held, ...itemsOf(own)])], abilities = [...new Set(own.flatMap(c => c.abilities))];
-        const { empty, focusKn, whole } = await settleClosedFocus({
+        const { empty, focusKn, whole, orders } = await settleClosedFocus({
           inputLog: log, observed: lines, channel, baseKnowledge: prunedBaseKn, focusId: pid, cache: cacheFor(log), simCache, disguiseCandidates, deadline, eventDeadline: until,
           hidden: { ...prunedHiddenOf(sets, pid, items.length === 1), ...(items.length * abilities.length > 1 ? { [pid]: { items, abilities } } : {}) },
           focusSet: focusSetFor(pid), beforeTurn: h.beforeTurn, ...QUICK_READ,
@@ -4787,7 +4757,10 @@ async function inferClosed(options) {
         if (empty) for (const c of own) drop(h, c);
         else if (focusKn) {
           const narrow = byClassKnowledge(kn => clampTo(focusKn, kn));
-          for (const c of own) c.knowledge = narrow(c.knowledge);
+          for (const c of own) {
+            c.knowledge = narrow(c.knowledge);
+            if (whole && orders?.length) c.orders = orders;
+          }
         }
         return empty || whole;
       };
@@ -4869,10 +4842,49 @@ async function inferClosed(options) {
         const narrow = byClassKnowledge(kn => clampTo(kn, bound));
         for (const c of classes) c.knowledge = narrow(c.knowledge);
         count('closed holders narrowed class by class');
+        stage2bChanged = true;
       }
-      if (channel) applyItemCuts();
+      applyItemCuts();
       count('closed grouped item reads events', eventsNow() - groupEvents);
     }
+
+    // Propagate newly narrowed speeds across teammates under the final pruned hidden set!
+    // It serves the whole team, so it has work of its own, whatever single classes took.
+    const finalHidden = prunedHiddenOf(bestSets);
+    const tfEv = eventsNow();
+    if (stage2bChanged && Date.now() < deadline) {
+      const sameHiddenAsFinal = hiddenSig(finalHidden) === prunedBaseHiddenSig;
+      let unchangedSkipIds = null;
+      if (sameHiddenAsFinal) {
+        if (best.orders?.length) {
+          orderSpeeds(prunedBaseKn, best.orders);
+          for (const [, k] of prunedBaseKn) if (!k.known) tighten(k);
+        }
+        unchangedSkipIds = new Set([...prunedBaseKn]
+          .filter(([id, k]) => !k.known && spreadsLeft(k) < (preStage2BSpreads.get(id) ?? Infinity))
+          .map(([id]) => id));
+      }
+      const teamFinal = await settleClosedFocus({
+        inputLog: best.built.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
+        focusId: null, hidden: finalHidden, cache: cacheFor(best.built.inputLog), simCache, disguiseCandidates, deadline,
+        eventDeadline: Math.max(stage2EventDeadline, readingEvents() + stage2bEventCap), maxPasses: 1, unchangedSkipIds,
+      });
+      for (const [pid, tkn] of teamFinal.knowledge) {
+        const bkn = prunedBaseKn.get(pid);
+        if (bkn && !bkn.known && tkn && !isEmptiedKn(tkn)) {
+          intersectKnowledge(bkn, tkn.keys, tkn.dom, tkn.ties, tkn.natures);
+          tighten(bkn);
+          const classes = equipClasses.get(pid);
+          if (classes) {
+            for (const c of classes) {
+              c.knowledge = clampTo(c.knowledge, bkn);
+            }
+          }
+        }
+      }
+      if (teamFinal.orders?.length) best.orders = teamFinal.orders;
+    }
+    count('closed 2B team settle events', eventsNow() - tfEv);
 
     // Keep the ordinary equipment search and its budgets intact.
     // The full reading can disprove a candidate even where a trial
