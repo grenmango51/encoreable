@@ -6471,8 +6471,12 @@ async function reconstructOnce({
   };
   const retryEffect = async (t, diff = run.diffs[0], settled = false) => {
     if (await retryClaw(t, diff)) return true;
-    if (!openSheet || t < 2) return false;
-    if (!diff || diff.index < 0 || sameButHp(diff.expected, diff.actual)) return false;
+    if (t < 2 || !diff || diff.index < 0 || sameButHp(diff.expected, diff.actual)) return false;
+    // Two simultaneous intervals can end on different turns. Changing
+    // just one duration can still leave the other target first.
+    const pairedEnd = !openSheet && fixedReadings && maxBacktracks && [diff.expected, diff.actual].every(line =>
+      line?.endsWith('|[partiallytrapped]')) && diff.expected.split('|')[2] !== diff.actual.split('|')[2];
+    if (!openSheet && !pairedEnd) return false;
     // Two different actors are often a matter of unseen priority. Give
     // those choices a chance before spending the earlier-draw allowance.
     // A later discrepancy under the better choice may name the same
@@ -6494,8 +6498,9 @@ async function reconstructOnce({
       // When one effect expires it may announce a different one. A short
       // interval drawn for the same holder is worth replaying too. Keep
       // bare dice (including damage rolls) out of this wider search.
-      const interval = d.holder && holders.has(d.holder) && d.from > 0 && d.to > d.from && d.to - d.from <= 8;
-      if (!interval && !names.has(d.effect) && !names.has(d.move)) continue;
+      const short = d.from > 0 && d.to > d.from && d.to - d.from <= 8;
+      if (!openSheet && (!short || !names.has(d.move))) continue;
+      if (!(short && holders.has(d.holder)) && !names.has(d.effect) && !names.has(d.move)) continue;
       const key = `${t}|${diff.index}|${d.i}|${d.effect}|${variants[t]}`;
       if (checkedEffects.has(key)) continue;
       checkedEffects.add(key);
@@ -6530,10 +6535,10 @@ async function reconstructOnce({
         // A tied action can hide the earlier die's effect. Try a shuffle
         // the simulator actually threw with that die changed. The two
         // pins together must reproduce a longer prefix.
-        if (!order && passed === diff.index && (a || b) && names.has(d.effect) && holders.has(d.holder) &&
+        if (!order && passed === diff.index && (pairedEnd || (a || b) && names.has(d.effect) && holders.has(d.holder)) &&
             holders.size === 2 && probe.diffs[0]?.actual === diff.actual) {
           const reaches = canReach(common, probe, t, { strictMove: true });
-          const shuffles = probe.trace.filter(r => r.mark === t && r.actionOrder && reaches(r));
+          const shuffles = probe.trace.filter(r => r.mark === t && (r.actionOrder || pairedEnd && r.shuffle && !r.noop) && reaches(r));
           for (const tie of drawsOf(shuffles, t).reverse()) {
             for (const v of candidates(tie)) paired.push({ d, value, order: tie, face: v });
           }
