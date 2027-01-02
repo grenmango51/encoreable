@@ -366,6 +366,8 @@ function paidLast(lines) {
       /^\|-heal\|.*\|\[from\] item: /.test(line) && out[at - 1].startsWith(`|-enditem|${of(line)}|${line.split('|[from] item: ')[1]}`) ||
       line === `|-start|${of(line)}|confusion` && at >= own + 2 &&
         out[at - 1].startsWith(`|-heal|${of(line)}|`) && eaten(of(line), at - 1) ||
+      // So does one whose ability answers what it ate (Cheek Pouch).
+      at > own && of(line) === of(out[at - 1]) && /^\|-heal\|.*\|\[from\] ability: /.test(line) && Dex.abilities.get(line.split('|[from] ability: ')[1]).onEatItem ||
       /^\|-(?:un)?boost\|/.test(line) && eaten(of(line), at)
     ));
     let fell = from(out, end, (line, at) => of(line) !== user && (
