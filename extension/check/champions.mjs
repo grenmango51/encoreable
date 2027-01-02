@@ -380,6 +380,71 @@ export async function run({ dist, headful }) {
   assert.equal(maxForm.matchedHP, 1);
   const knownForm = simulate({ ...byMaximum, teams: ['Indeedee\n- Trick Room', ''] }).recording.champions;
   assert.doesNotMatch(knownForm.teams[0], /Indeedee-F/);
+  // Several adjacent phone captions can lose the boundary before “used”.
+  assert.match(
+    interpret(format, [message(1, 'ore wpposing Tatsugini used Muddy Water!')], 'auto').timeline,
+    /P2 \| Tatsugiri \| Muddy Water/,
+  );
+  const joined = interpret(
+    format,
+    [
+      message(1, 'Alex seol oul Golisopod the Peckish and Rillaboom!'),
+      message(5, 'The opposing RillaboomiBed Grassy Glide!'),
+      message(9, 'The opposing Golisopodsed Leech Life!'),
+      message(11, 'The opposing Golisopod protected itself!'),
+      { kind: 'decision', time: 16 },
+      {
+        ...message(20, 'The oppasing Rillaboom sed High orepoweH ;'),
+        alternatives: [{ text: 'The cppaonrg Rilaboo~ vued High Howsepawer!' }],
+      },
+      {
+        ...message(25, 'The battle Fas ended due to a ore'),
+        alternatives: [{ text: 'The battle has ended due a forfeit.' }],
+      },
+      message(27, 'You defeated Alex!'),
+    ],
+    'auto',
+  );
+  assert.equal(joined.order[1], 'Golisopod, Rillaboom');
+  assert.deepEqual(
+    joined.timeline.split('\n').map(l => l.split('|')[3].trim()),
+    ['Grassy Glide', 'Leech Life', 'High Horsepower'],
+  );
+  assert.equal(joined.forfeit, true);
+  assert.equal(joined.winner, 0);
+  const named = interpret(
+    format,
+    [
+      message(1, 'Jay sent out Bloom and Rillaboom!'),
+      message(2, "The opposing Bloom's Meganiumite is reacting to Jay’s Omni Ring!"),
+      message(5, 'The opposing Bloom used Dazzling Gleam!'),
+    ],
+    'auto',
+  );
+  assert.match(named.timeline, /Meganium \| Dazzling Gleam/);
+  const opening = [
+    message(1, 'Jay sent out Cotton and Stone!'),
+    message(2, 'Go! Swampert and Pelipper!'),
+    message(3, 'The battlefield got weird!'),
+    message(4, "It traced Swampert's Torrent!"),
+    message(9, 'The opposing Cotton used Follow Me!'),
+    message(11, 'The opposing Stone used Trick Room!'),
+    { kind: 'decision', time: 14 },
+    message(16, 'The opposing Cotton used Light Screen!'),
+    message(17, 'The opposing Stone used Protect!'),
+    { kind: 'decision', time: 19 },
+    message(21, 'The opposing Stone used Expanding Force!'),
+  ];
+  const byOpening = interpret(format, opening, 'auto');
+  assert.equal(byOpening.order[1], 'Indeedee, Gardevoir');
+  const unconfirmed = interpret(
+    format,
+    opening.filter(e => e.time !== 3 && e.time !== 4),
+    'auto',
+  );
+  assert.equal(unconfirmed.order[1], '');
+  const corrected = interpret(format, opening, 'auto', ['', ''], { names: { '1/cotton': 'Clefable' } });
+  assert.match(corrected.timeline, /Clefable \| Follow Me/);
   const blurredEffects = interpret(
     format,
     [

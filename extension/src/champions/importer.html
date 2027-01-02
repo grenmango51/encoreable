@@ -49,20 +49,33 @@ video{width:100%;border-radius:8px;display:block;margin:14px 0;background:#111a2
 #evidence button:hover{background:var(--soft)}.bar label:has(input[type=text]){flex:1}
 pre{padding:10px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:330px;overflow:auto;background:var(--bg);border-radius:8px}
 @media(max-width:800px){.grid{display:block}main{padding:16px 10px}section{padding:14px}}
+
+.quick .manual,.quick .grid>div:nth-child(2),.quick #scan,.quick #video:not([src]){display:none}
+.quick .grid{display:block}
+.quick main{max-width:760px}
+.quick .picker{padding:26px 18px;text-align:center;border:1px dashed var(--blue);background:var(--soft);border-radius:10px}
+.quick .picker .file{padding:11px 20px;font-size:16px}
+#filename{display:block;overflow-wrap:anywhere;margin-top:8px}
+.mode{display:flex;align-items:center;margin:14px 0;gap:8px;cursor:pointer}
+.mode input{width:17px;height:17px;accent-color:var(--blue)}
+.quick #stop,.quick #cancel{margin:0}
+.quick #status:not(:empty){border:1px solid var(--line)}
 </style>
 </head>
 <body><main>
 <nav><a id="home" href="/">← Encoreable recordings</a><span class="tag">Experimental · English</span></nav>
 <h1>Import Pokémon Champions</h1>
-<p>Turn a battle video into a playable simulation. Video and screenshots stay on this device.</p>
+<p>Choose one continuous game in English, starting before the leads appear. Your video and team screenshots stay on this device.</p>
 <div class="grid">
 <div>
 <section>
-<h2>1 &nbsp; Choose a battle</h2>
-<p>Use one continuous game, starting before the leads appear. Trim a stream using the times below. Keep this tab visible while scanning.</p>
-<input aria-label="Battle video" id="file" type="file" accept="video/*">
+<h2>Battle recording</h2>
+<label class="mode"><input id="auto" type="checkbox">Automatically save and open the simulation</label>
+<p id="guide">Trim a stream or choose a format below. You can also load a draft to review your readings.</p>
+<div class="picker"><label class="file primary">Choose video<input aria-label="Battle video" id="file" type="file" accept="video/*,.mov,.mp4,.webm"></label>
+<small id="filename"></small></div>
 <video id="video" muted controls playsinline preload="auto"></video>
-<div class="bar">
+<div class="manual"><div class="bar">
 <label>View<select id="layout"><option value="auto">Player · auto</option><option value="phone">Player · wide phone</option><option value="switch">Player · 16:9</option><option value="broadcast">Tournament broadcast</option></select></label>
 <label>Format<select id="format"><option value="gen9championsvgc2026regmd">VGC M-D</option><option value="gen9championsvgc2026regmdbo3">VGC M-D · Bo3</option><option value="gen9championsbssregmd">Singles M-D</option><option value="gen9championsvgc2026regmc">VGC M-C</option><option value="gen9championsvgc2026regmbbo3">VGC M-B · Bo3</option></select></label>
 <label>Battle date<input type="date" id="date"></label>
@@ -76,19 +89,22 @@ pre{padding:10px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:330px;ov
 <p>Enter the gameplay rectangle in original video pixels. Leave empty for the full frame.</p>
 <div class="bar"><label>X<input type="number" id="x" min="0"></label><label>Y<input type="number" id="y" min="0"></label><label>Width<input type="number" id="w" min="1"></label><label>Height<input type="number" id="h" min="1"></label></div>
 </details>
-<div class="bar"><button id="scan" class="primary" disabled>Scan video</button><button id="stop" hidden>Stop and review</button><small id="progress"></small></div>
-<progress id="meter" value="0" max="1" hidden></progress>
+</div><div class="bar"><button id="scan" class="primary" disabled>Scan video</button><button id="stop" hidden>Stop and review</button><button id="early" class="primary" hidden></button><button id="cancel" hidden>Cancel simulation</button><small id="progress"></small></div>
+<progress id="meter" value="0" max="1" hidden></progress><small>Keep this tab visible while scanning. Hidden sets, choices and rolls are guesses. You can review discrepancies in the replay.</small>
 </section>
-<section>
-<h2>2 &nbsp; Add team details</h2>
+<section class="manual">
+<h2>Team details</h2>
 <p>Optional. Choose the moves and Stat Points screenshots from the team summary, or paste a Showdown team. Check each reading before playing. You can paste images into either team box.</p>
 <div id="teams"></div>
 </section>
 </div>
 <div>
 <section>
-<h2>3 &nbsp; Review the battle</h2>
+<h2>Review the battle</h2>
 <p>Check both teams’ leads, replacements and targets. A highlighted target or an HP change can suggest who was attacked.</p>
+<details id="identities" hidden><summary>Check nicknames</summary>
+<small>These suggestions use moves, team usage and opening effects. Changing a name rebuilds the timeline from the readings.</small>
+<div id="aliases"></div></details>
 <details id="actions" hidden><summary id="clipCount">Review action clips and targets</summary>
 <small>Play a clip and choose the target you see. Leave it unknown to let the simulator try a target. Clips follow the original scan. Changing a target updates the timeline.</small><div id="clips"></div></details>
 <details id="health" hidden><summary id="hpCount">Review HP</summary>
@@ -111,10 +127,10 @@ pre{padding:10px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:330px;ov
 <label>Turn | Side | Pokémon | Move | Target
 <textarea id="timeline" spellcheck="false" rows="11" placeholder="1 | P1 | Kangaskhan | Fake Out +mega | Espathra"></textarea></label>
 <small>Use “switch” with the incoming Pokémon as the target. For a forced replacement, enter the new Pokémon and “replace”. Leave unknown targets blank.</small>
-<div class="bar"><label>Simulation attempts<select id="attempts"><option>8</option><option selected>24</option><option>96</option><option value="384">384 · slow</option></select></label><button id="build" class="primary">Simulate battle</button><button id="cancel" hidden>Cancel</button></div>
+<div class="bar"><label>Simulation attempts<select id="attempts"><option>8</option><option selected>24</option><option>96</option><option value="384">384 · slow</option></select></label><button id="build" class="primary">Simulate battle</button></div>
 </section>
 <section id="result" hidden>
-<h2>4 &nbsp; Check the simulation</h2>
+<h2>Check the simulation</h2>
 <p id="summary"></p>
 <p>Hidden sets, missed actions and rolls are guesses. Even a matching move sequence can have different HP and outcomes. Only simulated turns are playable.</p>
 <p class="warning" id="issues"></p>

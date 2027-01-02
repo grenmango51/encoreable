@@ -23,7 +23,10 @@ const fields = [
 ];
 const cards = [[], []];
 const hpEdits = new Map();
-let events = [],
+const identities = new Map();
+const hints = () => ({ date: $('date').value, names: Object.fromEntries(identities) });
+let suggestedDate = '',
+  events = [],
   derived,
   recording,
   source,
@@ -47,6 +50,16 @@ function status(text = '', error = false) {
   $('status').textContent = text;
   $('status').classList.toggle('error', error);
 }
+function mode(auto) {
+  $('auto').checked = auto;
+  document.body.classList.toggle('quick', auto);
+  $('guide').textContent = auto
+    ? 'For player recordings of VGC M-D doubles. Turn off automatic opening to trim a stream, add a team or change formats.'
+    : 'Set the time range and format before scanning. To check a saved draft, load it and choose the matching video.';
+}
+mode(!extension);
+if (!extension) $('rate').value = '3';
+$('auto').onchange = () => mode($('auto').checked);
 function invalidate() {
   $('result').hidden = true;
   if (recording) {
@@ -56,7 +69,7 @@ function invalidate() {
 }
 function controls() {
   for (const el of document.querySelectorAll('button,input,textarea,select')) {
-    if (!['stop', 'cancel'].includes(el.id)) el.disabled = busy;
+    if (!['stop', 'cancel', 'early'].includes(el.id)) el.disabled = busy;
   }
   $('scan').disabled = busy || !video.videoWidth;
   $('build').disabled = busy || (!$('order0').value.trim() && !$('team0').value.trim() && !$('timeline').value.trim());
@@ -72,7 +85,11 @@ async function task(fn) {
   try {
     await fn();
   } catch (error) {
-    status(error.message.split('\n')[0], true);
+    const message = error.message.split('\n')[0].replace(/^Error: /, '');
+    if (/Add the leads|too many participants/.test(message) && derived?.possibleNames?.length) {
+      $('identities').open = true;
+      status(message + ' Check the nicknames under Review the battle.', true);
+    } else status(message, true);
   } finally {
     busy = false;
     $('stop').hidden = $('cancel').hidden = true;
@@ -347,7 +364,7 @@ function revise(mode) {
       throw new Error('Enter HP in the form shown on the card, such as 64% or 117/192.');
     const next = events.slice();
     next[editing] = { ...e, text, original };
-    const updated = await invoke('interpret', $('format').value, next, $('layout').value, teams());
+    const updated = await invoke('interpret', $('format').value, next, $('layout').value, teams(), hints());
     if ($('timeline').value === before.timeline) $('timeline').value = updated.timeline;
     for (const i of [0, 1]) if ($('order' + i).value === before.order[i]) $('order' + i).value = updated.order[i];
     invalidate();
@@ -363,6 +380,23 @@ $('applyText').onclick = () => revise('apply');
 $('discardText').onclick = () => revise('ignore');
 $('resetText').onclick = () => revise('reset');
 function reviewActions() {
+  $('aliases').replaceChildren();
+  $('identities').hidden = !derived?.possibleNames?.length;
+  for (const entry of derived?.possibleNames || []) {
+    const label = document.createElement('label');
+    label.textContent = 'P' + (entry.side + 1) + ' · ' + entry.label + ' · ' + entry.moves.join(', ');
+    const select = document.createElement('select');
+    select.append(new Option('Unresolved', ''));
+    for (const name of entry.list) select.append(new Option(name, name));
+    select.value = entry.species;
+    select.onchange = () =>
+      task(async () => {
+        identities.set(entry.id, select.value);
+        await derive();
+      });
+    label.append(select);
+    $('aliases').append(label);
+  }
   showSignals();
   reviewHP();
   $('clips').replaceChildren();
@@ -485,7 +519,7 @@ function evidence() {
 const teams = () => [$('team0').value, $('team1').value];
 async function derive() {
   invalidate();
-  const result = await invoke('interpret', $('format').value, events, $('layout').value, teams());
+  const result = await invoke('interpret', $('format').value, events, $('layout').value, teams(), hints());
   derived = result;
   $('warnings').textContent =
     reviewNotes().join('\n') || (!result.timeline ? 'No moves found. Check the crop, view and language.' : '');
@@ -496,6 +530,7 @@ async function derive() {
 function clear() {
   events = [];
   hpEdits.clear();
+  identities.clear();
   derived = null;
   reviewActions();
   $('timeline').value = $('order0').value = $('order1').value = $('warnings').textContent = '';
@@ -505,12 +540,25 @@ function clear() {
 $('file').onchange = () => {
   const file = $('file').files[0];
   if (!file) return;
-  if (source) {
-    URL.revokeObjectURL(source);
-    clear();
-  }
-  invalidate();
+  $('file').value = '';
+  $('filename').textContent = file.name;
+  if (source) URL.revokeObjectURL(source);
+  if (source || $('auto').checked) clear();
+  if (!events.length) invalidate();
   clipEnd = Infinity;
+  if ($('auto').checked) {
+    if ($('date').value === suggestedDate) $('date').value = suggestedDate = '';
+    const modified = new Date(file.lastModified);
+    if (
+      !$('date').value &&
+      Number.isFinite(modified.getTime()) &&
+      modified.getFullYear() >= 2026 &&
+      modified <= new Date()
+    ) {
+      $('date').value = suggestedDate = modified.toISOString().slice(0, 10);
+      $('filename').textContent += ' · Using file date ' + $('date').value + ' for team guesses';
+    }
+  }
   video.src = source = URL.createObjectURL(file);
   $('scan').disabled = true;
   status();
@@ -522,63 +570,91 @@ video.onloadedmetadata = () => {
   }
   $('progress').textContent = video.videoWidth + ' × ' + video.videoHeight + ' · ' + stamp(video.duration);
   controls();
+  if ($('auto').checked)
+    task(async () => {
+      try {
+        await scan();
+        if (stop) return;
+        if (!derived?.timeline.trim())
+          throw new Error('No moves found. Check the game language and crop, then scan again.');
+        await build(true);
+        if (recording.champions.matched && recording.champions.completed) {
+          $('cancel').hidden = true;
+          status('Opening the simulation…');
+          await play();
+        } else {
+          status('No matching moves. Review the leads and timeline before playing.', true);
+        }
+      } finally {
+        mode(false);
+      }
+    });
 };
 video.onerror = () => status('This browser cannot decode the video. Try MP4 or WebM.', true);
-$('scan').onclick = () =>
-  task(async () => {
-    const from = Number($('start').value),
-      end = Math.min(video.duration, Number($('end').value));
-    if (!Number.isFinite(end) || from < 0 || !(from < end))
-      throw new Error('Choose a start before the end of the video.');
-    const area = crop(),
-      layout = $('layout').value,
-      rate = Number($('rate').value);
-    if (![1, 2, 3, 4].includes(rate)) throw new Error('Choose a sample rate.');
-    video.pause();
-    clipEnd = Infinity;
-    clear();
-    stop = false;
-    $('stop').hidden = $('meter').hidden = false;
-    video.playbackRate = 3;
-    const previous = new Map();
-    try {
-      for (let n = 0; !stop; n++) {
-        const time = from + n / rate;
-        if (time >= end) break;
-        if (!n) await seek(time);
-        else await advance(time);
-        const readings = await recognize(await createImageBitmap(video), {
-          time: video.currentTime,
-          layout,
-          crop: area,
-          reset: !n,
-        });
-        for (const e of readings) {
-          const key = [e.kind, e.side, e.slot].join();
-          const value = JSON.stringify({ ...e, time: 0, confidence: 0 });
-          const prev = previous.get(key);
-          // Retain a stable display periodically, even during a long
-          // decision. Count from the last saved sample, not the last frame.
-          if (!prev || prev.value !== value || time - prev.time >= 4) {
-            previous.set(key, { time, value });
-            events.push(e);
-          }
-        }
-        $('meter').value = Math.min(1, (time + 1 / rate - from) / (end - from));
-        $('progress').textContent = stamp(time) + ' / ' + stamp(end) + ' · ' + events.length + ' readings';
-        if (events.length >= 12000) {
-          stop = true;
-          break;
+$('scan').onclick = () => task(scan);
+async function scan() {
+  const from = Number($('start').value),
+    end = Math.min(video.duration, Number($('end').value));
+  if (!Number.isFinite(end) || from < 0 || !(from < end))
+    throw new Error('Choose a start before the end of the video.');
+  const area = crop(),
+    layout = $('layout').value,
+    rate = Number($('rate').value);
+  if (![1, 2, 3, 4].includes(rate)) throw new Error('Choose a sample rate.');
+  video.pause();
+  clipEnd = Infinity;
+  clear();
+  stop = false;
+  $('stop').hidden = $('meter').hidden = false;
+  status('Reading battle messages and HP…');
+  video.playbackRate = 6;
+  const previous = new Map();
+  try {
+    await seek(from);
+    for (let n = 0; !stop; n++) {
+      const time = from + n / rate;
+      if (time >= end) break;
+      // Decode towards the next sample while OCR processes this one.
+      // Never queue a second bitmap or skip a sample when OCR is slow.
+      const at = video.currentTime;
+      const bitmap = await createImageBitmap(video);
+      const next = from + (n + 1) / rate;
+      const [readings] = await Promise.all([
+        recognize(bitmap, { time: at, layout, crop: area, reset: !n }),
+        next < end ? advance(next) : undefined,
+      ]);
+      for (const e of readings) {
+        const key = [e.kind, e.side, e.slot].join();
+        const value = JSON.stringify({ ...e, time: 0, confidence: 0 });
+        const prev = previous.get(key);
+        // Retain a stable display periodically, even during a long
+        // decision. Count from the last saved sample, not the last frame.
+        if (!prev || prev.value !== value || time - prev.time >= 4) {
+          previous.set(key, { time, value });
+          events.push(e);
         }
       }
-    } finally {
-      video.pause();
-      video.playbackRate = 1;
-      evidence();
-      if (events.length) await derive();
+      $('meter').value = Math.min(1, (time + 1 / rate - from) / (end - from));
+      $('progress').textContent = stamp(time) + ' / ' + stamp(end) + ' · ' + events.length + ' readings';
+      if (events.length >= 12000) {
+        stop = true;
+        break;
+      }
     }
-    status(stop ? 'Scan stopped. Review the partial reading.' : 'Scan complete. Check the timeline before simulating.');
-  });
+  } finally {
+    video.pause();
+    video.playbackRate = 1;
+    ocr?.close();
+    ocr = null;
+    $('stop').hidden = true;
+    evidence();
+    if (events.length) {
+      status('Identifying Pokémon and reconstructing turns…');
+      await derive();
+    }
+  }
+  status(stop ? 'Scan stopped. Review the partial reading.' : 'Scan complete. Check the timeline before simulating.');
+}
 $('stop').onclick = () => {
   stop = true;
 };
@@ -587,6 +663,7 @@ $('download').onclick = () =>
   save(
     {
       championsDraft: 1,
+      names: Object.fromEntries(identities),
       hpEdits: Object.fromEntries(hpEdits),
       attempts: Number($('attempts').value),
       fields: Object.fromEntries(fields.map(id => [id, $(id).value])),
@@ -599,39 +676,44 @@ $('load').onchange = () =>
     const file = $('load').files[0];
     $('load').value = '';
     if (!file || file.size > 12000000) throw new Error('Choose a Champions draft under 12 MB.');
-    const d = JSON.parse(await file.text());
-    if (
-      d.championsDraft !== 1 ||
-      !Array.isArray(d.events) ||
-      d.events.length > 12000 ||
-      d.events.some(
-        e =>
-          !e ||
-          !Number.isFinite(e.time) ||
-          e.time < 0 ||
-          typeof e.kind !== 'string' ||
-          (e.side != null && ![0, 1].includes(e.side)) ||
-          (e.slot != null && ![0, 1].includes(e.slot)),
-      ) ||
-      !fields.every(k => typeof d.fields?.[k] === 'string')
-    )
-      throw new Error('Choose a Champions video draft.');
-    clear();
-    cards.forEach((c, i) => {
-      c.length = 0;
-      $('card' + i).textContent = '';
-    });
-    for (const k of fields) $(k).value = d.fields[k];
-    if ([8, 24, 96, 384].includes(d.attempts)) $('attempts').value = String(d.attempts);
-    events = d.events;
-    for (const [k, v] of Object.entries(d.hpEdits || {}))
-      if (typeof v === 'string' && /^[1-9]\d?\/[01]\/.+/.test(k)) hpEdits.set(k, v);
-    evidence();
-    derived = await invoke('interpret', $('format').value, events, $('layout').value, teams());
-    reviewActions();
-    $('warnings').textContent = reviewNotes().join('\n');
-    status('Draft loaded. Choose the original video to review frames.');
+    await loadDraft(JSON.parse(await file.text()));
   });
+async function loadDraft(d) {
+  mode(false);
+  if (
+    d.championsDraft !== 1 ||
+    !Array.isArray(d.events) ||
+    d.events.length > 12000 ||
+    d.events.some(
+      e =>
+        !e ||
+        !Number.isFinite(e.time) ||
+        e.time < 0 ||
+        typeof e.kind !== 'string' ||
+        (e.side != null && ![0, 1].includes(e.side)) ||
+        (e.slot != null && ![0, 1].includes(e.slot)),
+    ) ||
+    !fields.every(k => typeof d.fields?.[k] === 'string')
+  )
+    throw new Error('Choose a Champions video draft.');
+  clear();
+  suggestedDate = '';
+  cards.forEach((c, i) => {
+    c.length = 0;
+    $('card' + i).textContent = '';
+  });
+  for (const k of fields) $(k).value = d.fields[k];
+  if ([8, 24, 96, 384].includes(d.attempts)) $('attempts').value = String(d.attempts);
+  events = d.events;
+  for (const [id, name] of Object.entries(d.names || {})) if (typeof name === 'string') identities.set(id, name);
+  for (const [k, v] of Object.entries(d.hpEdits || {}))
+    if (typeof v === 'string' && /^[1-9]\d?\/[01]\/.+/.test(k)) hpEdits.set(k, v);
+  evidence();
+  derived = await invoke('interpret', $('format').value, events, $('layout').value, teams(), hints());
+  reviewActions();
+  $('warnings').textContent = reviewNotes().join('\n');
+  status('Draft loaded. Choose the original video to review frames.');
+}
 for (const i of [0, 1]) {
   const section = document.createElement('details');
   section.open = !i;
@@ -706,75 +788,152 @@ for (const id of [...fields, 'attempts'])
     controls();
   });
 controls();
-$('build').onclick = () =>
-  task(async () => {
-    invalidate();
-    status('Trying legal teams, choices and rolls…');
-    $('cancel').hidden = false;
-    const format = $('format').value,
-      layout = $('layout').value;
-    derived = await invoke('interpret', format, events, layout, teams());
-    reviewHP();
-    const result = await invoke('championsBattle', {
-      ...derived,
-      hp: selectedHP(),
-      format,
-      layout,
-      teams: teams(),
-      date: $('date').value,
-      order: [$('order0').value, $('order1').value],
-      timeline: $('timeline').value,
-      attempts: Number($('attempts').value),
-    });
-    recording = result.recording;
-    const details = recording.champions;
-    showSignals();
-    details.observations = events;
-    details.hpEdits = Object.fromEntries(hpEdits);
-    details.battleDate = $('date').value || null;
-    details.span = [Number($('start').value), Number($('end').value)];
-    details.teamsSupplied = teams().map(text => Boolean(text.trim()));
-    const review = reviewNotes();
-    details.review = [...review, ...[$('card0'), $('card1')].map(e => e.textContent).filter(Boolean)];
-    $('summary').textContent =
-      details.matched +
-      ' of ' +
-      details.count +
-      ' move lines matched in order. ' +
-      details.completed +
-      (details.completed === 1 ? ' turn' : ' turns') +
-      ' simulated. ' +
-      details.matchedHP +
-      ' of ' +
-      details.checkedHP +
-      ' checked HP readings matched. ' +
-      details.matchedEffects +
-      ' of ' +
-      details.effects.length +
-      ' effect readings matched. ' +
-      details.pinnedDraws +
-      (details.pinnedDraws === 1 ? ' simulated roll adjusted.' : ' simulated rolls adjusted.');
-    $('issues').textContent = [...details.warnings, ...details.review].join('\n');
-    $('sets').textContent = details.teams.join('\n');
-    $('log').textContent = result.log.join('\n');
-    $('result').hidden = false;
-    $('result').scrollIntoView({ block: 'nearest' });
-    status();
-  });
+$('build').onclick = () => task(() => build(false));
+async function build(automatic) {
+  invalidate();
+  status('Trying legal teams, choices and rolls…');
+  $('cancel').hidden = false;
+  const format = $('format').value,
+    layout = $('layout').value;
+  if (!automatic) derived = await invoke('interpret', format, events, layout, teams(), hints());
+  reviewHP();
+  const options = {
+    ...derived,
+    hp: selectedHP(),
+    format,
+    layout,
+    teams: teams(),
+    date: $('date').value,
+    order: [$('order0').value, $('order1').value],
+    timeline: $('timeline').value,
+    attempts: Number($('attempts').value),
+  };
+  let result = await invoke('championsBattle', options);
+  if (automatic && options.attempts < 384 && needsRetry(result.recording.champions)) {
+    status('Checking alternative teams, choices and rolls…');
+    // Keep the first round-tripped battle available during the longer
+    // search. Opening it explicitly cancels only the refinement.
+    const first = result.recording.champions;
+    let openFirst = false;
+    const early = $('early');
+    early.hidden = !first.matched || !first.completed;
+    early.textContent = 'Play now · ' + first.matched + '/' + first.count + ' moves matched';
+    early.onclick = () => {
+      openFirst = true;
+      $('cancel').click();
+    };
+    try {
+      const retry = await invoke('championsBattle', { ...options, attempts: 384 });
+      if (quality(retry.recording.champions) > quality(first)) result = retry;
+    } catch (error) {
+      if (!openFirst) throw error;
+      first.warnings.push('Opened the first simulation before the longer search finished.');
+    } finally {
+      early.hidden = true;
+      early.onclick = null;
+    }
+  }
+  const details = result.recording.champions;
+  details.names = Object.fromEntries(identities);
+  details.observations = events;
+  details.playerLog = result.log;
+  details.fields = Object.fromEntries(fields.map(id => [id, $(id).value]));
+  details.hpEdits = Object.fromEntries(hpEdits);
+  details.battleDate = $('date').value || null;
+  if (suggestedDate && details.battleDate === suggestedDate)
+    details.warnings.unshift('Team guesses use the file modification date. Change the battle date if needed.');
+  details.span = [Number($('start').value), Number($('end').value)];
+  details.teamsSupplied = teams().map(text => Boolean(text.trim()));
+  const review = reviewNotes();
+  details.review = [...review, ...[$('card0'), $('card1')].map(e => e.textContent).filter(Boolean)];
+  display(result.recording, result.log);
+  if (!automatic) $('result').scrollIntoView({ block: 'nearest' });
+  status();
+}
+function display(saved, log) {
+  recording = saved;
+  const details = saved.champions;
+  showSignals();
+  $('summary').textContent =
+    details.matched +
+    ' of ' +
+    details.count +
+    ' move lines matched in order. ' +
+    details.completed +
+    (details.completed === 1 ? ' turn' : ' turns') +
+    ' simulated. ' +
+    details.matchedHP +
+    ' of ' +
+    details.checkedHP +
+    ' checked HP readings matched. ' +
+    details.matchedEffects +
+    ' of ' +
+    details.effects.length +
+    ' effect readings matched. ' +
+    details.pinnedDraws +
+    (details.pinnedDraws === 1 ? ' simulated roll adjusted.' : ' simulated rolls adjusted.');
+  $('issues').textContent = [...details.warnings, ...details.review].join('\n');
+  $('sets').textContent = details.teams.join('\n');
+  $('log').textContent = log.join('\n');
+  $('result').hidden = false;
+}
+function needsRetry(d) {
+  return (
+    d.matched !== d.count ||
+    d.matchedHP !== d.checkedHP ||
+    d.matchedEffects !== d.effects.length ||
+    (d.observedWinner != null && d.observedWinner !== d.simulatedWinner) ||
+    d.warnings.some(w => w.includes('extra move'))
+  );
+}
+function quality(d) {
+  return (
+    10 * d.matched +
+    d.completed +
+    d.matchedHP +
+    d.matchedEffects / 4 -
+    5 * Number(d.observedWinner != null && d.observedWinner !== d.simulatedWinner) -
+    d.warnings.filter(w => w.includes('extra move')).length
+  );
+}
 $('cancel').onclick = () => {
   sim?.close();
   sim = null;
 };
 $('export').onclick = () => save(recording, '.log.json');
-$('play').onclick = () =>
+$('play').onclick = () => task(play);
+async function play() {
+  const saved = await store.put({ name: name() + '.log.json', text: JSON.stringify(recording), source: 'champions' });
+  const request = { op: 'open', recordingId: saved.id, turn: 1 };
+  if (extension) {
+    const reply = await chrome.runtime.sendMessage(request);
+    if (!reply?.ok) throw new Error(reply?.error || 'Open the saved game from Recordings.');
+  } else {
+    sessionStorage.setItem('encoreable-open', JSON.stringify(request));
+    location.assign('/battle.html');
+  }
+}
+
+const reviewId = !extension && new URLSearchParams(location.search).get('review');
+if (reviewId)
   task(async () => {
-    const saved = await store.put({ name: name() + '.log.json', text: JSON.stringify(recording), source: 'champions' });
-    const request = { op: 'open', recordingId: saved.id, turn: 1 };
-    if (extension) {
-      const reply = await chrome.runtime.sendMessage(request);
-      if (!reply?.ok) throw new Error(reply?.error || 'Open the saved game from Recordings.');
-    } else {
-      sessionStorage.setItem('encoreable-open', JSON.stringify(request));
-      location.assign('/battle.html');
-    }
+    mode(false);
+    status('Loading the saved readings…');
+    const row = await store.get(reviewId);
+    if (!row?.champions) throw new Error('This recording is unavailable in this browser.');
+    const saved = JSON.parse(row.text);
+    const d = saved.champions;
+    if (!d.fields || !Array.isArray(d.playerLog)) throw new Error('This recording has no saved video draft.');
+    await loadDraft({
+      championsDraft: 1,
+      fields: d.fields,
+      attempts: d.attempts,
+      events: d.observations,
+      hpEdits: d.hpEdits,
+      names: d.names,
+    });
+    display(saved, d.playerLog);
+    status(
+      'Review the simulation below. Choose the original video to replay clips. Saving changes creates a separate recording.',
+    );
   });

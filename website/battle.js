@@ -43,6 +43,24 @@ async function open() {
   if (request.recordingId) {
     const row = await store.get(request.recordingId);
     if (!row) throw new Error('Recording unavailable.');
+    if (row.champions) {
+      const details = JSON.parse(row.text).champions;
+      const link = document.createElement('a');
+      link.className = 'video-review';
+      link.textContent = 'Video simulation';
+      if (details.fields && Array.isArray(details.playerLog)) {
+        link.target = '_blank';
+        link.rel = 'noopener';
+        link.addEventListener('click', event => event.stopPropagation());
+        link.href = '/champions.html?review=' + encodeURIComponent(row.id);
+        const partial = details.matched !== details.count || details.warnings?.some?.(w => typeof w === 'string' && w.includes('extra move')) ||
+          (details.observedWinner != null && details.observedWinner !== details.simulatedWinner);
+        link.textContent = (partial ? 'Partial simulation' : 'Video simulation') + ' · Review';
+        link.title = 'Review the video readings, guessed sets and differences from the recording';
+        if (partial) link.classList.add('partial');
+      }
+      document.getElementById('header').append(link);
+    }
     request.recording = {text:row.text, name:row.name, replay:row.source?.split('/')[1]};
   }
   status.hidden = true;

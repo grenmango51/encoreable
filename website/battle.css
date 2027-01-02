@@ -5,3 +5,9 @@
 body {background:#f5f6f8!important}
 #header .logo,.battle-log-add,.timerbutton {display:none!important}
 .battle-log {bottom:0!important}
+#header .video-review {position:absolute;top:8px;left:154px;z-index:200;font:600 14px/24px system-ui;color:#214b77}
+#header .video-review.partial {color:#893a10}
+@media (max-width:400px) {
+  #header .video-review {left:129px;font-size:12px}
+  #header .home {font-size:13px;left:7px}
+}

@@ -1,4 +1,4 @@
-import { betweenMoves, observe, readMessage } from './protocol.mjs';
+import { alignEffects, betweenMoves, observe, readMessage } from './protocol.mjs';
 import prior from '../../../scripts/fixtures/usage-spreads.json' with { type: 'json' };
 import { createRequire } from 'module';
 import { guessTeam, checkedTeam, hpGuess, trainingFor } from '../../../scripts/lib/replay-teams.mjs';
@@ -125,7 +125,7 @@ export function cardsToTeam(format, cards) {
 
 // A nickname is local to one team. A unique learnset match is only a
 // suggestion: the observed move might have been called or copied.
-function nicknameHints(events, teams, dex, find, format) {
+function nicknameHints(events, teams, dex, find, format, options) {
   const aliases = [new Map(), new Map()];
   for (const [side, text] of teams.entries()) {
     for (const mon of Teams.import(text || '') || []) {
@@ -135,7 +135,11 @@ function nicknameHints(events, teams, dex, find, format) {
       aliases[side].set(key, aliases[side].has(key) ? null : { species: species.name, supplied: true });
     }
   }
-  const unknown = [];
+  const unknown = [],
+    possibleNames = [];
+  // A stone can identify a nickname used much
+  // earlier. Keep competing readings separate from supplied identities.
+  const stones = [new Map(), new Map()];
   for (const e of events) {
     // A menu ties several moves to one nickname even if only one
     // of them was actually used. Do not invent actions from a menu.
@@ -145,6 +149,18 @@ function nicknameHints(events, teams, dex, find, format) {
       continue;
     }
     if (e.kind !== 'message' || !e.text || e.text.length > 150) continue;
+    const stone = /^(?:(?:the )?([anou]pp[oa]sing) )?(.{3,22}?)[’']s (.{4,28}?) is reacting /i.exec(e.text);
+    if (stone) {
+      const side = stone[1] ? 1 : 0,
+        owner = toID(stone[2]);
+      const item = dex.items.get(find('items', stone[3]));
+      const names = Object.keys(item.megaStone || {});
+      if (names.length === 1 && !find('species', owner) && !aliases[side].has(owner)) {
+        const list = stones[side].get(owner) || new Set();
+        list.add(dex.species.get(names[0]).baseSpecies);
+        stones[side].set(owner, list);
+      }
+    }
     const m = /^(?:(?:the )?([anou]pp[oa]sing) )?(.{3,22}?) used (.{3,35}?)(?:[!?]|$)/i.exec(e.text);
     if (!m) continue;
     const move = find('moves', m[3]);
@@ -159,19 +175,25 @@ function nicknameHints(events, teams, dex, find, format) {
     );
     if (hits.length > 1) return;
     if (!hits.length && unknown.length >= 16) return;
-    const group = hits[0] || { side, names: new Set(), moves: new Set() };
+    const group = hits[0] || { side, label: owner, names: new Set(), moves: new Set() };
     if (!hits.length) unknown.push(group);
     if (group.names.size < 12) group.names.add(name);
     group.moves.add(toID(move));
   }
-  for (const { side, names, moves } of unknown) {
-    if (moves.size < 2 || moves.size > 4) continue;
+  for (const [side, group] of stones.entries()) {
+    for (const [owner, species] of group)
+      if (species.size === 1) aliases[side].set(owner, { species: [...species][0] });
+  }
+  const priorSets = formatGuesses(format, options.date)?.sets;
+  for (const { side, names, moves, label } of unknown) {
+    if (moves.size > 4 || moves.size < 2) continue;
+    if ([...names].some(n => aliases[side].has(n))) continue;
     const candidates = new Set();
     for (const mon of dex.species.all()) {
       if (mon.isNonstandard || mon.battleOnly) continue;
       const pool = dex.species.getMovePool(mon.id);
       if ([...moves].every(move => pool.has(move))) candidates.add(mon.baseSpecies);
-      if (candidates.size > 24) break;
+      if (candidates.size > 96) break;
     }
     // A repeatedly printed maximum can distinguish otherwise identical
     // menu matches. Ask Showdown, and keep this a reviewable suggestion.
@@ -198,14 +220,120 @@ function nicknameHints(events, teams, dex, find, format) {
         }
       }
     }
-    if (candidates.size !== 1) continue;
-    const [species] = candidates;
-    for (const name of names) aliases[side].set(name, { species, moves });
+    if (!candidates.size || candidates.size > 96) continue;
+    const id = side + '/' + toID(label);
+    const list = [...candidates];
+    const support = s => [...moves].filter(m => priorSets?.[s]?.moves.includes(m)).length;
+    list.sort((a, b) => support(b) - support(a) || a.localeCompare(b));
+    let species = moves.size >= 2 && list.length === 1 ? list[0] : '';
+    // A unique common set is a starting guess for the video simulation
+    // only. Let the player correct it or leave the name unresolved.
+    if (
+      !species &&
+      moves.size >= 3 &&
+      list.length <= 12 &&
+      support(list[0]) === moves.size &&
+      support(list[1]) < moves.size
+    )
+      species = list[0];
+    const edit = options.names?.[id];
+    if (edit === '' || candidates.has(edit)) species = edit;
+    possibleNames.push({ id, side, label, species, list, moves: [...moves].map(m => dex.moves.get(m).name) });
+    if (species) for (const name of names) aliases[side].set(name, { species, moves });
   }
-  return aliases;
+  return { aliases, possibleNames };
 }
 
-export function interpret(format, events, layout, teams = ['', '']) {
+// Some opponents reveal both lead nicknames before either species.
+// Probe the opening in isolation. Only suggest an identity when one
+// candidate accounts for a message that no other candidate produces.
+// The actual team still goes through the full validator and simulator.
+function openingNames(format, dex, events, names, order, effects, options) {
+  if (format.includes('bss') || options.probed || names.length < 2) return;
+  const opening = effects.filter(e => !e.turn).slice(0, 12);
+  if (!opening.length) return;
+  const side = order.findIndex(team => team.length < 2);
+  if (side < 0 || order[1 - side].length < 2) return;
+  const unresolved = names.filter(
+    x => x.side === side && !x.species && x.moves.length >= 2 && !(x.id in (options.names || {})),
+  );
+  if (unresolved.length < 2) return;
+  const banner = events.find(x => x.kind === 'message' && (side ? / sent out .+ and /i : /^Go! .+ and /i).test(x.text));
+  if (!banner) return;
+  const labels = banner.text.replace(side ? /^.* sent out /i : /^Go! /i, '').split(/ and /i);
+  if (labels.length !== 2) return;
+  const leads = labels.map(label =>
+    unresolved.filter(x => distance(toID(x.label), toID(label)) <= Math.ceil(x.label.length / 3)),
+  );
+  if (leads.some(a => a.length !== 1) || leads[0][0] === leads[1][0]) return;
+  const species = dex.species.all().filter(s => !s.isNonstandard && !s.battleOnly);
+  const variants = leads.map(([group]) =>
+    species
+      .filter(
+        s => group.list.includes(s.baseSpecies) && group.moves.every(m => dex.species.getMovePool(s.id).has(toID(m))),
+      )
+      .flatMap(s =>
+        Object.values(s.abilities).map(ability => ({
+          ...blank(s.name),
+          name: s.baseSpecies,
+          ability,
+          moves: group.moves,
+        })),
+      ),
+  );
+  if (!variants[0].length || !variants[1].length || variants[0].length * variants[1].length > 768) return;
+  const known = order[1 - side].slice(0, 2).map(s => ({ ...blank(s), ability: dex.species.get(s).abilities[0] }));
+  const sources = opening.map(() => new Set());
+  const player = (team, index) => ({ name: 'Player ' + index, team: Teams.pack(team) });
+  const other = player(known, 2 - side);
+  for (const a of variants[0])
+    for (const b of variants[1]) {
+      if (a.name === b.name) continue;
+      const trial = player([a, b], side + 1);
+      const battle = new Battle({
+        formatid: format,
+        seed: [1, 2, 3, 4],
+        p1: side ? other : trial,
+        p2: side ? trial : other,
+      });
+      try {
+        battle.makeChoices('team 12', 'team 12');
+        const matches = alignEffects(battle.log, opening);
+        for (const [i, index] of matches.entries()) {
+          if (index == null) continue;
+          const line = battle.log[index];
+          for (const [j, mon] of [a, b].entries()) {
+            const slot = 'p' + (side + 1) + (j ? 'b' : 'a') + ': ';
+            if (line.split('|')[2]?.startsWith(slot) || line.includes('[of] ' + slot))
+              sources[i].add(j + '/' + mon.name);
+          }
+        }
+      } finally {
+        battle.destroy();
+      }
+    }
+  const inferred = {};
+  // An announcement can point to either lead until a second one
+  // identifies a different species in one of those two slots.
+  for (let pass = 0; pass < 2; pass++) {
+    const unique = sources
+      .map(set =>
+        [...set].filter(id => {
+          const assigned = inferred[leads[Number(id[0])][0].id];
+          return !assigned || assigned === id.slice(2);
+        }),
+      )
+      .filter(ids => ids.length === 1)
+      .flat();
+    for (const [j, [group]] of leads.entries()) {
+      const support = new Set(unique.filter(id => id.startsWith(j + '/')));
+      if (support.size === 1) inferred[group.id] = [...support][0].slice(2);
+    }
+  }
+  if (Object.keys(inferred).length) return inferred;
+}
+
+export function interpret(format, events, layout, teams = ['', ''], options = {}) {
   const { find, dex } = dictionary(format),
     broadcast = layout === 'broadcast';
   const hints = [new Map(), new Map()],
@@ -241,7 +369,7 @@ export function interpret(format, events, layout, teams = ['', '']) {
     }
     return map.get(species);
   }
-  const aliases = nicknameHints(events, teams, dex, find, format);
+  const { aliases, possibleNames } = nicknameHints(events, teams, dex, find, format, options);
   function identify(side, text) {
     const name = toID(text);
     const exact = aliases[side].get(name);
@@ -333,6 +461,66 @@ export function interpret(format, events, layout, teams = ['', '']) {
     matches.sort((x, y) => x.cost - y.cost);
     if (matches.length && matches[0].cost !== matches[1]?.cost) return matches[0];
   }
+  // On compact screens the verb can merge into the actor. Require a
+  // unique active name and a move suffix from its Showdown pool. For
+  // a damaged suffix require a second reading of the same long name.
+  function joinedMove(text, readings) {
+    if (text.length > 95) return;
+    const prefix = /^the (\S{6,10}) /i.exec(text);
+    const side = prefix ? 1 : 0;
+    if (
+      prefix &&
+      distance(toID(prefix[1]), 'opposing') > 3 &&
+      !readings.some(r => /the (?:opp[oa]sing) /i.test(r?.text))
+    )
+      return;
+    const words = text
+      .slice(prefix?.[0].length || 0)
+      .trim()
+      .split(/\s+/);
+    const hits = new Set();
+    for (let n = 1; n <= Math.min(words.length - 1, 5); n++) {
+      const suffix = toID(words.slice(-n).join(''));
+      if (suffix.length < 6) continue;
+      const left = toID(words.slice(0, -n).join(''));
+      if (!left.endsWith('ed')) continue;
+      const exact = dex.moves.getByID(suffix);
+      for (const mon of active[side]) {
+        if (!mon) continue;
+        const pool = dex.species.getMovePool(toID(mon));
+        let move = exact;
+        if (!move.exists && suffix.length >= 10) {
+          const near = [...pool].filter(
+            m =>
+              Math.abs(m.length - suffix.length) <= 3 &&
+              distance(m, suffix) <= 3 &&
+              readings.some(r => {
+                if (typeof r?.text !== 'string') return false;
+                const other = toID(
+                  r.text
+                    .split('!')[0]
+                    .replace(/[^a-z0-9]+$/i, '')
+                    .split(/\s+/)
+                    .slice(-n)
+                    .join(''),
+                );
+                return other !== suffix && distance(m, other) <= 3;
+              }),
+          );
+          if (near.length === 1) move = dex.moves.getByID(near[0]);
+        }
+        if (!move.exists || move.isNonstandard || !pool.has(move.id)) continue;
+        for (const length of [3, 4, 5]) {
+          const verb = left.slice(-length);
+          const actor = left.slice(0, -length);
+          if (actor.length < 4 || !verb.endsWith('ed') || distance(verb, 'used') > 2) continue;
+          if (distance(actor, toID(mon)) > Math.min(2, Math.floor(toID(mon).length / 4))) continue;
+          hits.add((side ? 'The opposing ' : '') + mon + ' used ' + move.name);
+        }
+      }
+    }
+    if (hits.size === 1) return [...hits][0];
+  }
   // Read a banner as a whole. A less confident threshold can preserve the
   // verb and both names better. Keep competing readings in the raw frames.
   function phrase(e) {
@@ -346,7 +534,7 @@ export function interpret(format, events, layout, teams = ['', '']) {
         .split('!')[0]
         .replace(/[.]+$/, '');
       text = text
-        .replace(/\b(?:sent ou[lti]|seat out|sot out|se[ro] out|sent nut|sent cut) /i, 'sent out ')
+        .replace(/\b(?:s[ea][ano][tl] [oc][up][lti]|seat out|sot out|se[ro] out|sent nut|sent cut) /i, 'sent out ')
         .replace(/ (?:narshly|rarhly) tell$/i, ' harshly fell')
         .replace(/\b(?:tainted|f[a-z]inted)(?=[! .]|$)/i, 'fainted')
         .replace(/\bsuper e[a-z]ective on /i, 'super effective on ')
@@ -357,8 +545,8 @@ export function interpret(format, events, layout, teams = ['', '']) {
           find('moves', words) ? end + ' used ' + words : match,
         );
       let score = (reading.confidence || 0) / 100;
-      text = text.replace(/^the (\S{6,10}) /i, (prefix, word) =>
-        distance(toID(word), 'opposing') <= 2 ? 'The opposing ' : prefix,
+      text = text.replace(/^(\S{2,4}) (\S{6,10}) /i, (prefix, article, word) =>
+        distance(toID(word), 'opposing') <= (toID(article) === 'the' ? 2 : 1) ? 'The opposing ' : prefix,
       );
       const used = /^(.+?) used (.+)$/i.exec(text);
       if (used) {
@@ -386,8 +574,19 @@ export function interpret(format, events, layout, teams = ['', '']) {
           text = used[1] + ' used ' + move;
         }
       } else if (readMessage(text, effectSubject, find).length) score += 3;
-      else if (/sent out |^Go |withdrew |come back|fainted|forfeit|^You (?:defeated|[lf]ost to) /i.test(text))
-        score += 2;
+      else if (/sent out |^Go /i.test(text)) {
+        const parts = text.replace(/^.*sent out |^Go /i, '').split(/ and /i);
+        score += 2 + parts.filter(x => find('species', x.split(/ the /i)[0])).length;
+      } else if (/withdrew |come back|fainted|forfeit|^You (?:defeated|[lf]ost to) /i.test(text)) score += 2;
+      if (score < 1 && !e.original) {
+        const repaired = joinedMove(text, readings);
+        if (repaired) {
+          score += 3;
+          text = repaired;
+          if (!best || score > best.score) best = { score, text, reading, repaired: true };
+          continue;
+        }
+      }
       if (!best || score > best.score) best = { score, text, reading };
     }
     return best;
@@ -498,6 +697,17 @@ export function interpret(format, events, layout, teams = ['', '']) {
         continue;
       }
       if (percent && +m[1] > 100) continue;
+      // A noisy label on a moving HP bar must not introduce a fifth
+      // participant after all selected slots have been identified.
+      if (
+        order[e.side].length >= (format.includes('bss') ? 3 : 4) &&
+        !order[e.side].includes(species) &&
+        !actors[e.side].has(species) &&
+        toID(e.owner) !== toID(species)
+      ) {
+        warnings.add('Check HP name at ' + e.time.toFixed(1) + 's • ' + e.owner);
+        continue;
+      }
       see(e.side, species, e.slot);
       const value = percent ? +m[1] + '%' : +m[1] + '/' + m[2];
       hp.push({
@@ -534,6 +744,7 @@ export function interpret(format, events, layout, teams = ['', '']) {
       const chosen = phrase(e);
       if (!chosen) continue;
       const { text, reading } = chosen;
+      if (chosen.repaired) warnings.add('Check move at ' + e.time.toFixed(1) + 's • ' + reading.text + ' → ' + text);
       if (reading !== e) e = { ...e, text: reading.text, confidence: reading.confidence };
       const groups = readMessage(text, effectSubject, find);
       const before = effects.length;
@@ -580,7 +791,7 @@ export function interpret(format, events, layout, teams = ['', '']) {
         }
       }
       let m;
-      if (/b[ao]ttle (?:has )?ended due (?:t[ao] a|2) forfeit/i.test(text)) forfeit = true;
+      if (/b[ao]ttle (?:has )?ended due (?:t[ao] a|a|2) forfeit/i.test(text)) forfeit = true;
       else if (!broadcast && /^You defeated /i.test(text)) winner = 0;
       else if (!broadcast && /^You [lf]ost to /i.test(text)) winner = 1;
       else if ((m = /^(.*) sent out (.+)$|^Go[lI]?[!, ]+(.+)$/i.exec(text))) {
@@ -970,7 +1181,15 @@ export function interpret(format, events, layout, teams = ['', '']) {
     const hint = hints[side].get(species);
     if (hint) hint.mega = true;
   }
+  const inferred = openingNames(format, dex, events, possibleNames, order, effects, options);
+  if (inferred)
+    return interpret(format, events, layout, teams, {
+      ...options,
+      probed: true,
+      names: { ...options.names, ...inferred },
+    });
   return {
+    possibleNames,
     endpoints: betweenMoves(rows, hp, faints, effects),
     effects,
     unread,
