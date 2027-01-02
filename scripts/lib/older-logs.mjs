@@ -117,7 +117,8 @@ function prepared(lines) {
 // to 2026.
 const ALLIES = /^\|-activate\|(p[1-4])[a-d]: [^|]*\|(?:move: )?Skill Swap\|\|\|\[of\] \1[a-d]: /;
 const SWAP_HINT = '|-hint|Skill Swap does not announce the abilities of the Pokémon when used between allies.';
-const INHERITED = /^\|-activate\|((p[1-4])[a-d]: [^|]*)\|ability: Wandering Spirit\|(Supreme Overlord|Pressure)\|/;
+const INHERITED = /^\|-activate\|((p[1-4])[a-d]: [^|]*)\|ability: Wandering Spirit\|([^|]+)\|/;
+const ONLY_ANNOUNCES = /^onStart\((\w+)\)\s*\{\s*this\.add\(["']-ability["'],\s*\1,\s*["']([^"']+)["']\);?\s*\}$/;
 const TOLD_AGAIN = /^\|-ability\|.*\|\[from\] ability: (Mummy|Lingering Aroma|Wandering Spirit)(?:\||$)/;
 function announced(lines) {
   let failedAt;
@@ -189,7 +190,10 @@ function announced(lines) {
     // its new ability. Restore only what the swap already tells us.
     const [, heir, side, gained] = INHERITED.exec(line) || [];
     if (heir && lines.slice(0, i).findLast(line => line.startsWith(`|-damage|${heir}|`))?.split('|')[3] === '0 fnt') {
-      if (gained === 'Pressure') return [line, `|-ability|${heir}|${gained}`];
+      if (ONLY_ANNOUNCES.exec(String(Dex.abilities.get(gained).onStart))?.[2] === gained) {
+        return [line, `|-ability|${heir}|${gained}`];
+      }
+      if (gained !== 'Supreme Overlord') return [line];
       const fallen = Math.min(5, lines.slice(0, i).filter(line => line.startsWith(`|faint|${side}`)).length);
       if (fallen) return [line, `|-activate|${heir}|ability: Supreme Overlord`, `|-start|${heir}|fallen${fallen}|[silent]`];
     }
