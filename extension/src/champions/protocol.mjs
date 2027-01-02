@@ -83,6 +83,7 @@ const clean = s =>
     .replace(/\s+/g, ' ')
     .trim();
 const index = new Map();
+const vocabulary = new Set();
 export const templates = [];
 function add(effect, field, text) {
   const family = Object.keys(families)
@@ -96,6 +97,8 @@ function add(effect, field, text) {
     .split(' ')
     .sort((a, b) => b.length - a.length)[0];
   if (!anchor || parts.length > 9) return;
+  for (const [i, part] of parts.entries())
+    if (!(i % 2)) for (const word of part.split(' ')) if (word.length >= 5) vocabulary.add(word);
   // Only pinned literal text enters this expression. Bound both the input
   // and each capture, including drafts loaded from disk.
   const re = new RegExp(
@@ -144,6 +147,15 @@ for (const [field, text] of [
 ])
   add('', field, text);
 
+// Some encoders turn the last stroke of a letter into another
+// letter. Retry one literal word only, never a captured name, move,
+// item, stat or number. Keep all compatible readings of a noisy word.
+function oneEdit(a, b) {
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  return a.slice(i + Number(a.length >= b.length)) === b.slice(i + Number(b.length >= a.length));
+}
 function parse(rule, match, subject, find) {
   const result = { kinds: rule.kinds };
   if (rule.effect) result.effect = rule.effect;
@@ -162,7 +174,12 @@ function parse(rule, match, subject, find) {
       if (/opposing|foe|opponent/.test(raw)) result.side = 1;
       else if (/your|ally/.test(raw)) result.side = 0;
     } else if (key === 'stat') {
-      const names = raw.replace(/ and /g, ' ').match(/(?:special|sp) (?:attack|defense|atk|def)|\w+/g) || [];
+      const names =
+        raw
+          .replace(/\b5p /g, 'sp ')
+          .replace(/\bsp det\b/g, 'sp def')
+          .replace(/ and /g, ' ')
+          .match(/(?:special|sp) (?:attack|defense|atk|def)|\w+/g) || [];
       stats = names.map(s => ({ stat: statNames[toID(s)] }));
       if (!stats.length || stats.some(s => !s.stat)) return [];
       const stage = /^unboost|^boost/.test(rule.field);
@@ -186,16 +203,27 @@ export function readMessage(text, subject, find) {
     .replace(/\b(fell|rose|itself|fainted)[li]$/, '$1')
     .replace(/\bprotected itse[flit]{2,5}$/, 'protected itself');
   const groups = new Map();
-  for (const word of new Set(normalized.split(' ')))
-    for (const rule of index.get(word) || []) {
-      const match = rule.re.exec(normalized);
-      if (!match) continue;
-      for (const fact of parse(rule, match, subject, find)) {
-        const key = [fact.side, fact.species, fact.stat].join();
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key).push(fact);
+  function collect(line, changed) {
+    for (const word of new Set(line.split(' ')))
+      for (const rule of index.get(word) || []) {
+        const match = rule.re.exec(line);
+        if (!match || (changed && match.slice(1).some(value => value.includes(changed)))) continue;
+        for (const fact of parse(rule, match, subject, find)) {
+          const key = [fact.side, fact.species, fact.stat].join();
+          if (!groups.has(key)) groups.set(key, []);
+          groups.get(key).push(fact);
+        }
       }
+  }
+  collect(normalized);
+  if (!groups.size && !normalized.includes(' used ')) {
+    const words = normalized.split(' ');
+    for (const [i, word] of words.entries()) {
+      if (word.length < 5 || vocabulary.has(word)) continue;
+      for (const possible of vocabulary)
+        if (oneEdit(word, possible)) collect(words.with(i, possible).join(' '), possible);
     }
+  }
   return [...groups.values()];
 }
 

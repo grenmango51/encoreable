@@ -2,6 +2,7 @@ import { read } from './ocr.mjs';
 
 const red = (r, g, b) => r > 114 && r - g > 70 && b < r;
 const blue = (r, g, b) => b > 130 && b - r > 60 && b - g > 45;
+const purple = (r, g, b) => b >= 180 && b - g > 65 && b - r > 55 && r > 55;
 const yellow = (r, g, b) => r > 160 && g > 185 && b < 90;
 // Champions highlights part or all of some banners in yellow.
 const lettering = (r, g) => r >= 181 && g >= 181;
@@ -27,6 +28,9 @@ export function scanner(ocr, layout = 'auto') {
     const broadcast = layout === 'broadcast';
     const phone = layout === 'phone' || (layout === 'auto' && w > 1990);
     const middle = Math.round(w / 2);
+    // Compact landscape phones use the lower HUD and a narrower
+    // safe area than wide phone displays.
+    const compact = phone && w < 2240;
     const events = [];
     function once(id, region, numbers = false) {
       const prev = cache.get(id);
@@ -39,11 +43,18 @@ export function scanner(ocr, layout = 'auto') {
     }
     function banner(y, key) {
       const x = middle - 656;
-      if (count(x, y, 162, 43, dark, 3) < (small ? 220 : 365)) return;
+      const flash = count(x, y, 162, 43, dark, 3) < (small || phone ? 220 : 365);
+      // A white flash can wash out the whole background underneath
+      // a message. Check the first few letters before retrying the line.
+      if (flash) {
+        if (key !== 'message') return;
+        const ink = count(x, y, 110, 43, (r, g) => r >= 229 && g >= 229, 2);
+        if (ink < 85 || ink > 440) return;
+      }
       // Streamers can upscale blurry text into a high-resolution frame.
       // Keep the clean-frame fast path but retry faint or broken letters.
       const readings = new Map();
-      for (const cut of small ? [138, 120, 160] : [181, 138, 160, 120]) {
+      for (const cut of flash ? [229] : small ? [138, 120, 160] : [181, 138, 160, 120]) {
         const line = strip(x, y, 1312, 50, {
           color: cut === 181 ? lettering : (r, g) => r >= cut && g >= cut,
           stretch: 1.04,
@@ -87,7 +98,7 @@ export function scanner(ocr, layout = 'auto') {
     }
     // Item/ability popups consist of two right- or left-aligned lines.
     for (let side = 0; side < 2; side++) {
-      const edge = phone ? 257 : 152;
+      const edge = compact ? 188 : phone ? 257 : 152;
       const x = side ? w - edge - 380 : edge;
       const name = strip(x, 394, 380, 46);
       if (name.ink < 220 || name.ink > 4300 || (side ? name.right < 440 : name.left > 28)) continue;
@@ -134,8 +145,10 @@ export function scanner(ocr, layout = 'auto') {
     for (let index = 0; index < 4; index++) {
       const side = index < 2 ? 0 : 1,
         slot = index % 2;
-      let x = side ? w - (phone ? 405 : 333) - slot * 399 : (phone ? 225 : 155) + slot * 399;
-      let y = side ? (phone ? 59 : 72) : phone ? 980 : 954;
+      let x = side
+        ? w - (compact ? 360 : phone ? 405 : 333) - slot * 399
+        : (compact ? 190 : phone ? 225 : 155) + slot * 399;
+      let y = side ? (phone && !compact ? 59 : 72) : compact ? 988 : phone ? 980 : 954;
       if (phone && !side && count(x + 25, 904, 210, 41, blue, 3) > count(x - 5, y - 20, 210, 41, blue, 3)) {
         x += 30;
         y = 924;
@@ -146,7 +159,10 @@ export function scanner(ocr, layout = 'auto') {
       let card;
       for (const soft of small ? [true] : [false, true]) {
         const cacheKey = soft ? 'dim' : '';
-        const name = strip(x, y - 20, 218, 40, { threshold: soft ? 155 : 207, slant: 0.25 });
+        const name = strip(x, y - (compact && side ? 16 : 20), 218, compact && side ? 32 : 40, {
+          threshold: soft ? 155 : 207,
+          slant: 0.25,
+        });
         if (name.ink < 165 || name.ink > 2600) continue;
         const owner = once(cacheKey + 'name' + index, name);
         if (owner.text.length < 2) continue;
@@ -177,13 +193,27 @@ export function scanner(ocr, layout = 'auto') {
     const menuY = phone ? 521 : 570;
     const choosing = count(menuX - 75, menuY - 24, 376, 515, blue, 6) > 540;
     if (hud.some(x => x.side === 0) && hud.some(x => x.side === 1) && choosing) {
-      if (time - lastMenu > 4) events.push({ kind: 'decision', time });
-      lastMenu = time;
       const owner = hud.find(
         h => h.side === 0 && count((phone ? 157 : 88) + 399 * h.slot, phone ? 940 : 914, 338, 14, yellow, 2) > 80,
       );
+      // Blue attack animations can cover the menu area. A turn
+      // needs either the selected card or a readable friendly HUD.
+      const both =
+        hud.some(h => !h.side && /^\d{1,3}\//.test(h.text)) &&
+        hud.some(h => h.side && /^\d{1,3}%?$/.test(h.text) && parseInt(h.text) <= 100);
+      const controls = !compact || count(w - 395, 580, 325, 418, purple, 5) > 370;
+      if (controls && (both || (!events.some(e => e.kind === 'message') && (owner || hud.length >= 3)))) {
+        if (time - lastMenu > 4) events.push({ kind: 'decision', time });
+        lastMenu = time;
+      }
       if (owner && count(menuX, menuY, 218, 37, dark, 3) > 530) {
-        const moves = Array.from({ length: 4 }, (_, i) => once('choice' + i, strip(menuX, menuY + i * 129, 257, 43)));
+        const moves = Array.from({ length: 4 }, (_, i) => {
+          const y = menuY + i * 129;
+          const primary = once('choice' + i, strip(menuX, y, 257, 43));
+          if (!small || (primary.confidence >= 75 && /[a-z]{3}/i.test(primary.text))) return primary;
+          const soft = once('dimChoice' + i, strip(menuX + 2, y, 253, 43, { threshold: 135 }));
+          return soft.confidence > primary.confidence || !/[a-z]{3}/i.test(primary.text) ? soft : primary;
+        });
         events.push({ kind: 'moves', owner: owner.owner, moves, time });
       }
     }

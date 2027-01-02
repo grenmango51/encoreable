@@ -5,7 +5,7 @@ import { cardsToTeam, interpret, formats } from '../src/champions/model.mjs';
 import { alignEffects, endpointErrors } from '../src/champions/protocol.mjs';
 import { protocolMoves, simulate } from '../src/champions/simulation.mjs';
 import { scanner } from '../src/champions/scan.mjs';
-import { raster } from '../src/champions/ocr.mjs';
+import { raster, videoRaster } from '../src/champions/ocr.mjs';
 import { connect, launchChrome } from './harness.mjs';
 
 const { Teams, BattleStream } = createRequire(import.meta.url)('pokemon-showdown');
@@ -318,6 +318,98 @@ export async function run({ dist, headful }) {
   assert.match(inferred.timeline, /Greninja \| Water Shuriken/);
   assert.ok(inferred.warnings.some(x => x.includes('nickname')));
   assert.equal(interpret(format, [message(1, 'Sasuke used Protect!')], 'phone').timeline, '');
+  // The menu identifies the nickname but only the banner records a move.
+  const menu = interpret(
+    format,
+    [
+      message(1, 'Ge! Froslass and Tumbleweed!'),
+      {
+        kind: 'moves',
+        time: 3,
+        owner: 'Tumbleweed',
+        moves: ['Moonblast', 'Tailwind', 'Fake Tears', 'Encore'].map(field),
+      },
+      message(5, 'Tumbleweed used Tailwind!'),
+    ],
+    'auto',
+  );
+  assert.equal(menu.timeline, '1 | P1 | Whimsicott | Tailwind |');
+  assert.equal(menu.order[0], 'Froslass, Whimsicott');
+  const nickname = [
+    message(1, 'Flex used Fake Out!'),
+    { kind: 'decision', time: 4 },
+    message(7, 'Flex used Grassy Glide!'),
+  ];
+  assert.equal(interpret(format, nickname, 'auto').timeline, '');
+  const hpAlias = interpret(
+    format,
+    [hud(0, 0, 0, 'Flax', '207/207'), hud(0.5, 0, 0, 'Flex', '207/207'), ...nickname],
+    'auto',
+  );
+  assert.match(hpAlias.timeline, /Rillaboom \| Grassy Glide/);
+  const former = interpret(
+    format,
+    [
+      message(1, 'The battle has ended due to a forfeit.'),
+      message(2, 'You defeated Pat!'),
+      message(5, 'Go! Indeedee and Garchomp!'),
+      message(7, 'Alex sent out Gengar and Whimsicott!'),
+      message(9, 'Indeedee used Follow Me!'),
+    ],
+    'auto',
+  );
+  assert.equal(former.forfeit, false);
+  assert.equal(former.winner, undefined);
+  const form = simulate({ ...former, format, teams, layout: 'auto', attempts: 1, date: '2026-12-20' }).recording;
+  assert.match(form.champions.teams[0], /Indeedee-F/);
+  assert.ok(form.champions.warnings.some(w => w.includes('check form')));
+  assert.equal(form.champions.matched, 1);
+  const blurredEffects = interpret(
+    format,
+    [
+      message(1, 'Garchomp used Outrage!'),
+      message(2, 'Garchomp became confused due to fatigue!'),
+      message(3, 'The opposing Staraptor was damaged by the recail!'),
+      message(5, 'The opposing Staraptor is bulfeted by the sandstorm!'),
+      message(7, 'The opposing Staraptor fzinted!'),
+    ],
+    'auto',
+  );
+  assert.equal(blurredEffects.timeline.split('\n').length, 1);
+  assert.ok(!blurredEffects.warnings.some(w => w.includes('Check move')));
+  assert.deepEqual(
+    blurredEffects.effects.slice(0, 3).map(e => e.alternatives[0].effect),
+    ['confusion', 'recoil', 'sandstorm'],
+  );
+  assert.equal(blurredEffects.faints[0].species, 'Staraptor');
+  const recovered = interpret(
+    format,
+    [
+      message(1, 'Go! Tyranitar and Garchomp!'),
+      { kind: 'decision', time: 4 },
+      hud(4, 0, 0, 'Tyranitar', '193/143'),
+      hud(16, 0, 0, 'Tyranitar', '193/193'),
+      message(19, 'Tyranitar used Rock Slide!'),
+    ],
+    'auto',
+  );
+  assert.deepEqual(
+    recovered.hp.filter(h => h.opening).map(h => h.value),
+    ['193/193'],
+  );
+  const gap = interpret(
+    format,
+    [
+      message(1, 'Go! Gengar and Whimsicott!'),
+      message(2, 'Gengar used Protect!'),
+      { kind: 'decision', time: 5 },
+      hud(5, 0, 1, 'Dragonite', '170/170'),
+      message(9, 'Dragonite used Protect!'),
+    ],
+    'auto',
+  );
+  assert.ok(gap.warnings.some(w => w.includes('visible entrance')));
+  assert.doesNotMatch(gap.timeline, /switch/);
   const blurry = interpret(
     format,
     [
@@ -393,6 +485,20 @@ export async function run({ dist, headful }) {
   assert.deepEqual(battleLines(stream.battle.getDebugLog()), battleLines(recording.log));
   stream.destroy();
   assert.throws(() => simulate({ ...options, timeline: '>eval 1' }), /action line/);
+  // Preserve the measured viewport through dark scenes but never
+  // carry a crop into the next video or an explicit manual crop.
+  const footage = videoRaster(),
+    pixels = new Uint8Array(640 * 360 * 4);
+  pixels.fill(120, 640 * 4 * 18, 640 * 4 * 342);
+  assert.equal(footage(pixels, 640, 360).w, 2133);
+  assert.equal(raster(pixels, 640, 360).w, 1920);
+  pixels.fill(0);
+  assert.equal(footage(pixels, 640, 360).w, 2133);
+  assert.equal(videoRaster()(pixels, 640, 360).w, 1920);
+  pixels.fill(120);
+  assert.equal(footage(pixels, 640, 360).w, 1920);
+  pixels.fill(0, 0, 640 * 4 * 18);
+  assert.equal(footage(pixels, 640, 360).w, 1920);
   const empty = raster(new Uint8Array(640 * 360 * 4), 640, 360);
   assert.deepEqual(scanner(() => assert.fail('blank frame'))(empty, 0), []);
   console.log('  [PASS] Team cards, player and public HP, move targets, switches and replayable simulator choices');

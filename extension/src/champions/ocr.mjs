@@ -24,11 +24,86 @@ export function recognizer(core, language) {
 }
 
 // Coordinates in a 1080-high viewport. Team cards are centred even on wide phones.
-export function raster(data, width, height) {
-  const scale = height / 1080,
-    w = Math.round(width / scale);
+// Video encoders often put wide phone footage into a 16:9 canvas.
+// Require matching dark, flat borders with a sharp content edge on both
+// sides. A fade or a dark scene on its own does not locate the viewport.
+function gameInsets(data, width, height) {
+  function border(length, span, step, across) {
+    const limit = Math.floor(length * 0.18);
+    const jump = Math.max(1, Math.floor(span / 48));
+    function edge(start, direction) {
+      for (let n = 0; n <= limit; n++) {
+        const base = (start + n * direction) * step;
+        let bright = 0,
+          nonblack = 0;
+        for (let i = jump; i < span; i += jump) {
+          const k = 4 * (base + i * across);
+          const light = Math.max(data[k], data[k + 1], data[k + 2]);
+          if (light > 14) nonblack++;
+          if (light > 36) bright++;
+        }
+        if (bright >= 8) return n;
+        if (nonblack > 5) {
+          // Allow a single blended row at a resampled boundary.
+          if (n < 4 || n === limit) return 0;
+          let contrast = 0;
+          for (let i = jump; i < span; i += jump) {
+            const k = 4 * (base + direction * step + i * across);
+            if (Math.max(data[k], data[k + 1], data[k + 2]) > 36) contrast++;
+          }
+          return contrast >= 8 ? n + 1 : 0;
+        }
+      }
+      return 0;
+    }
+    const a = edge(0, 1);
+    if (a < Math.max(4, length * 0.015)) return 0;
+    const b = edge(length - 1, -1);
+    return Math.abs(a - b) <= 2 ? Math.round((a + b) / 2) : 0;
+  }
+  const top = border(height, width, width, 1);
+  const left = border(width, height, 1, width);
+  const ratio = (width - 2 * left) / (height - 2 * top);
+  return ratio >= 1.52 && ratio <= 2.7 ? [left, top] : [0, 0];
+}
+
+// A dark arena can blend into black bars for several frames. Reuse
+// the measured border while its outside stays black. Keep only the
+// coordinates between frames, and forget them on a layout change.
+export function videoRaster() {
+  let left = 0,
+    top = 0,
+    w,
+    h;
+  return (data, width, height) => {
+    const [x, y] = gameInsets(data, width, height);
+    function stillBlack() {
+      if (!(left || top) || w !== width || h !== height) return false;
+      for (let i = 1; i < 20; i++) {
+        const col = Math.floor((i * width) / 20),
+          row = Math.floor((i * height) / 20);
+        for (const edge of [0, 1]) {
+          const pixel = 4 * (top ? (edge ? height - 1 : 0) * width + col : row * width + (edge ? width - 1 : 0));
+          if (Math.max(data[pixel], data[pixel + 1], data[pixel + 2]) > 36) return false;
+        }
+      }
+      return true;
+    }
+    if (!stillBlack() || ((x || y) && (Math.abs(x - left) > 2 || Math.abs(y - top) > 2))) {
+      left = x;
+      top = y;
+      w = width;
+      h = height;
+    }
+    return raster(data, width, height, left, top);
+  };
+}
+
+export function raster(data, width, height, leftEdge = 0, topEdge = 0) {
+  const scale = (height - 2 * topEdge) / 1080,
+    w = Math.round((width - 2 * leftEdge) / scale);
   function offset(x, y) {
-    return 4 * (Math.floor(y * scale) * width + Math.floor(x * scale));
+    return 4 * ((topEdge + Math.floor(y * scale)) * width + leftEdge + Math.floor(x * scale));
   }
   function count(x, y, dx, dy, test, step = 1) {
     let n = 0;

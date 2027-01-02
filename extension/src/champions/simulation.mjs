@@ -940,6 +940,45 @@ export function simulate(options) {
       fitRolls(96);
     }
   }
+  // The guessed item and a choice that never appeared on screen
+  // can be wrong together. Revisit both at the first differing turn.
+  // Usage supplies candidates only. Validate the whole team and replay
+  // from the beginning so an earlier turn cannot silently change.
+  if (variants >= 24 && best.differences.length) {
+    const base = best;
+    const turn = Number(/^Turn (\d+)/.exec(base.differences[0])?.[1]);
+    const hidden = base.guesses.filter(g => g.key.startsWith(turn + '/') && g.key.split('/').length === 3);
+    const trials = [];
+    for (const [side, order] of p.selected.entries()) {
+      for (const number of order) {
+        const slot = Number(number) - 1;
+        const items = p.itemTrials[side][slot] || [];
+        for (const [index, item] of items.entries()) trials.push({ side, slot, index, item });
+      }
+    }
+    let left = Math.min(variants, 160);
+    for (const { side, slot, item } of trials.sort((a, b) => a.index - b.index)) {
+      if (!left || !best.differences.length) break;
+      const trial = [...base.sides];
+      const changed = trial[side].map((s, i) => (i === slot ? { ...s, item } : s));
+      const valid = checkedTeam(format, changed, 'item trial', { trial: true });
+      if (!valid) continue;
+      trial[side] = valid;
+      attempt(trial, base.variant, base.pins, base.offsets);
+      left--;
+      for (const g of hidden) {
+        for (let i = 0; i < g.count && left && best.differences.length; i++) {
+          if (i === g.start) continue;
+          attempt(trial, base.variant, base.pins, { ...base.offsets, [g.key]: i });
+          left--;
+        }
+      }
+    }
+    if (best !== base) {
+      fitChoices();
+      fitRolls(Math.min(variants, 64));
+    }
+  }
   mid = compareEndpoints(best);
   // Release redundant pins, including an outcome or draw that disappeared
   // when a later trial changed the earlier history.
