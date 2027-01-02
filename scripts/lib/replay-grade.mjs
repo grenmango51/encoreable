@@ -478,6 +478,7 @@ export async function gradeReplay(spec, trace = false, detail = null, budgetScal
       tail.push(String(message).slice(0, 260));
       if (tail.length > 4) tail.shift();
     } });
+    if (process.env.DUMPTO) (await import('node:fs')).writeFileSync(process.env.DUMPTO, JSON.stringify(inf, (k, v) => v instanceof Map ? { map: [...v] } : v instanceof Set ? { set: [...v] } : ArrayBuffer.isView(v) ? { n: [...v].filter(Boolean).length, of: v.length } : typeof v === 'bigint' ? String(v) : typeof v === 'function' ? undefined : v));
     row.events = inf.work?.events;
     row.rebuildEvents = inf.census?.counts?.['rebuilds events'] ?? 0;
     row.probes = inf.work?.probes;

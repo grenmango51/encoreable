@@ -13763,6 +13763,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       count(!budget.branches ? 'EV preparations over the branch budget' : 'EV preparations over the row budget');
       return;
     }
+    const SAYH = globalThis.process?.env?.SAYG && ((...w) => process._rawDebug('[h]', battle.turn, hit.source.name + '>' + hit.target.name, hit.move.name, ...w));
+    const show = () => JSON.stringify({ rows: budget.rows, branches: budget.branches, skipped: budget.skipped, kind: budget === forMiss ? 'miss' : budget === forShift ? 'shift' : budget === forDefender ? 'defender' : budget === forStanding ? 'standing' : budget === forDiscount ? 'discount' : budget === forModifiedMove ? 'modified' : 'other', probes: budget.probes, spare: !!spare });
     const starts = target.kn.known ? [[hit.target.maxhp, context?.before ?? hit.target.hp]] : reader.damageStarts(target, knockout);
     if (!starts?.length) return;
     const enough = knockout && Math.max(...starts.map(([, hp]) => hp));
@@ -13902,6 +13904,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       hit.draws[0].chance && hit.draws[0].chanceNum === 1 && hit.draws[1].i === hit.rollAt;
     const readImmunity = !ev && !fixedDamage && byPokemon.get(hit.source)?.kn.known && !hit.modifiedMove;
     const preparedHit = { ...hit, preparation: prep, fixedCrit, readImmunity, alignChance: !ev && !fixedDamage };
+    SAYH?.('start', show(), 'starts', starts.length, 'draws', hit.draws.map(d => d.from + ':' + d.value).join());
     const replay = preparedReplay(preparedHit, ctx, ({ branch, effect, hasEvent, compareHealth, watchEvent, assign, immune, reversed, shift }) => {
       if (!verifying) {
         // A table that used to stop at the miss must not displace
@@ -13989,6 +13992,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const checked = hit.modifiedMove && recording(alternatives);
     if (checked && asksBench(checked.looked)) return;
     const choices = checked ? checked.out : alternatives();
+    SAYH?.('choices', choices === false ? 'false' : 'ok', 'aggregate', aggregate.size, show());
     if (choices === false || !aggregate.size) return;
     if (seen) {
       // Check even the individual alternatives the lookup recorder
@@ -14159,6 +14163,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // Any further dependency leaves the entire question unanswered.
   function trainingRows(hit, collect = null, reader = training, standing = null) {
     const { source, target, move, clone, draws, real } = hit;
+    const say = (...why) => { const w = globalThis.process?.env?.SAYG; if (w && `${source.name}>${target.name}:${move.name}:${battle.turn}` === w) process._rawDebug('[t]', ...why); };
+    say('enter', JSON.stringify({ collect: !!collect, standing: !!standing, crit: hit.crit, draws, rollAt: hit.rollAt, modified: hit.modifiedMove, hp: target.hp, real, hidden: hiddenSlots.length, prep: prepLooked && { slots: prepLooked.trainingSlots?.map(s => s.kind + s.ids?.length), hits: prepLooked.hits, start: !!prepLooked.start } }));
     // A critical-hit draw can have the same size as a damage roll.
     // The simulator told us which draw came from randomizer. The
     // observed critical result is fixed on the dry move below.
@@ -14202,6 +14208,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (!prepLooked?.trainingSlots || prepLooked.hits !== 1) return;
       const { out, looked } = recording(handlers);
       const bears = (slots, names) => slots.some(slot => slot.ids.some(id => bearing(slot, id, names)));
+      say('handlers', out.length, bears(prepLooked.trainingSlots, prepLooked.names), bears(liveSlots(), looked));
       if (reader.preparedPair && !fixedDamage && !byPokemon.get(source).kn.known && !byPokemon.get(target).kn.known &&
           prepLooked.start && prepLooked.slots.every(s => s.kind === 'ability')) {
         hit.tryPair = () => preparedPair({ ...hit, preparation: prepLooked }, prepLooked, reader);
@@ -14287,7 +14294,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         };
         try {
           const row = dryRow(hit, patches, post, stage);
-          if (dependent || n !== (reused ? 0 : row.length)) return null;
+          if (dependent || n !== (reused ? 0 : row.length)) { say('row', dependent, n, reused, row.length); return null; }
           if (!reused && row.length < ROLLS) count('EV damage rolls saved', ROLLS - row.length);
           if ((reused || row.length < ROLLS) && VERIFY_ROWS) {
             n = 0;

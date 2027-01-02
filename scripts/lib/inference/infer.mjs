@@ -5762,6 +5762,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             if (read.empty && !pool) continue;
             if (read.empty || !read.focusKn) continue targets;
             const left = spreadsLeft(read.focusKn);
+            if (globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG) { const r = summarise(read.focusKn).stats; process._rawDebug('[G]', pid, item ?? `pool${pool.length}:${pool.slice(0, 3)}`, 'before', before, 'left', left, 'turn', beforeTurn, r && Object.entries(r).map(([k, v]) => k + v.min + '-' + v.max).join(' ')); }
             if (left >= before) {
               // A large product of hidden callbacks can leave a hit
               // unread. If even after splitting the remaining work has

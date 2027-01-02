@@ -1399,15 +1399,7 @@ function breaksHealth(line, rec, byIdent) {
   if (change[1] === 'replace') return true;
   const who = line.split('|')[2];
   const actor = byIdent.get(`${identSide(who)}:${identName(who)}`);
-  if (actor !== rec) return !actor;
-  // The player's exact display survives an announced change when
-  // Showdown gives every intervening forme the same maximum.
-  if (rec.kn.known && rec.exact && (change[1] === 'detailschange' || change[1] === '-formechange')) {
-    const p = rec.pokemon, forme = p.battle.dex.species.get(line.split('|')[3]?.split(',')[0]);
-    if (forme.exists && !p.transformed && p.maxhp === p.baseMaxhp && [rec.startSpecies, forme].every(s =>
-      s && !s.maxHP && p.battle.statModify(s.baseStats, p.set, 'hp') === p.maxhp)) return false;
-  }
-  return true;
+  return !actor || actor === rec;
 }
 
 // Stop at changes that can replace the holder or its maximum.
@@ -2135,10 +2127,12 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
   const attacks = context.suggest?.outgoing && new Map();
   return (hit, inputs, rowsForHit, held, afterSkippedBatch, ability) => {
     const target = byPokemon.get(hit.target);
+    const say = why => { const w = globalThis.process?.env?.SAYG; if (w && `${hit.source.name}>${hit.target.name}:${hit.move.name}:${battle.turn}` === w) process._rawDebug('[g]', why); };
+    say(new Error().stack.split('\n').slice(2, 7).map(x => x.trim().split(' ').slice(1, 2) + x.match(/:\d+:/)).join(' < ')); say(`enter prepared=${prepared} inputs=${inputs.map(x => x.rec.id + x.stat)} hp=${hit.target.hp}/${hit.target.maxhp} real=${hit.real} remaining=${remaining} reserved=${reserved} tainted=${tainted()}`);
     const faint = !context.suggest && hit.target.hp <= hit.real;
     if (tainted() || !(faint ? knockouts : remaining)) return;
-    // A changed target needs either an exact unchanged HP display
-    // or a fresh one. For an unknown recipient, keep the
+    // A changed target needs its own fresh HP display. priorHealth
+    // stops at the last change. For an unknown recipient, keep the
     // original indices only with a one-to-one map of maxima.
     const changed = !unchanged(target);
     if (changed) {
@@ -2174,7 +2168,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
     const i = view.findIndex(e => e.at >= expected);
     if (i < 1) return;
     const priorHP = priorHealth(context, target, i);
-    if (!priorHP) return;
+    if (!priorHP) return say('no prior hp');
     const { before: previous, previous: previousAt } = priorHP;
     if (changed && target.kn.known && previous.token !== target.pokemon.hp + '/' + target.pokemon.maxhp) return;
     let current, lineAt;
@@ -2287,8 +2281,10 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
       }
       return true;
     };
-    if (!(prepared ? rowsForHit(projectRows) : projectRows(rowsForHit))) return;
+    if (!(prepared ? rowsForHit(projectRows) : projectRows(rowsForHit))) return say(`rows failed remaining=${remaining}`);
+    say('rows ok');
     return (start, end) => {
+      say(`end tainted=${tainted()} start=${start} expected=${expected} line=${lineAt} end=${end} alive=${axes.map(a => a.alive[a.own])} hpAlive=${hpAlive[maxima.indexOf(hit.target.maxhp)]} path=${!!path}`);
       if (tainted() || start !== expected || lineAt >= end) return;
       // Keep the masks after intersecting earlier hits, before
       // coalescing distinct losses that reach the same final HP.
@@ -2330,7 +2326,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
       const before = new Map(axes.map(({ rec }) => [rec, evSummary(rec.kn)]));
       if (maxHP && !before.has(target)) before.set(target, evSummary(target.kn));
       if (path) {
-        if (!path.apply()) return;
+        if (!path.apply()) return say('path not applied');
         if (rows) chains.get(target).rows = rows;
       } else {
         for (const { rec, stat, space, alive } of axes) project(rec, stat, space, alive);
@@ -2764,12 +2760,13 @@ function readTraining(context) {
   const spaces = new Map();
   const currentForme = rec => !rec.pokemon.transformed && (rec.pokemon.species === rec.startSpecies ||
     changes.get(rec)?.findLast(e => e.at < battle.log.length)?.forme === rec.pokemon.species);
-  // An unknown maximum needs two displays after the forme announcement.
+  // The two HP displays must both follow any forme announcement.
   // Reuse the initial keys only if every possible maximum stayed the same.
   const stableHP = rec => {
     const p = rec.pokemon;
     if (!currentForme(rec) || p.baseMaxhp !== p.maxhp) return;
-    // The known side has no initial HP inputs to project.
+    // priorHealth stops at a forme change. The known side needs
+    // only its current maximum, with no initial inputs to project.
     if (rec.kn.known) return { values: [p.maxhp] };
     const space = spaceOf(rec, 'hp');
     if (p.species === rec.startSpecies || currentMaxima(rec, space)?.every((max, i) => max === space.values[i])) return space;
