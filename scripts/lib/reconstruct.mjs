@@ -1319,7 +1319,8 @@ function previewOrders(bench, team, leads, sideId, state, beatUps) {
       return [opt, beatUpOff(order.map(at => bench[at]), order.map(at => strengths[at]), state.unmaskedLines, sideId, scale, screen)];
     }));
     // When the hits cannot tell them apart, try the preview order.
-    options.sort((a, b) => off.get(a) - off.get(b) || a.back.join().localeCompare(b.back.join()));
+    if (options.every(opt => !off.get(opt))) options.sort((a, b) => a.back.join().localeCompare(b.back.join()));
+    else options.sort((a, b) => off.get(a) - off.get(b));
   }
   // So does a cure of the whole team, which names them in the order they stand in. Nothing in that is an estimate.
   if (options.length > 1 && cures) {
