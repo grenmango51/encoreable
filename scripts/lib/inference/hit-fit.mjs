@@ -1253,7 +1253,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         else if (!tighter) was.firm ||= entry.firm;
       }
     };
-    for (const entry of sorted) if (!entry.redone) keep(entry);
+    for (const entry of sorted) if (!entry.redone && entry.acts.every(x => naturals.sure.get(x) !== false)) keep(entry);
     // Every line of a Pokemon under one maximum in turn: the hit, the share or the rest that led there,
     // the last only by the HP it shows. One that this trial does not bear out says nothing.
     const exact = new Map(found.filter(hit => hit.exact && !hit.leaves).map(hit => [`${hit.key} ${hit.target?.side}:${hit.target?.i}`, hit])), chains = [], open = new Map();

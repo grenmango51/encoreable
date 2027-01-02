@@ -66,7 +66,7 @@ export function holdAgain(battle, turns, channel, ties = false) {
  * is the one that answers by the HP they have.
  */
 export function holdTo(battle, sofar, channel, off, ties = false) {
-  const naturals = Object.assign(new Map(), { other: new Set(), covered: new Map(), sets: new Map(), at: new Map(), gaps: new Map(), after: new Map(), beside: new WeakSet() });
+  const naturals = Object.assign(new Map(), { other: new Set(), covered: new Map(), sets: new Map(), at: new Map(), gaps: new Map(), after: new Map(), beside: new WeakSet(), sure: new Map() });
   let raised, compared;
   const sees = channel < 0 ? 'all' : `p${channel}`;
   let length = -1, last, here = 0;
@@ -246,7 +246,7 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
   // Of what one sort put together, who prints first in the replay goes first.
   // One that was gone (`goneAt`) before it printed anything only comes after those before that.
   // Where only a guess says which line was its own, that tells nothing of their Speeds, save with those
-  // it has in `guessed`: these came before it whatever else did.
+  // it has in `guessed`: these came before it whatever else did. Or where it then does print that line itself (`sure`).
   let compare, working = false;
   const guessed = new Map();
   const place = (list, same, keyOf, goneAt = () => Infinity) => {
@@ -261,9 +261,11 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
       const at = group.filter(i => shows(list[i]));
       keyed.sort(([, a], [, b]) => a - b).forEach(([y], k) => { list[at[k]] = y; });
       for (let k = 1; k < keyed.length; k++) {
-        const two = keyed[k][0], before = keyed.slice(0, k).map(([x]) => x).filter((x, i) => (guessed.has(two) ? guessed.get(two).includes(x) : !keyed[i][2] && !guessed.has(x))), one = before.at(-1);
+        const two = keyed[k][0], open = x => guessed.has(x) && !naturals.sure.has(x);
+        const before = keyed.slice(0, k).map(([x]) => x).filter((x, i) => (open(two) ? guessed.get(two).includes(x) : !keyed[i][2] && !open(x))), one = before.at(-1);
         if (!one) continue;
         naturals.after.set(two, before);
+        if ([one, two].some(x => guessed.has(x))) continue;
         // Where the slower goes first a Speed can count as less than nothing.
         naturals.gaps.set(`${here}|${holderOf(one).fullname}|${holderOf(two).fullname}`, Math.log(one.speed / two.speed) * Math.sign(one.speed));
       }
@@ -361,16 +363,25 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
       };
       // It can print under another name (Perish Song), which is then the same one for all that have it, whatever it counts. Or something else answers it (Poison Heal).
       // Where one of them shows its own name, another had nothing to show (Leftovers at full HP).
-      const shape = at => lines[at].split('|').toSpliced(2, 1).join('|').replace(/\|\d+(?:\/\d+)?[^|]*/, '').replace(/\d+/g, '');
+      const shape = line => line.split('|').toSpliced(2, 1).join('|').replace(/\|\d+(?:\/\d+)?[^|]*/, '').replace(/\d+/g, '');
       guessed.clear();
       place(list, alike, x => {
         const at = own(x), twin = at < Infinity ? undefined : same(x), by = at < Infinity ? at : twin ? twin[0] + 0.5 : beside(x);
         // A hazard can have nothing for one that comes in, whoever was first.
         if (twin) guessed.set(x, x.state?.target?.pokemon ? [] : [twin[1]]);
         if (by < Infinity || !holderOf(x)) return by;
-        const all = answers(x), peers = list.filter(y => y !== x && y.effect && y.effect === x.effect).map(y => answers(y).map(shape));
-        const alike = peers.length && !list.some(y => y.effect && y.effect === x.effect && own(y) < Infinity) ? all.find(at => peers.every(shapes => shapes.includes(shape(at)))) : undefined;
+        const all = answers(x), peers = list.filter(y => y !== x && y.effect && y.effect === x.effect).map(y => answers(y).map(at => shape(lines[at])));
+        const alike = peers.length && !list.some(y => y.effect && y.effect === x.effect && own(y) < Infinity) ? all.find(at => peers.every(shapes => shapes.includes(shape(lines[at])))) : undefined;
         if (alike === undefined) guessed.set(x, []);
+        if (alike === undefined && all.length && x.callback) {
+          const { callback } = x, shown = lines[all[0]], kind = shape(shown), whom = shown.split('|')[2];
+          naturals.sure.set(x, false);
+          x.callback = function (...args) {
+            const from = battle.log.length, gives = callback.apply(this, args);
+            if (battle.log.slice(from).some(line => line.split('|')[2] === whom && shape(line) === kind)) naturals.sure.set(x, true);
+            return gives;
+          };
+        }
         return alike ?? all[0] ?? Infinity;
       });
       guessed.clear();
