@@ -3605,6 +3605,7 @@ async function settleClosedFocus({
     });
     orders = basePass.orders || [];
     whole = basePass.reach === null || basePass.reach >= beforeTurn;
+    globalThis.REACH = basePass.reach;
     let moved = false;
     for (const r of basePass.recs) {
       if (focusId && r.id !== focusId) continue;
@@ -4743,6 +4744,7 @@ async function inferClosed(options) {
           hidden: { ...prunedHiddenOf(sets, pid, items.length === 1), ...(items.length * abilities.length > 1 ? { [pid]: { items, abilities } } : {}) },
           focusSet: focusSetFor(pid), beforeTurn: h.beforeTurn, ...QUICK_READ,
         });
+        globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG && process._rawDebug('[R]', pid, held.length ? 'rebuild' : log === refBase.rawInput ? 'same' : h.stage.log === refBase.rawInput ? 'swapped' : 'play', `${items.length}:${items.slice(0, 3)}/${abilities.length}`, 'empty', empty, 'whole', whole, globalThis.REACH, 'of', h.beforeTurn, 'from', spreadsLeft(own[0].knowledge), 'to', focusKn && !empty ? spreadsLeft(focusKn) : 0, 'sum', h.sum ? spreadsLeft(h.sum) : null, 'had', h.had, 'left', until - readingEvents());
         count(`closed item classes read${held.length ? ' with the rebuild\'s own' : ''}, ${empty ? 'emptied' : whole ? 'whole' : 'stopped short'}`);
         if (empty) for (const c of own) drop(h, c);
         else if (focusKn) {
@@ -4766,6 +4768,7 @@ async function inferClosed(options) {
         // the plain item suit the others too, and they are read there.
         if (!h.steps && within()) {
           const play = await playback.playedWith?.(`p${s + 1}`, i, change, HOLDER_PLAY);
+          globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG && process._rawDebug('[P]', h.pid, item, !!play, 'left', until - readingEvents());
           count(`closed holders ${play ? 'played' : 'not played'} with another item`);
           if (play) {
             h.stage = { sets: cloneTeamsWithBoxes(bestSets, (cs, ci) => { const { item, ability } = play.sets[cs][ci]; return { item, ability }; }), log: play.built.inputLog };
@@ -4819,6 +4822,7 @@ async function inferClosed(options) {
         h.spent += readingEvents() - from;
         if (channel) until = allowance(Math.min(LOOP_MOST, Math.max(LOOP_LEAST, (readingEvents() - groupStart) / ++steps * LOOP_STEPS)));
       }
+      for (const h of holders) { globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG && process._rawDebug('[T]', h.pid, 'had', h.had, 'todo', h.todo.size, 'within', within(), 'sum', h.sum && spreadsLeft(h.sum)); }
       for (const { pid, had } of holders) {
         const classes = equipClasses.get(pid) || [];
         if (!classes.length) continue;
