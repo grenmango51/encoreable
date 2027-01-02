@@ -1166,7 +1166,7 @@ const dieOthers = d => {
 function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches = [], opts = {}) {
   const canCache = Boolean(base?.probeCache && candSets === base.sets
     && !opts.preForced && !opts.sweptDice && !opts.hpInject && !opts.ohkoBoost && !opts.forceDice?.size);
-  const hasWithin = Boolean(opts.within);
+  const hasWithin = Boolean(opts.within) && !opts.quick;
   let cacheKey = '';
   if (canCache) {
     cacheKey = `${targetSide}:${targetIdx}:${field}:${toID(val)}|${extraPatches.length ? JSON.stringify(extraPatches) : ''}`;
@@ -2163,7 +2163,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
     // Three dice and 64 runs always, up to five dice and 512 runs when the
     // caller gives a work budget to stop on.
     const runs = post.reduce((n, d) => n * (d.vals.length + 1), 1) - 1;
-    if (post.length > (opts.within ? 5 : 3) || runs > (opts.within ? 512 : 64)) {
+    if (post.length > (opts.within && !opts.quick ? 5 : 3) || runs > (opts.within && !opts.quick ? 512 : 64)) {
       return { ...baseInfo, contradicted: false, why: `post-dice>3 (${runs} runs, acted at ${actAt}, read to ${endAt}: ${post.map(d => `${dice[d.seq].purpose ?? diePurpose(dice[d.seq])}@${dice[d.seq].mark.at}`)})` };
     }
     const combos = post.reduce((acc, d) => acc.flatMap(m => [m, ...d.vals.map(v => new Map([...m, [d.seq, v]]))]), [new Map()])
@@ -4391,8 +4391,10 @@ async function inferClosed(options) {
     // as all of them: one that takes a third of what is left stops there, and
     // starts again when every class has been read.
     const contradicted = [];
+    let forSweeps = (stage2EventDeadline - readingEvents()) / 3;
     const sweep = ({ entry, dbg2, cls, refuted }, within) => {
-      const from = eventsNow(), probe = refuted(within);
+      const from = eventsNow(), began = readingEvents(), probe = refuted(within);
+      forSweeps -= readingEvents() - began;
       count(`closed 2B class probes, ${probe ? 'refuted' : 'kept'} events`, eventsNow() - from);
       entry.events += eventsNow() - from;
       if (!probe) return false;
@@ -4458,7 +4460,7 @@ async function inferClosed(options) {
           complete = top.divIdx >= refBase.visLines.length && !top.contradicted;
           if (top.contradicted && (!rest.length || top.ours)) {
             swept = { entry, surviving, dbg2, cls, refuted: (within) => {
-              const probe = guardedClosedCandidate(formatid, dex, refBase, bestSets, channel, known, s, i, field, val, rest, { top, within });
+              const probe = guardedClosedCandidate(formatid, dex, refBase, bestSets, channel, known, s, i, field, val, rest, { top, within, quick: true });
               return probe.contradicted && within() && prove(s, i, field, val, probe, rest, within).refuted && probe;
             } };
           }
@@ -4466,7 +4468,7 @@ async function inferClosed(options) {
         count(`closed 2B class probes, ${complete ? 'replayed whole' : 'kept'} events`, eventsNow() - probeEv);
         entry.events += eventsNow() - probeEv;
         if (swept) {
-          const until = readingEvents() + (stage2EventDeadline - readingEvents()) / 3, within = () => withinStage2() && readingEvents() < until;
+          const until = readingEvents() + forSweeps, within = () => withinStage2() && readingEvents() < until;
           if (sweep(swept, within)) continue;
           if (within()) swept = null;
         }
