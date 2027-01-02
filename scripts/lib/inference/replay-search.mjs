@@ -6393,63 +6393,45 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const first = direct ? diff.index : fixedShare?.turn === diff.turn && fixedShare.line ? fixedShare.index : -1;
       const tryLater = async () => {
         if (first < 0 || moreDonors) return false;
-        // A hit can leave several amounts behind the same display.
-        // Look ahead when at least two subsequent changes bear on
-        // the answer, either on the target or sharing the hit's roll.
-        const turn = turns[diff.turn], hp = line => /^\|-(?:heal|damage)\|/.test(line);
-        const lastDisplay = at => {
-          const target = turn[at].split('|')[2];
-          return turn.findLastIndex((line, i) => i >= at && hp(line) && line.split('|')[2] === target);
-        };
-        let index = lastDisplay(first), lastTarget;
-        // An earlier transfer already ties the recipient's HP to
-        // another hit. Even one later display can pin the intervening
-        // roll. Refit the whole chain with the current equipment.
-        if (direct && index > first && turn.slice(0, first).some(l => l.startsWith(`|-heal|${want[2]}|`) && receipt(l))) {
-          if (await refitHeld([], null, { through: index, near: true }) || done()) return true;
+        // Fit through the last display that can distinguish the rolls.
+        // When direct hits on different targets interleave, a recipient
+        // can also be the next attacker. Keep their spreads together.
+        const turn = turns[diff.turn], target = turn[first].split('|')[2];
+        const rows = turn.flatMap((line, i) => /^\|-(?:heal|damage)\|/.test(line) ?
+          [{ i, who: line.split('|')[2], line }] : []);
+        if (rows.length < 2) return false;
+        const own = rows.filter(r => r.who === target);
+        const attacks = rows.filter(r => r.line.startsWith('|-damage|') && !tagsOf(r.line).from);
+        const targets = new Set(attacks.map(r => r.who));
+        const received = r => r.line.startsWith('|-heal|') && receipt(r.line);
+        // Prefer fitting one recipient first with a known team and
+        // only direct hits, or when a transfer or an opening spread
+        // attack already connects the recipients.
+        const coupled = targets.size > 1 && targets.size < attacks.length &&
+          (!known.some(Boolean) || rows.length > attacks.length) && !rows.some(received) &&
+          !turn.slice(0, attacks[0].i).some(l => l.startsWith('|move|') && tagsOf(l).spread);
+        const { i: index } = coupled ? rows.findLast(r => targets.has(r.who)) : (own.length > 1 ? own : rows).at(-1);
+        if (index < diff.index) return false;
+        const read = index > diff.index ? await readThrough(best, index) : await hitsOf(best, diff);
+        const end = read?.lines.at(-1);
+        // If a guessed hit ended the stay too soon to read on, refit
+        // through the original mismatch. No guessed item has changed.
+        if (direct && index > first && (coupled || end?.slot && own.some(received))) {
+          if (await refitChanged({ built: best.built, sources: [] }, { later: read, near: true }) || done()) return true;
         }
-        if (index <= diff.index || !turn.slice(first + 1, index).some(hp)) {
-          // Either hit can be the first mismatch. When the turn opens
-          // with two hits on one recipient, fit both rolls against one
-          // spread before changing the target or either attacker alone.
-          const begin = turn.findIndex(hp);
-          if (direct && begin >= 0 && begin < index && !turn.slice(begin + 1, index).some(hp) &&
-              [begin, index].every(i => turn[i].startsWith(`|-damage|${want[2]}|`) && !tagsOf(turn[i]).from)) {
-            const read = index > first ? await readThrough(best, index) : await hitsOf(best, diff);
-            const end = read?.lines.at(-1), prior = end?.last;
-            if (end?.slot && !end.slot.pinned && end.hit && prior?.hit && prior.turn === diff.turn &&
-                prior.index === begin && end.hit.source !== prior.hit.source &&
-                // A knockout from a fresh bar gives only a bound on
-                // the second hit. Leave that to the ordinary fit.
-                (end.shown?.[0] > 0 || prior.last?.now !== prior.last?.max) &&
-                await tryHistory({ ...read, twoAttackers: true })) return true;
-          }
-          // A spread attack ties its recipients through the same set.
-          // Try their rolls and maxima together, including any later
-          // change on the last one, before moving either in isolation.
-          const move = direct && turn.slice(0, first).findLast(line => line.startsWith('|move|'));
-          if (!move || !tagsOf(move).spread) return false;
-          for (let i = first + 1; i < turn.length && !turn[i].startsWith('|move|'); i++) {
-            if (turn[i].startsWith('|-damage|') && !tagsOf(turn[i]).from && turn[i].split('|')[2] !== want[2]) lastTarget = i;
-          }
-          if (!lastTarget) return false;
-          index = lastDisplay(lastTarget);
-        }
-        const read = await readThrough(best, index), end = read?.lines.at(-1);
-        if (!end || !end.slot || end.slot.pinned ||
-            !read.lines.some(l => l.turn === diff.turn && l.index === diff.index && l.line)) return false;
-        // A transfer can need an item that changes an earlier heal.
-        // Fit the hit at the same maximum as both recoveries.
-        if (direct && end.transfer && end.kind === '-heal') return tryHealing(end.slot, diff.turn, { through: index });
-        if (end.gains || end.transfer) return false;
-        if (lastTarget) {
-          const hits = read.lines.filter(l => l.turn === diff.turn && l.index >= first && l.index <= lastTarget && l.hit);
-          const source = hits[0]?.hit.source;
-          if (!source || hits[0].index !== first || hits.at(-1).index !== lastTarget || hits.some(l => l.hit.source !== source)) return false;
-          read.recipients = hits.map(l => l.who);
-        } else if (!end.step || end.step === 1 && end.last?.now !== end.max && !read.lines.some(l => l.turn === diff.turn &&
-            l.shared?.dealt?.who === end.who && l.shared.dealt.index === first)) return false;
-        return tryHistory(read);
+        if (!end?.slot || end.slot.pinned || end.transfer || end.gains) return false;
+        const hits = read.lines.filter(l => l.turn === diff.turn && l.hit && l.line);
+        const current = hits.find(l => l.index === first);
+        if (!current) return false;
+        // The simulator identifies the participants, including the
+        // source of a delayed hit after its user has switched out.
+        const group = hits.filter(l => l.who === current.who || l.hit.source && l.hit.source === current.hit.source);
+        const recipients = new Set(group.map(l => l.who));
+        if (!recipients.has(end.who)) return false;
+        const twoAttackers = group.some(l => l.hit.source !== current.hit.source);
+        const residual = end.step && rows.some(r => r.i > first && r.i < index);
+        if (!twoAttackers && recipients.size === 1 && !residual) return false;
+        return tryHistory({ ...read, twoAttackers, recipients: recipients.size > 1 ? recipients : undefined });
       };
       if (await tryLater()) return true;
       if (!component) return false;
@@ -7839,12 +7821,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // A guessed item can tie several HP changes together. Replay the
     // same choices with the new items before fitting the hits and rolls.
     const refitHeld = (holders, item, settings) => refitChanged(withEquipment(best, holders, { item }), settings);
-    const refitChanged = async (again, { through, ...settings } = {}, start = best) => {
+    const refitChanged = async (again, { through, later, ...settings } = {}, start = best) => {
       const model = new Battle({ formatid });
       try {
         // A later transfer can distinguish maxima that reproduce
         // the earlier recovery under the changed item.
-        const later = through > diff.index && await readThrough(again, through);
+        if (through > diff.index) later = await readThrough(again, through);
         await refitEquipment(model, start, again, settings, later);
         return further();
       } finally { model.destroy(); }
