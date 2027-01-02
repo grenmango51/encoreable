@@ -338,14 +338,16 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
       const asked = mon => (each === 'Update' && !mon.isStarted ? [] : has(mon).filter(answers));
       // What another of its handlers prints is no answer to this one (Attract, before a move).
       const elsewhere = (x, line) => each && !addsSuch(x[`on${each}`], line) && Object.keys(x).some(on => /^on[A-Z]/.test(on) && typeof x[on] === 'function' && addsSuch(x[on], line));
+      // Nor is what an item that waits for an update does then, behind all that start again (Booster Energy).
+      const later = (x, line) => !each && x?.onUpdate && line.startsWith('|-enditem|') && says(line, x.name);
       // A line about somebody else names whose it is behind that (Hospitality).
       // What something else did to it is no answer of its own (Frisk, which names its item).
       // Another forme is, though its line names only that (Disguise).
       const own = mon => {
-        const all = asked(mon), at = lines.findIndex(line => [`|${mon}|`, `|[of] ${mon}|`].some(whose => `${line}|`.includes(whose)) && (all.some(x => line.includes(x.name) && (causeOf(line) ?? x.name) === x.name && !elsewhere(x, line)) || all.length && /^\|(?:detailschange|-formechange)\|/.test(line)));
+        const all = asked(mon), at = lines.findIndex(line => [`|${mon}|`, `|[of] ${mon}|`].some(whose => `${line}|`.includes(whose)) && (all.some(x => line.includes(x.name) && (causeOf(line) ?? x.name) === x.name && !elsewhere(x, line) && !later(x, line)) || all.length && /^\|(?:detailschange|-formechange)\|/.test(line)));
         // Once something else it has printed a line, which has no answer to this, this is over (a Booster Energy behind a Terrain).
         // Nor was there anything to answer yet where something else befell it first (a berry behind a recoil).
-        const over = each && lines.slice(0, at).some(line => about(line, mon) && (each === 'Update' || has(mon).some(x => x?.name && !answers(x) && says(line, x.name))));
+        const over = lines.slice(0, at).some(line => about(line, mon) && (each === 'Update' || has(mon).some(x => later(x, line) || each && x?.name && !answers(x) && says(line, x.name))));
         return at < 0 || over ? Infinity : at;
       };
       // Everybody is asked for an update after almost anything, so there it takes two in a row.
