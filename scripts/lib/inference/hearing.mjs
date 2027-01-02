@@ -52,7 +52,7 @@ const otherFaces = (d) => {
  *   visible(log), alike(a, b), swap(want, got, turn)   how lines are seen and compared
  *   patch(input, patches), witnesses(battle, mon, shown, hurt), base(pid, field), choices, known, quickClaw
  */
-function play(ctx, { patches = [], from = null, fork = null, parent = null, live, toTurn = Infinity, keep = false, glance = false, plain = false }) {
+function play(ctx, { patches = [], from = null, fork = null, parent = null, live, toTurn = Infinity, keep = false, glance = false }) {
   const stream = new BattleStream({ keepAlive: true }), refusals = [];
   stream.pushMessage = (type, data) => { if (/\|error\|\[(?:Unavailable|Invalid) choice\]/.test(String(data))) refusals.push(String(data)); };
   const input = patches.length && !from ? ctx.patch(ctx.input, patches) : ctx.input;
@@ -399,7 +399,21 @@ function play(ctx, { patches = [], from = null, fork = null, parent = null, live
     rng: [battle.__rng.draws, battle.__rng.reseeds, battle.__rng.sinceReseed], pids: battle.sides.map(side => side.pokemon.map(p => pidOf.get(p))), hurt: [...hurt],
     states: new Map([...slots.values()].flatMap(slot => FIELDS.flatMap(f => [...slot[f]].map(([id, x]) => [`${slot.pid}|${f}|${id}`, { ...x }])))),
   });
-  let refused = null, failed = null, ci = from?.ci ?? 0, turn = from?.turn ?? -1;
+  /** A refused choice nobody saw was only the rebuild's guess: whether another the Pokemon may make in its place is taken. */
+  const choseOtherwise = (line) => {
+    const [, id, choice] = /^>(p\d) (.*)$/.exec(line) ?? [], side = battle?.sides.find(x => x.id === id), request = side?.activeRequest?.active;
+    if (!request) return false;
+    const parts = choice.split(', ');
+    for (const [k, part] of parts.entries()) {
+      const moves = request[k]?.moves, mon = side.active[k], name = toID(part.split(' ')[1]);
+      if (!part.startsWith('move ') || !moves?.some(m => m.disabled && (m.id === name || moves.indexOf(m) === Number(name) - 1)) || ctx.choices.get(pidOf.get(mon))?.get(battle.turn)?.size) continue;
+      const taken = moves.flatMap(m => (m.disabled ? [] : ['', ' 1', ' 2', ' -1', ' -2'].map(at => `move ${m.id}${at}`)))
+        .some((other) => { const all = parts.slice(); all[k] = other; return battle.choose(id, all.join(', ')) && (parts[k] = other); });
+      if (taken) { guessed ??= tick(); return true; }
+    }
+    return false;
+  };
+  let guessed = null, refused = null, failed = null, ci = from?.ci ?? 0, turn = from?.turn ?? -1;
   try {
     if (from) {
       const saved = JSON.parse(from.state);
@@ -408,7 +422,7 @@ function play(ctx, { patches = [], from = null, fork = null, parent = null, live
         for (const [f, v] of Object.entries(patch)) Object.assign(mon, { [f]: toID(v), [`${f}State`]: { ...mon[`${f}State`], id: toID(v) }, set: { ...mon.set, [f]: v } }, f === 'ability' && { baseAbility: toID(v) });
       }
       stream.battle = Battle.fromJSON(saved);
-      stream.battle.restart(() => {});
+      stream.battle.restart((type, data) => stream.pushMessage(type, [data].flat().join('\n')));
       hook();
       attach();
     }
@@ -420,15 +434,14 @@ function play(ctx, { patches = [], from = null, fork = null, parent = null, live
       }
       const before = refusals.length;
       stream._write(input[ci]);
-      if (!from && !plain && input[ci].startsWith('>start')) {
+      if (!from && input[ci].startsWith('>start')) {
         hook();
         const { start } = battle;
         battle.start = function (...args) { attach(); return start.apply(this, args); };
       }
-      if (refusals.length > before) { refused = stream.battle.turn; break; }
+      if (refusals.length > before && !choseOtherwise(input[ci])) { refused = battle.turn; break; }
     }
   } catch (e) { failed = e; }
-  battle ??= stream.battle;
   if (failed || !battle) { count(`hearing plays that failed: ${failed?.message.slice(0, 80)}`); return { failed: failed || true, settled, dice, snaps, patches }; }
   tick();
   const log = battle.log.slice(), lines = ctx.visible(log);
@@ -438,7 +451,7 @@ function play(ctx, { patches = [], from = null, fork = null, parent = null, live
     const end = shownAt(ctx, { log, lines, lineAt }, ctx.trusted).at;
     for (const [key, x] of settled) if (x.at >= end) settled.delete(key);
   }
-  return { settled, dice, snaps, patches, log, lines, lineAt, at, clock, refused, slots, reads, hpSets, battle, over: battle.ended || ci >= input.length, state: state(), pids: battle.sides.map(side => side.pokemon.map(p => pidOf.get(p))), monOf: pid => battle.sides[Number(pid[1]) - 1].pokemon.find(p => pidOf.get(p) === pid) };
+  return { settled, dice, snaps, patches, log, lines, lineAt, at, clock, refused, guessed, slots, reads, hpSets, battle, over: battle.ended || ci >= input.length, state: state(), pids: battle.sides.map(side => side.pokemon.map(p => pidOf.get(p))), pidOf: mon => pidOf.get(mon), monOf: pid => battle.sides[Number(pid[1]) - 1].pokemon.find(p => pidOf.get(p) === pid) };
 }
 
 // What tells nothing of how a battle goes on: its log, its generator, and the roll Quick Claw alone asks for.
@@ -472,19 +485,28 @@ function shownAt(ctx, w, k) {
 }
 
 /**
- * How a play ends that parted at `since` from one that shows the replay: 'same', 'refused' a choice, 'never' (the
- * replay rules it out, at `at`) or 'open', where a stat nobody knows could bring the replay's line back.
+ * How a play ends that parted at `since` from one that shows the replay: 'same', 'never' (the replay rules it out, at
+ * `at`) or 'open', where a stat nobody knows could bring the replay's line back.
  * `tie`: it parted by the order of a speed tie, so a wrong order is no stat's doing.
  */
 function ending(ctx, w, since, tie = false) {
   if (w.failed) return { kind: 'open', why: 'failed' };
-  if (w.at === w.lines.length) return w.refused === null ? { kind: 'same' } : { kind: 'refused', at: w.clock };
+  if (w.at === w.lines.length) {
+    if (w.refused === null) return { kind: 'same' };
+    // A move the log shows its user choose was not theirs to choose here.
+    const forbidden = w.battle.sides.some(side => side.active.some((mon) => {
+      const chose = mon && ctx.choices.get(w.pidOf(mon))?.get(w.refused);
+      return chose && mon.moveSlots.some(m => m.disabled && chose.has(m.id));
+    }));
+    return forbidden ? { kind: 'never', at: w.clock } : { kind: 'open', why: 'a refused choice' };
+  }
   const want = ctx.lines[w.at], got = w.lines[w.at];
   if (want === undefined || w.at >= ctx.trusted) return { kind: 'open', why: 'past the replay' };
   if (ctx.alike(want, got)) return { kind: 'open', why: 'amount' };
   if (!tie && ctx.swap(want, got, ctx.turns[ctx.turnOf[w.at]] || [])) return { kind: 'open', why: 'order' };
   const { line, at } = shownAt(ctx, w, w.at);
   if (w.reads.some(r => r > since && r <= at)) return { kind: 'open', why: 'stat' };
+  if (w.guessed !== null && w.guessed <= at) return { kind: 'open', why: 'another choice' };
   // HP that moved on the way, and was shown, can decide what comes after.
   if (w.hpSets.some(r => r > since && r < at && w.lineAt.findIndex(l => l > r) < line)) return { kind: 'open', why: 'hp' };
   return { kind: 'never', at };
@@ -496,7 +518,6 @@ function ending(ctx, w, since, tie = false) {
  *   pairs   Map(pid -> Set(`item|ability`)), an item that goes beside one ability and stays beside another
  *   root    the play of the rebuild
  *   alike   (pid, field, id) -> the same text for values that did the same wherever they were heard
- *   whole   (patches) -> the input log with them, where it plays the whole replay, or null
  */
 export function hearEquipment(ctx, lists, { within = () => true } = {}) {
   const out = new Map(), pairs = new Map(), why = new Map(), started = eventsNow(), live = lists;
@@ -512,12 +533,7 @@ export function hearEquipment(ctx, lists, { within = () => true } = {}) {
       return `${trail(x.w, pid, field, id)}${home ? `>${home.no}${trail(home, pid, field, id)}` : ''}`;
     }).join(' / ');
   };
-  /** The input log with `patches` in it, if it plays the whole replay just so, numbers and all. */
-  const whole = (patches) => {
-    const w = play(ctx, { patches, live: new Map(), plain: true });
-    return !w.failed && w.refused === null && w.at === ctx.lines.length && w.lines.length === w.at ? ctx.patch(ctx.input, patches) : null;
-  };
-  const give = () => { note('events', eventsNow() - started); return { out, pairs, root, why, alike, whole }; };
+  const give = () => { note('events', eventsNow() - started); return { out, pairs, root, why, alike }; };
   if (root.failed || root.at < ctx.trusted) { note('the rebuild played otherwise'); return give(); }
 
   // ---- the other faces of a world's dice
@@ -627,19 +643,18 @@ export function hearEquipment(ctx, lists, { within = () => true } = {}) {
           own.patches = all;
           // It parts from the rebuild where one of the rebuild's own values would do something else.
           own.parted = own.settled.get(key(base))?.at ?? 1;
-          if (!first) own.parted = Math.min(own.parted, own.settled.get(`${pid}|ability|${ctx.base(pid, 'ability')}`)?.at ?? 1);
+          if (!first) {
+            // Where it ended first, the ability had not parted yet.
+            const ability = `${pid}|ability|${ctx.base(pid, 'ability')}`, other = own.settled.get(ability)?.at ?? (own.battle?.turn < w.settled.get(ability)?.turn ? Infinity : 1);
+            own.parted = Math.min(own.parted, other);
+          }
           homes.set(k, own);
           if (own.failed) { apart.delete(k); continue; }
-          const e = ending(ctx, own, own.parted - 1);
-          let end = e.kind === 'never' ? e.at : 0;
-          if (e.kind === 'refused') {
-            // The player went on to make a choice this value forbids.
-            const mon = own.monOf(pid), chose = ctx.choices.get(pid)?.get(own.refused), { name } = (field === 'item' ? own.battle.dex.items : own.battle.dex.abilities).get(idOf(k));
-            if (mon.moveSlots.some(m => chose?.has(m.id) && m.disabled && (m.disabledSource === name || mon.volatiles[toID(m.disabledSource)]?.sourceEffect?.id === idOf(k)))) end = own.clock;
-          }
+          const e = ending(ctx, own, own.parted - 1), end = e.kind === 'never' ? e.at : 0;
           const mates = [k, ...[...apart].filter(x => !homes.has(x) && !own.settled.has(x))];
           for (const x of mates) { homes.set(x, own); apart.delete(x); told.set(x, `${told.get(x)} -> ${e.kind}${e.why ? ` ${e.why}` : ''}`); }
           if (end) for (const x of hold(own, new Map(mates.map(m => [m, end]))).keys()) gone.add(x);
+          if (end) for (const x of mates) if (!gone.has(x)) told.set(x, `${told.get(x)}, but for a die`);
         }
       }
     }
