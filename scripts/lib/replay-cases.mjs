@@ -11,11 +11,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { playFuzz } from './fuzz.mjs';
 import { fitHits, readHits } from './inference/hit-fit.mjs';
 import { hypotheses, searchReplay } from './inference/replay-search.mjs';
 import { playedAgain } from './inference/what-if.mjs';
 import { inTodaysLines } from './older-logs.mjs';
+import { battleLines } from './protocol.mjs';
 import { reconstruct } from './reconstruct.mjs';
+import { plantOf, plantRecipe } from './replay-plants.mjs';
 import { setsFromLog } from './replay-source.mjs';
 import { checkedTeam } from './replay-teams.mjs';
 
@@ -35,6 +38,21 @@ export const played = (formatid, teams, lead, choices, channel, seed = '1,2,3,4'
   battle.destroy();
   return { formatid, observed, channel, inputLog, sets: packed.map(team => Teams.unpack(team)), playerNames: ['A', 'B'],
     sampleSeed: 1, battleDate: null };
+};
+// The opening turns of a seeded battle, as a spectator sees them.
+export const seeded = async (id, through) => {
+  const [kind, formatid] = id.split(':'), { inputLog } = await playFuzz(plantRecipe({ formatid, n: id, varied: kind === 'fuzz', cap: plantOf(id).cap }));
+  const battle = new Battle(JSON.parse(inputLog[0].slice('>start '.length))), playerNames = [];
+  for (const line of inputLog) {
+    const [, side, rest] = /^>(p[12]|player) (.*)$/.exec(line) || [];
+    if (side !== 'player') { if (side) battle.choose(side, rest); continue; }
+    const options = JSON.parse(rest.slice(3));
+    battle.setPlayer(rest.slice(0, 2), options);
+    playerNames.push(options.name);
+  }
+  const all = battleLines(extractChannelMessages(battle.log.join('\n'), [0])[0]);
+  battle.destroy();
+  return { formatid, known: [false, false], playerNames, observed: all.slice(0, all.indexOf(`|turn|${through + 1}`) + 1), channel: 0, battleDate: '2026-12-10', sampleSeed: 7, threads: 1 };
 };
 // Both teams hidden, read off the log.
 export const readOff = game => sides.map(side => setsFromLog(game.observed, side, game.formatid, { standIn: true, channel: 0 }).sets);
@@ -71,7 +89,7 @@ export const refused = ({ formatid, training, turns, hits, ranks, paces, chains,
 };
 
 const others = ['Venusaur Overgrow', 'Charizard Blaze', 'Pidgeot Keen Eye', 'Arbok Intimidate'].map(both => both.split(/ (.*)/));
-const helpers = { played, readOff, parting, searchReplay, heldTo, refused,
+const helpers = { played, seeded, readOff, parting, searchReplay, heldTo, refused,
   // Teammates that stay in the back, for the formats that want a full team.
   spare: { species: 'Pinsir', ability: 'Hyper Cutter', evs: { hp: 32 }, moves: ['Protect'] },
   bench: others.map(([species, ability]) => ({ species, ability, evs: { hp: 32 }, moves: ['Protect'] })) };

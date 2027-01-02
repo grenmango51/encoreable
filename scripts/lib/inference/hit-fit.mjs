@@ -64,7 +64,7 @@ function sharing(line, dex) {
 
 // Showdown wants three perfect IVs of most legendary Pokemon, and more of some sets (`training.lowerable`).
 const MOST_LOWERED = 3;
-// How many spreads near one that fits every hit are asked whether rolls lead through them all, and how far off they are.
+// How many spreads near one that fits every hit are asked whether rolls lead through them all, and how far off they are at most.
 const MOST_ASKED = 400, MOST_OFF = 16;
 // Of how many things that are wrong it is asked what else would be at the investment that they need.
 const MOST_INSTEAD = 6;
@@ -1636,29 +1636,39 @@ function fittingRolls(lines, dice, { max: maxOf, change: changeOf, flex, richer,
     const [die, by] = changeAt(line), known = spans.get(line) || spans.set(line, []).get(line), of = () => { const values = [by(face, hp)].flat(); return [Math.min(...values), Math.max(...values)]; };
     return die ? known[face] ??= of() : of();
   };
-  // Whether one with this HP after a line can still print all that is to come of it, with any rolls of its own.
+  // By how much an HP misses what the line shows, as a share of the maximum.
+  const misses = (line, hp) => { const share = hp / maxOf(line), [least, most] = line.shown || [0, 1]; return Math.min(Math.max(least - share, share - most, 1e-6), 1); };
+  // How far one with this HP after a line gets with what is to come of it, with any rolls of its own: one less for each line
+  // that prints, and by how much the first that does not is missed. Without end where all of them print.
   const later = new Map(lines.map((line, n) => [line, lines.slice(n + 1).find(x => x.who === line.who)])), leading = new Map();
   const tied = new Set([...paired].flatMap(([line, { other, cost }]) => [line, other, cost]));
-  const leads = (line, hp) => {
+  const reach = (line, hp) => {
     const to = later.get(line), change = to?.last && !to.held && !tied.has(to) && !to.goes && !to.hit?.flex && !to.pays && changeAt(to);
-    if (!change || to.max !== to.last.max || to.now === to.max && !(to.shared || to.step)) return true;
+    if (!change || to.max !== to.last.max || to.now === to.max && !(to.shared || to.step)) return -Infinity;
     if (!leading.has(to)) leading.set(to, new Map());
     const known = leading.get(to);
     if (!known.has(hp)) {
       const [die] = change, max = maxOf(to), faces = die ? die.count ?? ROLLS : 1;
-      known.set(hp, Array.from({ length: faces }, (_, face) => span(to, face, hp)).some(([least, most]) => {
-        if ((!to.now || to.shown?.[1] === 0) && hp + least <= 0) return true;
-        for (let by = least; by <= most; by++) if (hp + by > 0 && prints(to, Math.min(max, hp + by)) && leads(to, Math.min(max, hp + by))) return true;
-      }) || false);
+      let best = 1;
+      for (let face = 0; face < faces && best > -Infinity; face++) {
+        const [least, most] = span(to, face, hp);
+        if ((!to.now || to.shown?.[1] === 0) && hp + least <= 0) best = -Infinity;
+        for (let by = least; by <= most && best > -Infinity; by++) if (hp + by > 0) best = Math.min(best, gets(to, Math.min(max, hp + by)));
+      }
+      known.set(hp, best);
     }
     return known.get(hp);
   };
+  const gets = (line, hp) => (prints(line, hp) ? reach(line, hp) - 1 : misses(line, hp));
   for (const [n, line] of lines.entries()) {
     if (!told(n)) return stopped?.({ at: n, line });
     if (met.has(line)) continue;
     const k = all.indexOf(line.who), { last, now } = line, next = new Map(), max = maxOf(line), room = line.shown;
+    let off = 1;
     const add = (hp, changes, from, die, face, others) => {
-      if (!prints(line, hp) || !leads(line, hp)) return;
+      const got = gets(line, hp);
+      off = Math.min(off, got);
+      if (got > -Infinity) return;
       const hps = from ? from.hps.slice() : all.map(() => null);
       hps[k] = hp;
       for (const [i, hp] of others || []) hps[i] = hp;
@@ -1724,7 +1734,7 @@ function fittingRolls(lines, dice, { max: maxOf, change: changeOf, flex, richer,
         }
       }
     }
-    if (!next.size) return stopped?.({ at: n, line });
+    if (!next.size) return stopped?.({ at: n, line, off });
     // Too many to follow: go on from some with few changes and some with many.
     states = next;
     if (next.size > MOST_PATHS) {
@@ -1744,7 +1754,8 @@ function fittingRolls(lines, dice, { max: maxOf, change: changeOf, flex, richer,
 /**
  * The rolls to start other sets from, `sets`, so that they print the same lines as a
  * trial did with `before`: its hits at the stats and the maxima of those sets, each
- * Pokemon followed from line to line. Undefined where no rolls do, and `stopped` is told the line that none lead past.
+ * Pokemon followed from line to line. Undefined where no rolls do, and `stopped` is told the line that none lead past and
+ * how far `off` they are there.
  */
 export function rollsFor(model, { lines, covers = [], richer = [] }, dice, sets, before, training, stopped) {
   // Each in its place, since a die can count for a line of another as well (a drain).
@@ -3079,10 +3090,10 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
     const changed = worn || nature !== own || STAT_IDS.some(s => evs[s] !== first[s] || least && points(patch, s) !== points(given, s));
     return changed && { slot, worn: gear[worn], patch };
   }).filter(Boolean);
-  // Every line can fit by itself where no rolls lead through them all. Then one or two of the investments behind the line
-  // where they stop move by as little as does, while every hit still fits, until rolls lead on from there.
+  // Every line can fit by itself where no rolls lead through them all. Then some of the investments behind the line
+  // where they stop move, mostly by little, while every hit still fits, until rolls lead on from there or miss it by less.
   const led = (stop, asked) => {
-    const { line } = stop, whose = new Set([line, line.left, line.meets?.other, line.shared?.dealt, ...line.pays?.losses || []].map(x => x?.who));
+    const { line } = stop, whose = new Set([line, line.left, line.meets?.other, line.shared?.dealt, line.back?.dealt, ...line.pays?.losses || []].map(x => x?.who));
     const near = linked.filter(chain => whose.has(chain.who)), ends = [];
     const add = (state, stat) => { if (state && !state.locked && !(state.held && stat === 'hp') && !ends.some(x => x.state === state && x.stat === stat)) ends.push({ state, stat }); };
     for (const { state } of near) add(state, 'hp');
@@ -3100,19 +3111,14 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
       put(next);
       if (!amiss() && !parts.some(part => part.wrong)) {
         const further = leads(patches());
-        if (!further || further.at > stop.at) return { stop: further };
+        if (!further || further.at > stop.at || further.at === stop.at && further.off < stop.off - 1e-6) return { stop: further };
         asked.count++;
       }
       put(was);
     };
-    const some = ends.slice(0, 6), ways = function* (far) {
-      for (const [i, one] of some.entries()) {
-        for (const by of [far, -far]) yield [{ ...one, by }];
-        for (const other of some.slice(i + 1)) for (let k = 1; k < far; k++) for (const [a, b] of [[k, far - k], [k, k - far], [-k, far - k], [-k, k - far]]) yield [{ ...one, by: a }, { ...other, by: b }];
-      }
-    };
-    for (let far = 1; far <= MOST_OFF; far++) for (const moves of ways(far)) {
-      const found = asked.count < MOST_ASKED && moved(moves);
+    for (let tries = 0; tries < 20 * MOST_ASKED && asked.count < MOST_ASKED; tries++) {
+      const far = MOST_OFF * random() ** 2, moves = ends.filter(() => random() * ends.length < 2).map(end => ({ ...end, by: Math.round((2 * random() - 1) * far) })).filter(({ by }) => by);
+      const found = moves.length && moved(moves);
       if (found) return found;
     }
   };
