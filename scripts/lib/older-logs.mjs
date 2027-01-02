@@ -5,7 +5,7 @@
  * anything the older log does not tell.
  */
 import { createRequire } from 'module';
-import { CALLED_BACK as INTERCEPTED, HANDED_ON, dancedAlong, inTodaysWords } from './protocol.mjs';
+import { CALLED_BACK as INTERCEPTED, HANDED_ON, dancedAlong, inTodaysWords, roomActivity } from './protocol.mjs';
 
 const { Battle, Dex, Pokemon, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
@@ -1513,7 +1513,7 @@ function afterSuppression(lines) {
     }
     const [, by, item] = usedOnBoost(out[at - 1]) || [];
     if (!item || !Dex.items.get(item).onAnySwitchIn || !out.slice(i, at).some(l => l.startsWith(`|-unboost|${by}|`))) continue;
-    const next = from(out, at + 1, l => /^\|(?:$|t:\||c:?\|)/.test(l));
+    const next = from(out, at + 1, l => /^\|(?:$|t:\|)/.test(l));
     if (!out[next]?.startsWith('|switch|' + by.slice(0, 3) + ': ')) continue;
     // The first entrant can announce its weather before the item
     // now, even if the old log printed it after the forced switch.
@@ -1547,7 +1547,7 @@ function hosted(lines) {
     // lead's item or change of forme. Finish the original entries
     // together, leaving the replacement's own effects with it.
     if (entered.size === 4) {
-      const next = from(out, end, l => /^\|(?:$|t:\||c:?\||inactive\|)/.test(l));
+      const next = from(out, end, l => /^\|(?:$|t:\|)/.test(l));
       const slot = /^\|switch\|(p[12][ab]): /.exec(out[next])?.[1];
       if (slot && out.slice(at, end).some(l => {
         const [, who, item] = usedOnBoost(l) || [];
@@ -2227,5 +2227,6 @@ function powered(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
+  lines = lines.filter(line => !roomActivity(line));
   return [tookOver, copiedAgain, trimmed, chasedOut, scattered, namedPlayers, named, bred, leftOpen, crowned, returned, spokenFirst, hazardFirst, tidied, takenWhole, masked, ended, caught, genderImmunity, prepared, powered, hosted, stirred, waited, afterSuppression, simultaneousBoost, balloonFirst, counted, balloonOnEntry, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, blockedDrain, refusedHeal, full, syrupOnce, fallen, missedAfterSwitch, gen3, takesFirst, bothProtected, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }

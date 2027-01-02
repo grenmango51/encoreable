@@ -28,10 +28,16 @@ export function announcedMove(dex, parts, from) {
   }
 }
 
+// Chat, attendance and timer updates can arrive between any two battle lines.
+const CHATTER = new Set(['j', 'J', 'join', 'l', 'L', 'leave', 'c', 'c:', 'chat', 'inactive', 'inactiveoff', 'n', 'N', 'name']);
+export function roomActivity(line) {
+  const end = line.indexOf('|', 1);
+  return CHATTER.has(line.slice(1, end < 0 ? undefined : end));
+}
+
 const ROOM_ONLY = new Set([
-  '', 'init', 'title', 'users', 'j', 'J', 'join', 'l', 'L', 'leave', 'c', 'c:', 'chat',
-  ':', TIMESTAMP, 'uhtml', 'uhtmlchange', 'html', 'raw', 'expire', 'askreg', 'inactive',
-  'inactiveoff', 'n', 'N', 'name', 'unlink', 'notify', 'seed', 'message', 'error',
+  ...CHATTER, '', 'init', 'title', 'users', ':', TIMESTAMP, 'uhtml', 'uhtmlchange', 'html', 'raw',
+  'expire', 'askreg', 'unlink', 'notify', 'seed', 'message', 'error',
   'debug', 'bigerror', 'chatmsg', 'chatmsg-raw', 'controlshtml', 'fieldhtml',
   'battle', 'b', 'tournament', 'pm', 'popup', 'badge',
   // `request` rides the channel-1 stream, which the omniscient log never carried.
