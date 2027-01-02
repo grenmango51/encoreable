@@ -259,7 +259,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           const { source, target, turn, at, used } = hit, other = current = { source, target, turn, at, used, reads: [], cuts: [] };
           [mon.hp, mon.maxhp] = [now, WHOLE];
           withDice(b, prng.clone(), () => { other.amount = ask(); });
-          return other.raw && other.roll && other.steps && amountsOf(other)?.(1e3)?.[0];
+          return wasRolled(other) && other.steps && amountsOf(other)?.(1e3)?.[0];
         };
         for (const [x] of users) x.eatItem = x.useItem = () => true;
         pacing = true;
@@ -325,7 +325,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         }
         try {
           const prng = b.prng.clone(), taken = getDamage.call(this, source, target, ...rest);
-          if (!damageCallback && !move?.basePowerCallback && mine.raw && mine.roll) mine.turns = mine.left.map(x => (x && mine.hps?.has(x.mon) && x.mon.hp ? turnOf(x.mon, mine, prng, () => getDamage.call(this, source, target, ...rest)) : null));
+          if (!damageCallback && !move?.basePowerCallback && wasRolled(mine)) mine.turns = mine.left.map(x => (x && mine.hps?.has(x.mon) && x.mon.hp ? turnOf(x.mon, mine, prng, () => getDamage.call(this, source, target, ...rest)) : null));
           const amount = mine.behind && naturals.covered?.get(b.log.length) || taken;
           // A damage callback can return a fraction. Match the integer
           // Showdown passes to the Damage event, even without a draw.
@@ -779,7 +779,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // Every hit is asked about at once, and what the earlier ones left goes by
         // their rolls: by those of a single one, or else it can be anything.
         if (part && spent && line.remainder && (raised?.value ?? amount ?? -by)) {
-          const { sharesOf } = line.remainder, [one, more] = earlier, rolls = !more && one.raw && one.roll && rollsOf(one);
+          const { sharesOf } = line.remainder, [one, more] = earlier, rolls = !more && wasRolled(one) && rollsOf(one);
           const left = max => [...new Set(Array.from({ length: Math.max(1, size(max) - earlier.length) }, (_, i) => sharesOf(i + 1)).flat())];
           line.gift = { ...broken.maker, most: Math.max(...left(given)), amounts: left };
           // What that one gave its user went by the same roll.
@@ -914,7 +914,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const first = (shared.before || []).filter(x => x.target === hit.target && !x.behind), total = first.reduce((sum, x) => sum + tookBy(x), tookBy(hit));
         const change = back?.step || raisedStep(line.healed?.raised, total, line.by, share && { share: share[0] / share[1], times: 1 }, cutsOf(line, shared.sign));
         const step = line.part = !dealt && line.cover ? amount => amount < hit.behind ? change(amount) : [] : change;
-        const amounts = hit.raw && hit.roll && (first.length ? withEach(hit, first, x => [step(x)].flat().map(Math.abs)) : amountsOf(hit, x => [step(x)].flat().map(Math.abs)));
+        const amounts = wasRolled(hit) && (first.length ? withEach(hit, first, x => [step(x)].flat().map(Math.abs)) : amountsOf(hit, x => [step(x)].flat().map(Math.abs)));
         found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(line.who), max: line.max, raises, against, paced: pacedBy(hit),
           top: hit.amount * shared.part / (hit.roll || 1), low: hit.roll ? low : 1, takes: [from - 1 / line.max, full ? Infinity : to + 1 / line.max],
           ...(amounts && { exact: { of: dealt && `${dealt.turn}|${dealt.index}`, room: max => {
@@ -997,7 +997,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // cuts to whole numbers after the roll as well.
         takes: [was[0] - is[1] - 1 / hit.max, is[1] === 0 ? Infinity : was[1] - is[0] + 1 / hit.max],
         // One that reads no stat and rolls no die takes the same from anyone (Seismic Toss).
-        ...(line.hit && (flex || hit.raw && hit.roll || !raises && !against && !hit.roll) && { exact: { room: max => {
+        ...(line.hit && (flex || wasRolled(hit) || !raises && !against && !hit.roll) && { exact: { room: max => {
           const before = wholes(last, max);
           // Where only the replay shows a knockout, a whole roll
           // still has to take at least the last whole HP shown.
@@ -1443,6 +1443,9 @@ function becomes(from, to) {
   }
 }
 
+// Whether its damage was worked out and rolled for. What two stats far apart make of it can be nothing before Showdown adds 2.
+const wasRolled = hit => hit.raw !== undefined && hit.roll;
+
 // Keep the damage table with the recorded hit across spread trials.
 // A projected share has its own rounding and gets its own table.
 const rollsOf = hit => hit.rolls ??= hit.flex ? eachOf(amountsOf(hit), hit.flex.every) : amountsOf(hit);
@@ -1455,7 +1458,7 @@ const eachOf = (rolls, times) => rolls && ((by, stats, rest = 1) => {
 
 // What goes by all that a move took, by the roll of its last hit: each of the others had any of its own.
 const withEach = (hit, others, project) => {
-  const [last, ...rolls] = [hit, ...others].map(x => x.raw && x.roll && rollsOf(x)), same = x => x.reads.every((stat, i) => stat?.value === hit.reads[i]?.value);
+  const [last, ...rolls] = [hit, ...others].map(x => wasRolled(x) && rollsOf(x)), same = x => x.reads.every((stat, i) => stat?.value === hit.reads[i]?.value);
   return last && rolls.every(Boolean) && others.every(same) && ((...at) => {
     const sums = rolls.reduce((sums, roll) => [...new Set(sums.flatMap(sum => roll(...at).flat().map(x => sum + x)))], [0]);
     return last(...at).map(x => [...new Set([x].flat().flatMap(x => sums.flatMap(sum => project(sum + x))))].sort((a, b) => a - b));
@@ -1776,7 +1779,7 @@ export function rollsFor(model, { lines, covers = [], richer = [] }, dice, sets,
   const dealt = new Map(), amounts = hit => {
     if (!dealt.has(hit)) {
       // A hit so weak that its roll leaves nothing deals the least there is, whatever the die.
-      const [raises, against] = hit.reads, of = hit.flex || hit.raw && hit.roll ? rollsOf(hit) : (hit.rolled === 0 || !raises && !against && !hit.roll) && (() => hit.faces || [hit.amount]);
+      const [raises, against] = hit.reads, of = hit.flex || wasRolled(hit) ? rollsOf(hit) : (hit.rolled === 0 || !raises && !against && !hit.roll) && (() => hit.faces || [hit.amount]);
       const { at, scale } = statsOf(hit);
       dealt.set(hit, of && of(at[0] / at[1] * (against?.value ?? 1) / (raises?.value ?? 1) * scale, [...at, scale]));
     }
