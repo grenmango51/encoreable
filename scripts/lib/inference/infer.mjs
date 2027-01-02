@@ -3780,6 +3780,12 @@ async function inferClosed(options) {
   const rare = (teams, s, i) => ['ability', 'item'].filter(field => teams[s][i].boxes?.[field] === 'assumed' &&
     !available(s, i, field, teams).some(x => toID(x) === toID(teams[s][i][field])));
   const rareIn = teams => fielded.reduce((n, { s, i }) => n + rare(teams, s, i).length, 0);
+  for (const give of process.env.GIVE?.split(',') || []) {
+    const [pid, item] = give.split('='), s = +pid[1] - 1, i = +pid[3];
+    const own = await playback.playedWith(`p${s + 1}`, i, { item, ability: currentSets[s][i].ability }, { ...CLASS_PLAY, maxTrials: 24 });
+    process._rawDebug('[GIVE]', pid, currentSets[s][i].species, currentSets[s][i].item, '->', item, own ? 'plays' : 'does not play');
+    if (own) { playback = { ...playback, ...own }; currentSets = cloneTeamsWithBoxes(own.sets); }
+  }
   for (const { s, i } of usage && playback.playedWith && playback.built.report.complete ? fielded : []) {
     for (const field of rare(currentSets, s, i)) {
       const shares = closedUsageShares(usage, dex, options.sets[s][i], field) || {}, { item, ability } = currentSets[s][i];
