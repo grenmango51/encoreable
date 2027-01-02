@@ -3691,8 +3691,10 @@ const stage2Question = (best, least = 1) => {
 };
 // How many teams a class of equipment may take to play the whole battle.
 const CLASS_PLAY = { maxTrials: 6, maxProbes: 64 };
-// How many items one reading takes at once: every hit is asked under each.
-const ITEMS_AT_ONCE = 24;
+// A play with other spreads for a holder whose item changed: one that comes off does so soon.
+const HOLDER_PLAY = { maxTrials: 2, maxProbes: 24 };
+// How many items one reading takes at once, by their handlers: every hit is asked under each item that has one for it.
+const HANDLERS_AT_ONCE = 24;
 // A Stage 2B read: one evidence pass, its hits read over the natures left
 // open, none read again a nature at a time. Reading each class so leaves
 // more narrowed for the events than reading fewer classes to the end.
@@ -4740,7 +4742,7 @@ async function inferClosed(options) {
         }
         return {
           s, i, pid, had: spreadsLeft(prunedBaseKn.get(pid)), beforeTurn: last + 1 < full ? last + 1 : Infinity,
-          todo: new Set(equipClasses.get(pid) || []), sum: null, asked: new Set(), read: new Set(), stage: { sets: bestSets, log: refBase.rawInput },
+          todo: new Set(equipClasses.get(pid) || []), sum: null, asked: new Set(), read: new Set(), stage: { sets: bestSets, log: refBase.rawInput }, own: true, steps: 0, spent: 0,
         };
       });
       const itemsOf = own => [...new Set(own.flatMap(c => c.items))].sort((a, b) => itemHooks(a) - itemHooks(b));
@@ -4793,27 +4795,31 @@ async function inferClosed(options) {
         const { s, i, stage } = h, usual = toID(bestSets[s][i].ability), [item] = itemsOf(own), { abilities } = own.find(c => c.items.includes(item));
         const change = { item, ability: abilities.find(x => toID(x) === usual) ?? abilities[0] };
         const sets = withItemClause(cloneTeamsWithBoxes(stage.sets, (cs, ci) => (cs === s && ci === i ? change : {})), s, i), patches = diffPatches(sets, stage.sets);
-        if (await readOn(h, own, sets, patches.length ? patchInputLogTeams(stage.log, formatid, patches) : stage.log)) return;
+        const before = spreadsLeft(own[0].knowledge);
+        if ((h.own || itemsOf(own).length === 1) && await readOn(h, own, sets, patches.length ? patchInputLogTeams(stage.log, formatid, patches) : stage.log)) return;
+        // Where the log stops too soon to tell anything, it does so for the next classes too.
+        if (spreadsLeft(own[0].knowledge) >= before) h.own = false;
         // The spreads do not suit this item. Those of a play that has it suit others like it too, and the next classes are read there.
         if (!h.played && within()) {
           h.played = true;
-          const play = await playback.playedWith?.(`p${s + 1}`, i, change, CLASS_PLAY);
+          const play = await playback.playedWith?.(`p${s + 1}`, i, change, HOLDER_PLAY);
           count(`closed holders ${play ? 'played' : 'not played'} with another item`);
           if (play) {
             h.stage = { sets: cloneTeamsWithBoxes(bestSets, (cs, ci) => { const { item, ability } = play.sets[cs][ci]; return { item, ability }; }), log: play.built.inputLog };
+            h.own = true;
             if (await readOn(h, own, h.stage.sets, h.stage.log)) return;
           }
         }
         if (within()) await readOn(h, own, bestSets, refBase.rawInput, [bestSets[s][i].item || '']);
       };
-      while (within()) {
-        const h = holders.reduce((a, b) => (a && addsMost(a).share >= addsMost(b).share ? a : b), null);
-        if (!h || !addsMost(h).share) break;
+      const step = async (h) => {
         let { own } = h.next;
         h.next = null;
         const items = itemsOf(own);
         // What one plain item leaves is the least the holder can keep. It can be all there is.
-        const size = !h.asked.size ? 1 : own.every(c => h.read.has(c)) ? Math.ceil(items.length / 2) : ITEMS_AT_ONCE;
+        let handlers = 0;
+        const size = !h.asked.size ? 1 : own.every(c => h.read.has(c)) ? Math.ceil(items.length / 2)
+          : Math.max(1, items.filter(item => (handlers += itemHooks(item)) <= HANDLERS_AT_ONCE).length);
         if (size < items.length) own = cut(h, own, items.slice(0, size));
         if (size === 1 || items.length === 1) {
           const [item] = itemsOf(own);
@@ -4825,7 +4831,7 @@ async function inferClosed(options) {
             const refuted = refutedPairs.get(h.pid), left = survivingItems.get(h.pid).includes(item);
             for (const c of own) if (!left || c.abilities.every(ability => refuted?.has(`${toID(item)}|${toID(ability)}`))) drop(h, c);
             own = own.filter(c => h.todo.has(c));
-            if (!own.length) continue;
+            if (!own.length) return;
           }
         }
         await readWithOwn(h, own);
@@ -4838,6 +4844,16 @@ async function inferClosed(options) {
           if (!h.sum) h.sum = cloneOneKn(c.knowledge);
           else uniteKnowledge(h.sum, c.knowledge);
         }
+      };
+      // Each holder once, then the one whose next class adds most for what its steps have cost.
+      const worth = h => addsMost(h).share && (h.steps ? addsMost(h).share * h.steps / Math.max(1, h.spent) : Infinity);
+      while (within()) {
+        const h = holders.reduce((a, b) => (a && worth(a) >= worth(b) ? a : b), null);
+        if (!h || !worth(h)) break;
+        const from = readingEvents();
+        await step(h);
+        h.steps++;
+        h.spent += readingEvents() - from;
       }
       for (const { pid, had } of holders) {
         const classes = equipClasses.get(pid) || [];
