@@ -4133,10 +4133,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const first = actors[0];
             if (fast && first && !first.pinned) {
               const set = base.sets[first.s][first.i];
-              const evs = invest(set.evs, 'spe', 0, training.budget);
+              const slow = { evs: invest(set.evs, 'spe', 0, training.budget) };
+              // After a Speed boost, zero investment can still leave
+              // the stopped actor ahead. Lower its IV at the same time.
+              if (training.evs && boosted.get(`${first.side}: ${first.name}`)?.has('spe')) {
+                slow.ivs = { ...set.ivs, spe: training.ivsOf(set, 'spe')[0] };
+              }
               // The old item can have supplied some of the damage.
               // Refit those hits without losing either Speed change.
-              const sets = replace(replace(base.sets, by, { ...fast, item }), first, { evs });
+              const sets = replace(replace(base.sets, by, { ...fast, item }), first, slow);
               const initial = !done() && await test(sets, base);
               if (initial && better(initial.score, next.score)) next = initial;
               if (further()) return true;
@@ -7423,6 +7428,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             // still put the wrong move first at the same line.
             await ranked(model, step, 1);
             if (further()) return true;
+            // The silent entrant can expose an order that needs
+            // another actor to give up its guessed Speed item.
+            if (ability) for (const rival of actorsOf(other)) {
+              if (rival?.items.length && validator.dex.items.get(trial.sets[rival.s][rival.i].item).onModifySpe &&
+                  await tryRival(model, { ...step, rival })) return true;
+            }
             // Taking off a guessed item can expose a wrong order at the
             // very same line. Try the empty slot with the right Speed
             // before a different item locks its holder into this move.
