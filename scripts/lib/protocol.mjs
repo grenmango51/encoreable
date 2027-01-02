@@ -292,7 +292,10 @@ export function beatUpOff(names, strengths, lines, side, scale = () => 1, screen
     use = null;
     const offOf = hits => {
       const sum = by => hits.reduce((total, hit) => total + by(hit), 0), scale = sum(x => x.lost * x.by) / sum(x => x.by ** 2);
-      return hits.length > 1 ? sum(x => (x.lost - scale * x.by) ** 2 / ((0.05 * scale * x.by) ** 2 + x.exact ** 2)) : 0;
+      // An unchanged display can hide almost a full unit of damage.
+      // Rank these orders only by the loss the display distinguishes.
+      const unit = hits.some(x => !x.lost) ? 1 : 0;
+      return hits.length > 1 ? sum(x => Math.max(0, Math.abs(x.lost - scale * x.by) - unit) ** 2 / ((0.05 * scale * x.by) ** 2 + x.exact ** 2)) : 0;
     };
     // The one that met full HP can have been weakened alone (Multiscale).
     off += hits[0]?.full ? Math.min(offOf(hits), 4 + offOf(hits.slice(1))) : offOf(hits);
