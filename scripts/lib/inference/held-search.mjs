@@ -132,7 +132,11 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       if (now.isActive && [d.expected, ...(visible[d.turn] || []).slice(Math.max(0, d.index))].some(line => /^\|(?:-activate|move)\|[^|]*\|(?:move: )?Struggle(?:\||$)/.test(line) && again.whose(line.split('|')[2]) === pid)) {
         const kinds = new Map();
         for (const { name, category } of [...set.moves.map(m => dex.moves.get(m)), ...pool()]) if (!own.includes(name) && !kinds.has(category === 'Status') && legalSet(validator, { ...set, moves: [...own, name] })) kinds.set(category === 'Status', name);
-        for (const moves of [...own.length ? [own] : [], ...own.length < 4 ? [...kinds.values()].map(name => [...own, name]) : []]) offer('moves', 0, moves, 'struggle');
+        const known = [...own.length ? [own] : [], ...own.length < 4 ? [...kinds.values()].map(name => [...own, name]) : []];
+        for (const moves of known) offer('moves', 0, moves, 'struggle');
+        // What it holds can be what bars them, with no word of it.
+        const bars = held.includes(`${pid}:item`) || !items.length ? [] : dex.items.all().filter(item => item.onDisableMove && item.name !== set.item && canHold(validator, set, item));
+        for (const { name } of bars) for (const moves of known) free.push({ step: 0, changes: [{ side, i, field: 'item', value: name }, { side, i, field: 'moves', value: moves, choice: 'struggle' }] });
       }
       const hidden = quiet(slot, now);
       if (hidden || read !== undefined) {
