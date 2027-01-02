@@ -39,7 +39,7 @@ import { count, eventsNow } from './inference/census.mjs';
 import { shownAbilities } from './inference/usage.mjs';
 import { broughtForward, hpAt, poweredBase, trainingFor } from './replay-teams.mjs';
 import { delayedOrder, delayedTarget } from './older-logs.mjs';
-import { printAsBefore } from './historical-printing.mjs';
+import { BENCHED_NAME, printAsBefore } from './historical-printing.mjs';
 import { beforeStart, holdTo, shownAt } from './hold.mjs';
 
 export { heldHit };
@@ -1258,6 +1258,35 @@ function benchOrders(known, chosen) {
 }
 
 const orderName = x => `${[...x.chosen, '', ...x.back, '', ...x.ends]}`;
+
+// In a historical trial a bench cure can still name the last disguise.
+// Only use a unique status match to order the party. Compare the original lines.
+function benchCures(unmasked, lines) {
+  const out = unmasked.slice();
+  const shown = new Map(), ill = new Map();
+  for (const [i, line] of out.entries()) {
+    const [, kind, who, what, hp] = String(line).split('|'), [, side, slot, name] = /^(p[1-4])([a-d]?): (.+)$/.exec(who) || [];
+    if (!side) continue;
+    let mon = `${side}: ${name}`;
+    if (kind === '-curestatus' && !slot && !ill.has(mon)) {
+      const possible = [...ill.keys()].filter(one => one.startsWith(side) && shown.get(one) === name && ill.get(one) === what);
+      if (possible.length === 1) {
+        mon = possible[0];
+        out[i] = line.replace(who, () => mon);
+      }
+    }
+    const enters = kind === 'switch' || kind === 'drag', token = enters ? hp : /^-(?:damage|heal|sethp)$/.test(kind) ? what : '';
+    if (enters) shown.set(mon, String(lines[i]).split('|')[2].slice(5));
+    if (kind === '-status') ill.set(mon, what);
+    if (token) {
+      const status = token.split(' ')[1];
+      if (status && status !== 'fnt') ill.set(mon, status);
+      else ill.delete(mon);
+    }
+    if (kind === '-curestatus' || kind === 'faint') ill.delete(mon);
+  }
+  return out;
+}
 
 // The orders a side's bench can stand in, the likeliest first.
 function previewOrders(bench, team, leads, sideId, state, beatUps) {
@@ -4231,7 +4260,7 @@ function readTurns({ formatid, packedTeams, channel, guessed, forced, observed, 
     disguises: unmasked.disguises,
     sheets,
     rawLines: lines,
-    unmaskedLines: unmasked.lines,
+    unmaskedLines: planned && formatid.includes(toID(BENCHED_NAME)) ? benchCures(unmasked.lines, lines) : unmasked.lines,
   };
   return { segments, plans, state0, avatar: avatars(lines) };
 }

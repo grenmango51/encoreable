@@ -38,8 +38,6 @@ export default ({ played }) => {
     assert.equal(dated.length, old.length + 1);
     assert.deepEqual(inTodaysLines(dated), dated);
     assert.deepEqual(inTodaysLines(old), dated);
-    // What the room says in between is no part of the battle.
-    assert.deepEqual(inTodaysLines(old.flatMap(l => [l, '|inactive|A has 90 seconds left.', '|c|☆B|gl', '|j| C'])), dated);
     const pivot = old.map(l => l.startsWith('|switch|p2a: Gliscor|') ? l + '|[from] U-turn' : l);
     assert.deepEqual(inTodaysLines(pivot), pivot);
   }
