@@ -18,7 +18,7 @@ export default async function ({ played, readOff }) {
   assert.deepEqual(heals.map(e => e.what), ['Life Dew healed Veluza', "Veluza's Leftovers"]);
   const ally = result.pokemon.find(p => p.id === 'p1:1');
   let witnesses = 0;
-  for (let hp = 4; hp <= 252; hp += 8) {
+  for (let hp = 4; hp <= 252 && witnesses < 2; hp += 8) {
     const other = play(hp);
     if (battleLines(other.observed).join('\n') !== battleLines(game.observed).join('\n')) continue;
     const set = other.sets[0][1];

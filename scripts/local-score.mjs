@@ -682,7 +682,7 @@ async function runCases(cases, threads, job, onRecord = null) {
 // under `<dir>/runs/`: its `spec.json` (the command that starts a worker, the
 // job, the cases longest first with the seconds each took before), and as it
 // goes `records.jsonl`, a record a line, `notes.log`, and `done` at its end.
-const QUEUE_POLL_MS = 2_000;
+const QUEUE_POLL_MS = Number(process.env.ENCOREABLE_QUEUE_POLL_MS) || 2_000;
 // Runs a command in a checkout of a commit, which it makes when there is none.
 const RUN_BRANCH = 'bash ~/projects/encoreable-cluster/run-branch.sh';
 // What a worker says on stdout starts with this: anything else there - the

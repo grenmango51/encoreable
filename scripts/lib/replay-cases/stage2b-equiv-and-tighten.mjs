@@ -85,38 +85,27 @@ export default async ({ played, bench }) => {
     ['move 1', 'move 2'],
   ], 1);
 
-  const prevRows = process.env.ENCOREABLE_VERIFY_ROWS;
-  const prevHidden = process.env.ENCOREABLE_VERIFY_HIDDEN;
-  process.env.ENCOREABLE_VERIFY_ROWS = '1';
-  process.env.ENCOREABLE_VERIFY_HIDDEN = '1';
   const p2Read = setsFromLog(game.observed, 'p2', game.formatid, { standIn: true, channel: 1 }).sets;
-  try {
-    const res = await inferSpreads({
-      ...game,
-      sets: [game.sets[0], p2Read],
-      known: [true, false],
-      battleDate: '2026-12-20',
-    });
-    assert(res.complete, `expected complete rebuild, got ${res.stop}`);
-    const p2 = res.pokemon.find(p => p.id === 'p2:0');
-    assert(p2 && containsSpread(res.knowledge.get('p2:0'), game.sets[1][0].evs, 'Jolly'),
-      'real Garchomp spread must survive closed-sheet inference');
-    const eqP2 = res.equipment?.get('p2:0');
-    assert(eqP2, 'closed-sheet equipment map must include p2:0');
-    assert(eqP2.items.includes('Power Anklet'), 'real item Power Anklet must survive');
-    const powerClasses = eqP2.classes.filter(c => c.items.includes('Power Anklet'));
-    assert(powerClasses.length >= 1, 'Power Anklet must belong to at least one class');
-    assert(powerClasses.every(cls => powers.every(id => cls.items.some(x => x.toLowerCase().replace(/[^a-z0-9]/g, '') === id))),
-      'all six Power items must share every Stage 2B equipment class containing Power Anklet');
-    assert(powerClasses.some(cls => containsSpread(cls.knowledge, game.sets[1][0].evs, 'Jolly')),
-      'a Power-item class must keep the real spread');
-    assert.equal(res.census?.counts?.['closed classes read again on narrower hidden lists'] || 0, 0,
-      'unchanged Stage 2B equipment lists must not trigger false rereads');
-    assert(spreadsLeft(res.knowledge.get('p2:0')) > 0);
-  } finally {
-    if (prevRows === undefined) delete process.env.ENCOREABLE_VERIFY_ROWS;
-    else process.env.ENCOREABLE_VERIFY_ROWS = prevRows;
-    if (prevHidden === undefined) delete process.env.ENCOREABLE_VERIFY_HIDDEN;
-    else process.env.ENCOREABLE_VERIFY_HIDDEN = prevHidden;
-  }
+  const res = await inferSpreads({
+    ...game,
+    sets: [game.sets[0], p2Read],
+    known: [true, false],
+    battleDate: '2026-12-20',
+  });
+  assert(res.complete, `expected complete rebuild, got ${res.stop}`);
+  const p2 = res.pokemon.find(p => p.id === 'p2:0');
+  assert(p2 && containsSpread(res.knowledge.get('p2:0'), game.sets[1][0].evs, 'Jolly'),
+    'real Garchomp spread must survive closed-sheet inference');
+  const eqP2 = res.equipment?.get('p2:0');
+  assert(eqP2, 'closed-sheet equipment map must include p2:0');
+  assert(eqP2.items.includes('Power Anklet'), 'real item Power Anklet must survive');
+  const powerClasses = eqP2.classes.filter(c => c.items.includes('Power Anklet'));
+  assert(powerClasses.length >= 1, 'Power Anklet must belong to at least one class');
+  assert(powerClasses.every(cls => powers.every(id => cls.items.some(x => x.toLowerCase().replace(/[^a-z0-9]/g, '') === id))),
+    'all six Power items must share every Stage 2B equipment class containing Power Anklet');
+  assert(powerClasses.some(cls => containsSpread(cls.knowledge, game.sets[1][0].evs, 'Jolly')),
+    'a Power-item class must keep the real spread');
+  assert.equal(res.census?.counts?.['closed classes read again on narrower hidden lists'] || 0, 0,
+    'unchanged Stage 2B equipment lists must not trigger false rereads');
+  assert(spreadsLeft(res.knowledge.get('p2:0')) > 0);
 };

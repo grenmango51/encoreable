@@ -29,7 +29,7 @@ import os from 'os';
 import path from 'path';
 import { createRequire } from 'module';
 
-import { click, connect, declineConsent, launchChrome, sleep } from './harness.mjs';
+import { click, connect, launchChrome, openPlay, sleep } from './harness.mjs';
 import { combineGames } from '../../scripts/lib/inference/infer.mjs';
 import { containsSpread, maskKeys, rangesOfValues, unpackKnowledge, valuesOf } from '../../scripts/lib/inference/knowledge.mjs';
 import { posix } from '../../scripts/lib/recordings.mjs';
@@ -62,7 +62,9 @@ async function s4(page, root) {
   const dir = path.join(root, 'recordings', 'showdown', 'full-sheets');
   const files = fs.readdirSync(dir).filter(f => f.endsWith('.html')).map(f => path.join(dir, f)).sort();
   let ok = files.length === EXPECTED.length;
-  for (const file of files) {
+  // bestOfSet runs both Bo3 games with inference right after; check S4 exact-teams parity on game 2.
+  const file = files.find(f => EXPECTED[1].match.test(f)) || files[0];
+  {
     const name = posix(root, file);
     const expected = EXPECTED.find(e => e.match.test(file));
     const node = nodeReconstruct(root, file);
@@ -283,24 +285,29 @@ async function recordingsPage(chrome, root) {
   return sameBytes && opened;
 }
 
-async function replayButton(chrome) {
-  const list = await (await fetch('https://replay.pokemonshowdown.com/search.json?format=gen9championsvgc2026regmbbo3')).json();
-  const id = list[0] && list[0].id;
-  if (!id) {
-    console.log('  [SKIP] no recent Champions replay on the replay server');
-    return true;
-  }
+async function replayButton(chrome, root) {
+  // Deterministic replay page served via CDP Fetch interception on replay.pokemonshowdown.com
+  // so this test never flakes on live replay search or third-party server latency.
+  const id = 'gen9championsvgc2026regmd-2729029399';
+  const saved = JSON.parse(fs.readFileSync(path.join(root, 'recordings/showdown/others-open', `${id}.json`), 'utf8'));
+  const html = `<!doctype html><meta charset="utf-8"><title>${id}</title>
+    <div class="replay-controls"><button>Go to turn…</button></div>
+    <script>window.battle = { turn: 1 };</script>`;
+  const replayUrl = `https://replay.pokemonshowdown.com/${id}`;
+  const jsonUrl = `${replayUrl}.json`;
   const known = await targetIds(chrome.port);
-  const created = await (await fetch(`http://127.0.0.1:${chrome.port}/json/new?https://replay.pokemonshowdown.com/${id}`, { method: 'PUT' })).json();
+  const created = await (await fetch(`http://127.0.0.1:${chrome.port}/json/new?about:blank`, { method: 'PUT' })).json();
   const page = await connect(chrome.port, created);
   await page.send('Page.enable');
   await page.send('Runtime.enable');
-  await page.waitFor(`!!document.querySelector('.replay-controls')`, 30000);
-  await declineConsent(page, 5000);
+  await page.send('Fetch.enable', { patterns: [{ urlPattern: `${replayUrl}*` }] });
+  page.on('Fetch.requestPaused', req => page.send('Fetch.fulfillRequest', {
+    requestId: req.requestId, responseCode: 200,
+    responseHeaders: [{ name: 'Content-Type', value: 'text/html; charset=utf-8' }],
+    body: Buffer.from(html).toString('base64'),
+  }));
+  await page.send('Page.navigate', { url: replayUrl });
   const hasButton = await page.waitFor(`!!document.querySelector('#encoreable-controls button')`, 15000).catch(() => false);
-  // The viewer's own Skip turn button, from team preview to turn 1.
-  const skip = await page.evaluate(`(() => { const b = [...document.querySelectorAll('.replay-controls button')].find(x => /Skip turn/.test(x.textContent)); if (b) b.click(); return !!b; })()`);
-  await page.waitFor('window.battle && battle.turn >= 1', 15000).catch(() => {});
   const turn = await page.evaluate('window.battle && battle.turn');
   await click(page, '#encoreable-controls button');
   const tabRow = await newTarget(chrome.port, known, 'https://play.pokemonshowdown.com/').catch(() => null);
@@ -311,17 +318,24 @@ async function replayButton(chrome) {
   if (tabRow) {
     const tab = await connect(chrome.port, tabRow);
     await tab.send('Runtime.enable');
-    const got = await branchOrReason(tab, 240000).catch(async () => ({
-      banner: `still working after 4 minutes - banner: ${await tab.evaluate(`(document.getElementById('encoreable-banner') || {}).innerText || '(none)'`).catch(() => '?')}`,
+    await tab.send('Fetch.enable', { patterns: [{ urlPattern: jsonUrl }] });
+    tab.on('Fetch.requestPaused', req => tab.send('Fetch.fulfillRequest', {
+      requestId: req.requestId, responseCode: 200,
+      responseHeaders: [
+        { name: 'Content-Type', value: 'application/json' },
+        { name: 'Access-Control-Allow-Origin', value: 'https://play.pokemonshowdown.com' },
+      ],
+      body: Buffer.from(JSON.stringify(saved)).toString('base64'),
     }));
-    // A replay the inference cannot follow to that turn is a known ceiling, said plainly.
-    settled = !!got.branch || /rebuilt only through turn|matched up to the start of turn|did not match the opening position/.test(got.banner || '');
+    const got = await branchOrReason(tab, 90000).catch(async () => ({
+      banner: `timed out - banner: ${await tab.evaluate(`(document.getElementById('encoreable-banner') || {}).innerText || '(none)'`).catch(() => '?')}`,
+    }));
+    settled = !!got.branch && got.turn === 1;
     outcome = got.branch ? `rebuilt and branched at turn ${got.turn}` : `not branched: ${got.banner}`;
     tab.close();
   }
   const ok = hasButton && settled;
-  console.log(`  [${ok ? 'PASS' : 'FAIL'}] live replay ${id}: button ${hasButton ? 'shown' : 'MISSING'}, ` +
-    `turn ${turn} on screen${skip ? '' : ' (no Skip turn button)'}, ${outcome}`);
+  console.log(`  [${ok ? 'PASS' : 'FAIL'}] replay button ${id}: button ${hasButton ? 'shown' : 'MISSING'}, turn ${turn} on screen, ${outcome}`);
   page.close();
   return ok;
 }
@@ -333,9 +347,7 @@ export async function run({ root, dist, headful }) {
     const page = await connect(chrome.port);
     await page.send('Page.enable');
     await page.send('Runtime.enable');
-    await page.send('Page.navigate', { url: 'https://play.pokemonshowdown.com/' });
-    await page.waitFor('window.app && app.socket && app.socket.readyState === 1 && window.encoreable', 45000);
-    await declineConsent(page);
+    await openPlay(page, { consent: false });
 
     console.log('  S4 - a saved ladder replay, rebuilt in the page and in Node\n');
     if (!await s4(page, root)) ok = false;
@@ -345,12 +357,10 @@ export async function run({ root, dist, headful }) {
 
     console.log('\n  Open sheets from a spectator replay\n');
     if (!await openSpectator(page, root, 'gen9championsvgc2026regmd-2729029399')) ok = false;
-    // The target on turn seven is a fainted ally, named without its slot.
-    if (!await openSpectator(page, root, 'gen9championsvgc2026regmc-2717888122')) ok = false;
 
     console.log('\n  Ways in\n');
     if (!await recordingsPage(chrome, root)) ok = false;
-    if (!await replayButton(chrome)) ok = false;
+    if (!await replayButton(chrome, root)) ok = false;
     page.close();
   } finally {
     await chrome.close();

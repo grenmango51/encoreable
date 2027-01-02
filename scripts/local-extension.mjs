@@ -30,15 +30,17 @@
  * `extension/dist` folder.
  */
 
+import { spawn } from 'child_process';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { createRequire } from 'module';
-import { pathToFileURL } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
 
 const require = createRequire(import.meta.url);
 const esbuild = require('esbuild');
 
-const ROOT = process.cwd();
+const ROOT = fs.realpathSync(process.cwd());
 const EXT = path.join(ROOT, 'extension');
 const SRC = path.join(EXT, 'src');
 const DIST = path.join(EXT, 'dist');
@@ -254,6 +256,42 @@ export async function build({ quiet = false } = {}) {
 // --------------------------------------------------------------------- checks
 
 async function runChecks(names) {
+  const headful = flag('--headful');
+  const verbose = flag('--verbose');
+  if (names.length > 1 && !headful) {
+    // Schedule longest checks first across up to 4 isolated subprocesses.
+    const order = ['formats', 'pin', 'teams', 'entry', 'rng', 'room', 'package', 'sim'];
+    const queue = [...names].sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99));
+    const concurrency = Math.min(4, Math.max(1, Number(process.env.ENCOREABLE_EXT_CONCURRENCY) || os.availableParallelism()), queue.length);
+    const self = fileURLToPath(import.meta.url);
+    const extra = verbose ? ['--verbose'] : [];
+    const results = new Map();
+    const runOne = name => new Promise(resolve => {
+      const child = spawn(process.execPath, [self, '--no-build', '--check', name, ...extra], {
+        cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      const kill = () => child.kill();
+      process.on('exit', kill);
+      let out = '';
+      for (const s of [child.stdout, child.stderr]) s.setEncoding('utf8').on('data', d => { out += d; });
+      child.on('close', code => {
+        process.off('exit', kill);
+        results.set(name, { ok: code === 0, out });
+        resolve();
+      });
+    });
+    const workers = Array.from({ length: concurrency }, async () => {
+      while (queue.length) await runOne(queue.shift());
+    });
+    await Promise.all(workers);
+    let failed = 0;
+    for (const name of names) {
+      const r = results.get(name);
+      process.stdout.write(r.out);
+      if (!r.ok) failed++;
+    }
+    return failed;
+  }
   let failed = 0;
   for (const name of names) {
     const file = path.join(EXT, 'check', `${name}.mjs`);
@@ -263,14 +301,14 @@ async function runChecks(names) {
     }
     console.log(`\n================ CHECK: ${name} ================\n`);
     const mod = await import(pathToFileURL(file).href);
-    const ok = await mod.run({ root: ROOT, dist: DIST, headful: flag('--headful'), verbose: flag('--verbose') });
+    const ok = await mod.run({ root: ROOT, dist: DIST, headful, verbose });
     if (!ok) failed++;
   }
   return failed;
 }
 
 async function main() {
-  await build();
+  if (!flag('--no-build')) await build();
   const i = argv.indexOf('--check');
   if (i < 0) return;
   const named = argv.slice(i + 1).filter(a => !a.startsWith('--'));
@@ -281,7 +319,7 @@ async function main() {
   process.exitCode = failed ? 1 : 0;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
   main().catch((err) => {
     console.error(err.stack || err.message);
     process.exit(1);

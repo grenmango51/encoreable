@@ -56,7 +56,7 @@ function pipeClient(proc) {
  * Starts Chrome with remote debugging on an OS-chosen port. `extension` is an
  * unpacked extension folder to install; `args` are extra command-line switches.
  */
-export async function launchChrome({ headful = false, args = [], extension = null } = {}) {
+async function launchChromeOnce({ headful = false, args = [], extension = null } = {}) {
   let browser = process.env.ENCOREABLE_CHROME ? { path: process.env.ENCOREABLE_CHROME } : findBrowser();
   if (!browser || browser.type === 'firefox') {
     // A server without a desktop browser can still hold Playwright's Chromium.
@@ -65,35 +65,96 @@ export async function launchChrome({ headful = false, args = [], extension = nul
   }
   if (!browser) throw new Error('extension checks need Chrome or Edge');
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'encoreable-check-'));
+  const userDataDir = path.join(profile, 'user-data');
+  const posix = process.platform !== 'win32';
+  const env = posix ? {
+    ...process.env,
+    // Isolate Chrome's NSS/XDG/config state onto local tmpfs so concurrent or
+    // NFS-backed runs never contend on ~/.pki/nssdb or ~/.config/google-chrome.
+    HOME: profile,
+    XDG_CONFIG_HOME: path.join(profile, 'config'),
+    XDG_CACHE_HOME: path.join(profile, 'cache'),
+    XDG_DATA_HOME: path.join(profile, 'data'),
+  } : process.env;
   const proc = spawn(browser.path, [
     '--remote-debugging-port=0',
     ...(extension ? ['--remote-debugging-pipe', '--enable-unsafe-extension-debugging'] : []),
-    `--user-data-dir=${profile}`,
+    `--user-data-dir=${userDataDir}`,
     '--no-first-run',
     '--no-default-browser-check',
     // A locked desktop keyring would hold up every page load.
     '--password-store=basic',
+    '--disable-dev-shm-usage',
+    '--disable-gpu',
+    '--disable-background-networking',
+    '--disable-extensions-http-throttling',
     '--window-size=1400,900',
     ...(headful ? [] : ['--headless=new']),
     ...args,
     'about:blank',
-  ], { stdio: extension ? ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] : 'ignore' });
+  ], {
+    stdio: extension ? ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] : 'ignore',
+    env,
+    ...(posix ? { detached: true } : {}),
+  });
+
+  let exited = false;
+  proc.once('exit', () => { exited = true; });
+  const killTree = (signal = 'SIGKILL') => {
+    if (posix && proc.pid) {
+      try { process.kill(-proc.pid, signal); return; } catch {}
+    }
+    try { proc.kill(signal); } catch {}
+  };
+  const onExit = () => killTree('SIGKILL');
+  process.once('exit', onExit);
+  const cleanup = async () => {
+    process.off('exit', onExit);
+    try { proc.stdio[3]?.destroy(); proc.stdio[4]?.destroy(); } catch {}
+    if (!exited) {
+      killTree('SIGTERM');
+      await new Promise(res => {
+        if (exited) return res();
+        const t = setTimeout(res, 1000);
+        t.unref();
+        proc.once('exit', () => { clearTimeout(t); res(); });
+      });
+    }
+    killTree('SIGKILL');
+    for (let i = 0; i < 10; i++) {
+      try { fs.rmSync(profile, { recursive: true, force: true }); break; } catch { await sleep(200); }
+    }
+  };
 
   let extensionId = null;
   if (extension) {
-    const pipe = pipeClient(proc);
-    extensionId = (await pipe.send('Extensions.loadUnpacked', { path: path.resolve(extension) })).id;
+    let timer;
+    try {
+      const pipe = pipeClient(proc);
+      extensionId = (await Promise.race([
+        pipe.send('Extensions.loadUnpacked', { path: path.resolve(extension) }),
+        new Promise((_, rej) => {
+          timer = setTimeout(() => rej(new Error('Chrome timed out loading unpacked extension')), 30000);
+          timer.unref();
+        }),
+      ])).id;
+    } catch (err) {
+      await cleanup();
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
-  const portFile = path.join(profile, 'DevToolsActivePort');
-  const deadline = Date.now() + 20000;
+  const portFile = path.join(userDataDir, 'DevToolsActivePort');
+  const deadline = Date.now() + 45000;
   let port = null;
-  while (Date.now() < deadline && !port) {
+  while (Date.now() < deadline && !port && !exited) {
     try { port = Number(fs.readFileSync(portFile, 'utf8').split('\n')[0]) || null; } catch {}
     if (!port) await sleep(100);
   }
   if (!port) {
-    proc.kill();
+    await cleanup();
     throw new Error('Chrome did not open a DevTools port');
   }
 
@@ -102,36 +163,92 @@ export async function launchChrome({ headful = false, args = [], extension = nul
       const v = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
       const ws = new WebSocket(v.webSocketDebuggerUrl);
       await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
+      const done = new Promise(res => {
+        if (exited) return res();
+        const t = setTimeout(res, 1500);
+        t.unref();
+        proc.once('exit', () => { clearTimeout(t); res(); });
+      });
       ws.send(JSON.stringify({ id: 1, method: 'Browser.close' }));
-      await sleep(1000);
+      await done;
+      try { ws.close(); } catch {}
     } catch {}
-    try { proc.kill(); } catch {}
-    for (let i = 0; i < 10; i++) {
-      try { fs.rmSync(profile, { recursive: true, force: true }); break; } catch { await sleep(300); }
-    }
+    await cleanup();
   };
   return { port, proc, profile, extensionId, close };
 }
 
+export async function launchChrome(options = {}) {
+  let last;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      return await launchChromeOnce(options);
+    } catch (err) {
+      last = err;
+      if (attempt === 0) await sleep(500);
+    }
+  }
+  throw last;
+}
+
+// Pure third-party ad/CMP trackers on play.pokemonshowdown.com; blocking them
+// avoids multi-megabyte ad-bidding JS and late EU consent modals eating clicks
+// without touching any pokemonshowdown.com or smogon.com resources.
+const BLOCKED_AD_URLS = [
+  '*intergient.com*',
+  '*playwire.com*',
+  '*fundingchoicesmessages.google.com*',
+  '*doubleclick.net*',
+  '*googlesyndication.com*',
+  '*confiant-integrations.net*',
+  '*googletagmanager.com*',
+  '*google-analytics.com*',
+];
+
 /** Declines the site's consent dialog, which covers the page and takes every click until answered. */
-export async function declineConsent(page, ms = 10000) {
+export async function declineConsent(page, ms = 300) {
   return page.evaluate(`new Promise(res => {
-    const end = Date.now() + ${ms};
+    const start = Date.now();
     (function poll() {
       const btn = [...document.querySelectorAll('button, a')].find(b => /^\\s*Do not consent\\s*$/i.test(b.textContent));
       if (btn) {
         btn.click();
         return setTimeout(function dismissBubble(n = 0) {
           const close = [...document.body.children].map(e => e.shadowRoot?.querySelector('.ft-reg-bubble-close')).find(Boolean);
-          if (close) { close.click(); return setTimeout(() => res('declined'), 300); }
-          if (n < 6) return setTimeout(() => dismissBubble(n + 1), 250);
+          if (close) { close.click(); return setTimeout(() => res('declined'), 200); }
+          if (n < 5) return setTimeout(() => dismissBubble(n + 1), 200);
           res('declined');
-        }, 400);
+        }, 300);
       }
-      if (Date.now() > end) return res('no dialog');
-      setTimeout(poll, 250);
+      const hasCmp = !!document.querySelector('.fc-consent-root, [class*="consent"], [id*="sp_message"], iframe[src*="consent"]');
+      const limit = hasCmp ? Math.max(${ms}, 8000) : ${ms};
+      if (Date.now() - start > limit) return res('no dialog');
+      setTimeout(poll, 150);
     })();
   })`);
+}
+
+/** Opens play.pokemonshowdown.com with one retry on transient external client script races or timeouts. */
+export async function openPlay(page, { waitSocket = false, consent = true, extra = '' } = {}) {
+  const ready = [
+    'window.app', 'app.rooms', 'app.rooms[""]', 'window.encoreable', 'app.__encoreableHooked',
+    ...(waitSocket ? ['app.socket && app.socket.readyState === 1'] : []),
+    ...(extra ? [extra] : []),
+  ].join(' && ');
+  await page.send('Network.enable');
+  await page.send('Network.setBlockedURLs', { urls: BLOCKED_AD_URLS });
+  let last;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await page.send('Page.navigate', { url: 'https://play.pokemonshowdown.com/' });
+      await page.waitFor(ready, 45000);
+      return consent ? await declineConsent(page) : 'skipped';
+    } catch (err) {
+      last = err;
+      if (attempt === 0) await sleep(500);
+    }
+  }
+  throw last;
 }
 
 /**
@@ -144,19 +261,28 @@ export async function stepOff(page) {
   await page.waitFor(`!document.querySelector('#tooltipwrapper .tooltip')`, 3000).catch(() => {});
 }
 
-export async function hover(page, selector, index = 0) {
-  const box = await page.evaluate(`(() => {
+export async function hover(page, selector, index = 0, waitForExpr = null) {
+  const getBox = () => page.evaluate(`(() => {
     const el = [...document.querySelectorAll(${JSON.stringify(selector)})].filter(e => e.offsetParent !== null)[${index}];
     if (!el) return null;
+    el.scrollIntoView({ block: 'center' });
     const r = el.getBoundingClientRect();
     return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
   })()`);
-  if (!box) return false;
-  await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 2, y: 2 });
-  await sleep(150);
-  await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box.x, y: box.y });
-  await sleep(500);
-  return true;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const box = await getBox();
+    if (!box) return false;
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 2, y: 2 });
+    await sleep(100);
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box.x, y: box.y });
+    if (!waitForExpr) {
+      await sleep(300);
+      return true;
+    }
+    const ok = await page.waitFor(waitForExpr, 3000).catch(() => false);
+    if (ok) return true;
+  }
+  return false;
 }
 
 /** A real mouse click at the centre of the first visible element matching `selector`. */

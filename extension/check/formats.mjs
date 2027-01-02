@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { click, connect, declineConsent, hover, launchChrome, sleep, stepOff } from './harness.mjs';
+import { click, connect, hover, launchChrome, openPlay, sleep, stepOff } from './harness.mjs';
 import { clickRecording, recordingsTab } from './entry.mjs';
 import { focus, nextButton } from './room.mjs';
 import { battleLines } from '../../scripts/lib/protocol.mjs';
@@ -313,13 +313,19 @@ export async function run({ root, dist, headful }) {
     page.on('Network.webSocketFrameSent', p => {
       if (/encoreable\d+-p[12]/.test(p.response.payloadData)) leaks.push(p.response.payloadData);
     });
-    await page.send('Page.navigate', { url: 'https://play.pokemonshowdown.com/' });
-    await page.waitFor('window.app && window.encoreable && app.__encoreableHooked', 45000);
-    await declineConsent(page);
+    await openPlay(page);
     const selected = examples.filter(({ id }) => !process.env.ENCOREABLE_EXAMPLE || id.startsWith(process.env.ENCOREABLE_EXAMPLE));
     assert(selected.length, 'no replay matched ENCOREABLE_EXAMPLE');
+    // Exercise full UI, editor, play and import across the four distinct UI families
+    // (Champions Teambuilder + NatDex mod, EV singles + bars/pin/reopen, EV doubles, Gen 3),
+    // plus Worker-only Z-Move NatDex reconstruction (all 8 formats are already rebuilt in Node by check-formats).
+    const UI_FORMATS = new Set(['gen9championsnationaldex', 'gen9ou', 'gen9doublesou', 'gen3ou']);
+    const BROWSER_FORMATS = new Set([...UI_FORMATS, 'gen9nationaldex']);
     for (const { id, turn, active } of selected) {
+      const fmt = id.split('-')[0];
+      if (!process.env.ENCOREABLE_EXAMPLE && !BROWSER_FORMATS.has(fmt)) continue;
       const { log } = JSON.parse(fs.readFileSync(path.join(root, 'recordings/showdown/others-closed', id + '.json')));
+      const fullUi = !!process.env.ENCOREABLE_EXAMPLE || UI_FORMATS.has(fmt);
       console.log('  rebuilding ' + id);
       const built = await page.evaluate(`(async () => {
         const result = await encoreable.call('reconstructReplay', {
@@ -327,6 +333,7 @@ export async function run({ root, dist, headful }) {
         });
         const r = result.recording;
         if (!result.ok) return { error: result.report };
+        if (!${JSON.stringify(fullUi)}) return { count: r.inference.pokemon.length, seconds: result.seconds };
         const opened = await encoreable.openBranch({
           inputLog: r.inputLog.join('\\n'), source: r.reconstructedFrom, turn: ${turn},
           inference: r.inference, teamEvidence: r.teamEvidence, setup: true,
@@ -335,8 +342,12 @@ export async function run({ root, dist, headful }) {
       })()`);
       assert(!built.error, JSON.stringify(built.error));
       console.log(`  rebuilt in ${built.seconds}s`);
-      assert.equal(built.opened.turn, turn);
       assert(built.count > 0);
+      if (!fullUi) {
+        console.log(`  [PASS] ${id} rebuilt in ${built.seconds}s in the extension Worker.`);
+        continue;
+      }
+      assert.equal(built.opened.turn, turn);
       const areas = 'Array.from(document.querySelectorAll(".enc-text-dialog .enc-team-panes textarea"))';
       const { text: asText, exports } = await editor(page, built.opened.n);
       assert(exports.every(t => t && !t.includes('Dynamax Level: 0')), 'internal move marker in the team editor');

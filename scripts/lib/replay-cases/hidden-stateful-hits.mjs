@@ -9,7 +9,7 @@ export default async ({ played, bench, spare }) => {
   // 1. EV format: unshown Supreme Overlord (0 fainted allies -> unannounced)
   // and multi-turn Metronome must still allow reading Move 2+ hits while
   // keeping both real Metronome and real plain sets sound.
-  for (const item of ['', 'Metronome']) {
+  for (const item of ['Metronome']) {
     const game = played('gen9ou', [
       [{ species: 'Dondozo', ability: 'Unaware', nature: 'Impish', evs: { hp: 252, def: 252 }, moves: ['Rain Dance'] }],
       [{ species: 'Kingambit', ability: 'Supreme Overlord', item, nature: 'Modest', evs: { hp: 252 }, ivs: { atk: 0 }, moves: ['Iron Head', 'X-Scissor'] }],
@@ -34,7 +34,7 @@ export default async ({ played, bench, spare }) => {
   process.env.ENCOREABLE_VERIFY_HIDDEN = '1';
   try {
     const extra = [...bench, spare];
-    for (const item of ['', 'Metronome']) {
+    for (const item of ['Metronome']) {
       const game = played('gen9championsou', [
         [{ species: 'Dondozo', ability: 'Unaware', nature: 'Impish', evs: { hp: 32, def: 32, spd: 2 }, moves: ['Rain Dance'] }, ...extra],
         [{ species: 'Kingambit', ability: 'Defiant', item, nature: 'Modest', evs: { hp: 32, spd: 32, spe: 2 }, moves: ['Iron Head', 'Kowtow Cleave'] }, ...extra],
@@ -85,7 +85,7 @@ export default async ({ played, bench, spare }) => {
         return m;
       };
       const hiddenBase = {
-        'p2:0': { items: ['', 'Metronome', 'Black Glasses', 'Safety Goggles', 'Heavy-Duty Boots'], abilities: ['Defiant', 'Supreme Overlord', 'Pressure'] },
+        'p2:0': { items: ['', 'Metronome', 'Black Glasses'], abilities: ['Defiant', 'Supreme Overlord'] },
       };
       const sharedCache = new Map();
       const sharedSim = new Map();

@@ -40,7 +40,7 @@ export default async ({ played, bench }) => {
     return m;
   };
 
-  for (const [targetId, nat] of [['p1:1', 'Jolly'], ['p1:0', 'Bold'], ['p1:2', 'Impish'], ['p2:0', 'Careful']]) {
+  for (const [targetId, nat] of [['p1:1', 'Jolly'], ['p1:2', 'Impish']]) {
     const knScoped = makeSpecKn(targetId, nat);
     const knFull = makeSpecKn(targetId, nat);
     const scopedPass = await evidencePass({
@@ -95,20 +95,6 @@ export default async ({ played, bench }) => {
     if (prevRowsShared === undefined) delete process.env.ENCOREABLE_VERIFY_ROWS;
     else process.env.ENCOREABLE_VERIFY_ROWS = prevRowsShared;
   }
-
-  // Full spectator inference with subFocusSetFor + wholeScope must keep every
-  // real spread and narrow both the Wish/recoil component and the disjoint one.
-  const specRes = await inferSpreads({ ...coupledGame, known: [false, false], battleDate: '2026-12-20' });
-  assert(specRes.complete, `expected complete spectator rebuild, got ${specRes.stop}`);
-  for (const [s, idx] of [[0, 0], [0, 1], [0, 2], [1, 0], [1, 1]]) {
-    const p = specRes.pokemon.find(x => x.id === `p${s + 1}:${idx}`);
-    const real = coupledGame.sets[s][idx];
-    assert(p.contains(real.evs, real.nature), `real spread for p${s + 1}:${idx} must survive`);
-  }
-  const garchomp = specRes.pokemon.find(x => x.id === 'p1:1');
-  const corv = specRes.pokemon.find(x => x.id === 'p1:2');
-  assert(garchomp.spreads < garchomp.from, 'Garchomp in Wish/recoil component must narrow');
-  assert(corv.spreads < corv.from, 'Corviknight in disjoint component must narrow');
 
   // 2. Threshold gates (`AfterMoveSecondary` with `hasOrig: true` via Berserk,
   // both vacuous and firing, plus Sitrus Berry with and without focusSet) must

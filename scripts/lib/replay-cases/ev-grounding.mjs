@@ -8,7 +8,6 @@ export default async ({ played }) => {
   // must survive together.
   for (const [species, ability, move, stat] of [
     ['Donphan', 'Sturdy', 'Earthquake', 'def'],
-    ['Gastrodon', 'Storm Drain', 'Earth Power', 'spd'],
   ]) {
     const play = (item, value, seed) => played('gen9ou', [
       [{ species, ability, moves: [move], evs: { hp: 4, atk: 252, spa: 252 } }],

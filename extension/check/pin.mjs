@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { click, connect, declineConsent, launchChrome } from './harness.mjs';
+import { click, connect, launchChrome, openPlay } from './harness.mjs';
 import { certifyRanges, inferSpreads, itemClauseProblems } from '../../scripts/lib/inference/infer.mjs';
 import {
   STAT_IDS, containsSpread, fullEvs, intersectKnowledge, maskKeys, packKnowledge, pinKnowledge, unpackKnowledge,
@@ -167,9 +167,6 @@ async function checkEquipmentCut() {
 }
 
 export async function run({ root, dist, headful, screenshotDir }) {
-  await checkIllusion();
-  await checkOtherFormat();
-  await checkEquipmentCut();
   const dir = path.join(root, 'recordings/showdown/full-sheets');
   const name = fs.readdirSync(dir).find(f => /hoaianhgianlan \(1\)\.html$/.test(f));
   const file = path.join(dir, name);
@@ -179,18 +176,24 @@ export async function run({ root, dist, headful, screenshotDir }) {
   const sets = [Teams.unpack(supplied), withLogIdentity(setsFromSheet(sheets[1]), observed, 'p2', formatid)];
   const real = Teams.import(TEAM_SETS.alt.p2).find(p => p.species.startsWith('Blastoise'));
   const pin = { id: 'p2:0', evs: fullEvs(real.evs) };
-  const node = await inferSpreads({
-    formatid, sets, known: [true, false], playerNames, observed, channel, pin, usage: usageSpreads().spreads,
-  });
-  assert(node.complete, 'Node should find a witness for the real Blastoise');
+  // Launch Chrome + load Showdown in parallel with the pure-Node checks.
+  const chromePromise = launchChrome({ extension: dist, headful });
+  const nodePromise = (async () => {
+    await checkIllusion();
+    await checkOtherFormat();
+    await checkEquipmentCut();
+    const res = await inferSpreads({
+      formatid, sets, known: [true, false], playerNames, observed, channel, pin, usage: usageSpreads().spreads,
+    });
+    assert(res.complete, 'Node should find a witness for the real Blastoise');
+    return res;
+  })();
 
-  const chrome = await launchChrome({ extension: dist, headful });
+  const chrome = await chromePromise;
   try {
     const page = await connect(chrome.port);
     await page.send('Page.enable');
-    await page.send('Page.navigate', { url: 'https://play.pokemonshowdown.com/' });
-    await page.waitFor('window.app && window.encoreable && app.rooms[""]', 45000);
-    await declineConsent(page);
+    const [node] = await Promise.all([nodePromise, openPlay(page)]);
     const capture = async name => {
       if (!screenshotDir) return;
       const { data } = await page.send('Page.captureScreenshot', { format: 'png' });

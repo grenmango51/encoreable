@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+const execFileAsync = promisify(execFile);
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { mock, test } from 'node:test';
+import { describe, mock, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import * as fuzz from './fuzz.mjs';
@@ -137,11 +139,13 @@ if (scenario === 'check-setup') {
 }
 
 function runCli(args, scenario, helper) {
-  const preload = scenario ? ['--experimental-test-module-mocks', '--import', fileURLToPath(import.meta.url)] : [];
-  return spawnSync(process.execPath, [...preload, ...args], { encoding: 'utf8', env: {
+  const preload = scenario ? ['--experimental-test-module-mocks', '--import', import.meta.url] : [];
+  return execFileAsync(process.execPath, [...preload, ...args], { encoding: 'utf8', env: {
     ...process.env, ENCOREABLE_VERIFY_ORACLE: '1', ENCOREABLE_VERIFY_CHOICES: '0',
     ENCOREABLE_CLI_CHECK: scenario || '', ENCOREABLE_CLI_CHECK_HELPER: helper || '',
-  } });
+  } }).then(({ stdout, stderr }) => ({ status: 0, stdout, stderr }), err => ({
+    status: err.code ?? 1, stdout: err.stdout || '', stderr: err.stderr || '',
+  }));
 }
 
 function scratch(t) {
@@ -159,10 +163,11 @@ function assertLate(run, helper) {
 
 // Each CLI run has its own process. Once it loads a module late it stays tainted.
 if (!scenario) {
-  test('a capped closed fixture retries the changed set and leaves a capped retry unresolved', t => {
+  describe('oracle CLI checks', { concurrency: 4 }, () => {
+  test('a capped closed fixture retries the changed set and leaves a capped retry unresolved', async t => {
     const { dir, helper } = scratch(t);
     const out = join(dir, 'closed.json');
-    const run = runCli(['scripts/local-false.mjs', '--oracle', '--sheets', 'closed',
+    const run = await runCli(['scripts/local-false.mjs', '--oracle', '--sheets', 'closed',
       '--only', 'closed-incut-correlated-equipment', '--views', 'p2@p1/closed', '--field', 'nature',
       '--candidate-limit', '1', '--draw-limit', '1', '--node-limit', '1', '--out', out], 'closed-retry', helper);
     assert.equal(run.status, 0, run.stderr || run.stdout);
@@ -175,11 +180,11 @@ if (!scenario) {
     assert.ok(row.unresolved[0].reasons.includes('node limit'));
   });
 
-  test('joint audit persists a late load before propagating a setup failure', t => {
+  test('joint audit persists a late load before propagating a setup failure', async t => {
     const { dir, helper } = scratch(t);
     const out = join(dir, 'samples.jsonl');
     const args = ['scripts/local-false.mjs', '--joint-samples', '0:3', '--only', 'fuzz:101', '--views', 'p2@p1', '--out', out];
-    const run = runCli(args, 'sample-setup', helper);
+    const run = await runCli(args, 'sample-setup', helper);
     assertLate(run, helper);
     assert.match(run.stderr, /injected sample inference failure/);
     const saved = fs.readFileSync(out, 'utf8');
@@ -192,18 +197,18 @@ if (!scenario) {
     assert.deepEqual(row.lateModules, [helper]);
     assert.equal(row.error, 'injected sample inference failure');
     for (const command of [[...args, '--resume'], ['scripts/local-false.mjs', '--sample-report', out]]) {
-      const read = runCli(command);
+      const read = await runCli(command);
       assert.equal(read.status, 1, read.stderr);
       assert.ok(read.stderr.includes(`Saved audit rejected (1 late module load): ${helper}`), read.stderr);
     }
     assert.equal(fs.readFileSync(out, 'utf8'), saved);
   });
 
-  test('joint audit exits on a late rebuild and resume names and counts the saved load', t => {
+  test('joint audit exits on a late rebuild and resume names and counts the saved load', async t => {
     const { dir, helper } = scratch(t);
     const out = join(dir, 'samples.jsonl');
     const args = ['scripts/local-false.mjs', '--joint-samples', '0:3', '--only', 'fuzz:101', '--views', 'p2@p1', '--out', out];
-    const run = runCli(args, 'rebuild', helper);
+    const run = await runCli(args, 'rebuild', helper);
     assertLate(run, helper);
     const saved = fs.readFileSync(out, 'utf8');
     const rows = saved.trimEnd().split('\n').map(JSON.parse);
@@ -211,17 +216,17 @@ if (!scenario) {
     assert.deepEqual(rows[1].lateModules, [helper]);
     assert.deepEqual(rows[1].reasons, ['late load']);
     assert.doesNotMatch(run.stdout, /1 excluded/);
-    const resume = runCli([...args, '--resume']);
+    const resume = await runCli([...args, '--resume']);
     assert.equal(resume.status, 1, resume.stderr);
     assert.ok(resume.stderr.includes(`Saved audit rejected (1 late module load): ${helper}`), resume.stderr);
     assert.equal(fs.readFileSync(out, 'utf8'), saved);
   });
 
   for (const phase of ['unsupported', 'cached-exclusion']) {
-    test(`a late module load invalidates the ${phase} fixture report`, t => {
+    test(`a late module load invalidates the ${phase} fixture report`, async t => {
       const { dir, helper } = scratch(t);
       const out = join(dir, 'fixture.json');
-      const run = runCli(['scripts/local-false.mjs', '--oracle', '--only', 'late-review', '--out', out], phase, helper);
+      const run = await runCli(['scripts/local-false.mjs', '--oracle', '--only', 'late-review', '--out', out], phase, helper);
       assertLate(run, helper);
       const contents = fs.readFileSync(out, 'utf8');
       const [row] = JSON.parse(contents).cases;
@@ -238,7 +243,7 @@ if (!scenario) {
   }
 
   for (const phase of ['generation', 'reproduction', 'view-setup']) {
-    test(`fuzz reports a late load in ${phase}`, t => {
+    test(`fuzz reports a late load in ${phase}`, async t => {
       const { dir, helper } = scratch(t);
       const out = join(dir, 'fuzz.json');
       const args = ['scripts/local-false.mjs', '--oracle', '--fuzz', '101-101', '--views', view, '--out', out];
@@ -249,24 +254,24 @@ if (!scenario) {
         }));
         args.push('--resume');
       }
-      const run = runCli(args, phase, helper);
+      const run = await runCli(args, phase, helper);
       assertLate(run, helper);
       const [row] = JSON.parse(fs.readFileSync(out, 'utf8')).cases;
       assert.equal(row.lateLoads, 1);
       assert.equal(row.outcome, 'unresolved');
       if (phase !== 'generation') assert.match(run.stderr, /choices do not replay/);
       else {
-        const resume = runCli(args);
+        const resume = await runCli(args);
         assert.equal(resume.status, 1, resume.stderr);
         assert.ok(resume.stderr.includes(`Saved audit rejected (1 late module load): ${helper}`), resume.stderr);
       }
     });
   }
 
-  test('a thrown fuzz-view replay keeps earlier findings and marks the report', t => {
+  test('a thrown fuzz-view replay keeps earlier findings and marks the report', async t => {
     const { dir, helper } = scratch(t);
     const out = join(dir, 'fuzz.json');
-    const run = runCli(['scripts/local-false.mjs', '--oracle', '--fuzz', '101-101', '--views', `p2@p1,${view}`, '--out', out], 'view-throw', helper);
+    const run = await runCli(['scripts/local-false.mjs', '--oracle', '--fuzz', '101-101', '--views', `p2@p1,${view}`, '--out', out], 'view-throw', helper);
     assertLate(run, helper);
     const [row] = JSON.parse(fs.readFileSync(out, 'utf8')).cases;
     assert.deepEqual(row.lateModules, [helper]);
@@ -277,8 +282,9 @@ if (!scenario) {
     assert.equal(row.byView[view].lateLoads, 1);
   });
 
-  test('a late module load in the check setup replay exits 1', t => {
+  test('a late module load in the check setup replay exits 1', async t => {
     const { helper } = scratch(t);
-    assertLate(runCli(['scripts/local-check.mjs'], 'check-setup', helper), helper);
+    assertLate(await runCli(['scripts/local-check.mjs', '--oracle-setup-only'], 'check-setup', helper), helper);
+  });
   });
 }

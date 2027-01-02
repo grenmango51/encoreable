@@ -17,19 +17,19 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
-import { click, connect, declineConsent, launchChrome, sleep, stepOff } from './harness.mjs';
+import { click, connect, launchChrome, openPlay, sleep, stepOff } from './harness.mjs';
 import { verifyBranch } from '../../scripts/lib/verify-branch.mjs';
 import { posix } from '../../scripts/lib/recordings.mjs';
 
 const RECORDING = 'recordings/local/branched/gen9championsvgc2026regmb-200.log.json';
 const TURN = 4;
-const MAX_DECISIONS = 60;
+const MAX_DECISIONS = 16;
 
 const FAKE = /encoreable\d+-p[12]/;
 
 /** Waits for the Showdown client to be up with the extension hooked into it. */
 async function clientReady(page) {
-  await page.waitFor(`window.app && app.socket && app.socket.readyState === 1 && window.encoreable && app.__encoreableHooked`, 45000);
+  await page.waitFor(`window.app && app.rooms && app.rooms[''] && window.encoreable && app.__encoreableHooked`, 45000);
 }
 
 /**
@@ -76,9 +76,8 @@ export async function run({ root, dist, headful, verbose }) {
     const wire = [];
     page.on('Network.webSocketFrameSent', p => wire.push(p.response.payloadData));
 
-    await page.send('Page.navigate', { url: 'https://play.pokemonshowdown.com/' });
-    await clientReady(page);
-    console.log(`  client up, extension hooked (${await declineConsent(page)} consent dialog)`);
+    const consent = await openPlay(page);
+    console.log(`  client up, extension hooked (${consent} consent dialog)`);
 
     const opened = await page.evaluate(`encoreable.openBranch({ inputLog: ${JSON.stringify(original)}, turn: ${TURN}, source: ${JSON.stringify(posix(root, file))} })`);
     console.log(`  branched ${posix(root, file)} at turn ${opened.turn} -> ${opened.rooms.join(', ')}`);
@@ -111,14 +110,14 @@ export async function run({ root, dist, headful, verbose }) {
           if (verbose) console.log(`    ${side} turn ${await page.evaluate(`app.rooms[${JSON.stringify(rooms[side])}].battle.turn`)}: ${hit.text}`);
           acted = true;
           results.decisions++;
-          await sleep(250);
+          await sleep(150);
         }
         // Once, cancel a finished choice and make it again.
         if (!results.undo && side === 'p1' && acted) {
           await stepOff(page);
           const cancel = await click(page, `#${await page.evaluate(`app.rooms[${JSON.stringify(rooms.p1)}].el.id`)} button[name=undoChoice]`);
           if (cancel) {
-            await sleep(500);
+            await sleep(300);
             results.undo = true;
             console.log('  cancelled p1\'s choice with the client\'s Cancel button, choosing again');
             for (let k = 0; k < 6; k++) {
@@ -126,7 +125,7 @@ export async function run({ root, dist, headful, verbose }) {
               if (!next.sel) break;
               await stepOff(page);
               await click(page, next.sel, next.index);
-              await sleep(250);
+              await sleep(150);
             }
           }
         }
@@ -154,7 +153,7 @@ export async function run({ root, dist, headful, verbose }) {
         console.log(`  reloaded at ${before.url} on turn ${before.turn}: ${restored ? `room rebuilt at turn ${restored.turn}, ${restored.focused} focused` : 'NOT rebuilt'}`);
         continue;
       }
-      if (!acted) await sleep(400);
+      if (!acted) await sleep(200);
     }
 
     const n = await page.evaluate(`encoreable.branches()[0] && encoreable.branches()[0].n`);

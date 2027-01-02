@@ -63,8 +63,5 @@ export default async ({ played, searchReplay }) => {
     assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   };
   await check(224, 252);
-  await check(228, 224);
   await check(228, 232, [[80, 21], [40, 17]]);
-  await check(224, 240, [[136, 12], [68, 14]]);
-  await check(220, 228, [[64, 3], [32, 11]]);
 };

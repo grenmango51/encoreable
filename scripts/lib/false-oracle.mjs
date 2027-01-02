@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { deserialize, serialize } from 'node:v8';
 
@@ -1656,7 +1656,11 @@ export function checkOracleChoiceOrder() {
   const limit = 512;
   if (simulatorAuditIdentity().previewMode !== 'reviewed') throw new Error('choice-order fixtures need reviewed preview screening');
   const covered = new Set();
-  for (const fixture of [...fixtures, ...fixtures.audit, ...fixtures.closed, fixtures.closedRestore, moveCase, previewCase, guessedSwitch]) {
+  const requiredKinds = ['teampreview', 'move', 'switch', 'wait', 'guessed spectator move', 'voluntary switch'];
+  const allCovered = () => requiredKinds.every(kind => covered.has(kind));
+  const ordered = [moveCase, previewCase, guessedSwitch, fixtures.closedRestore, ...fixtures, ...fixtures.audit, ...fixtures.closed];
+  for (const fixture of ordered) {
+    if (!alternatives.has(fixture.id) && fixture !== guessedSwitch && fixture !== fixtures.closedRestore && allCovered()) break;
     const battle = { formatid: defaultFormat, seed, channel: 0, ...fixture };
     const { id, channel } = battle;
     const packed = battle.packed ?? battle.teams.map(team => Teams.pack(team));
@@ -2331,7 +2335,7 @@ export async function* closedMimicCases({ dirs, only, views, turns = 3, candidat
   startSimulatorAudit();
   const files = dirs.flatMap(dir => readdirSync(dir).filter(f => f.endsWith('.json')).sort().map(f => join(dir, f)));
   for (const file of files) {
-    const id = `mimic:${file.split('/').at(-1).slice(0, -'.json'.length)}`;
+    const id = `mimic:${basename(file, '.json')}`;
     if (only && !only.has(id)) continue;
     let setup;
     try {

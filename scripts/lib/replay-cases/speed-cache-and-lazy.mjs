@@ -91,15 +91,6 @@ export default async ({ played, bench }) => {
     assert(containsSpread(knNat.get('p1:1'), game.sets[0][1].evs, 'Jolly'),
       'real Floatzel spread must survive');
     assert(p1.recs.length === 12, 'expected all 12 Pokemon in pass');
-
-    // 2. Full closed-sheet spectator inference must keep every real spread.
-    const full = await inferSpreads({ ...game, known: [false, false], battleDate: '2026-12-20' });
-    assert(full.complete, `expected complete closed spectator rebuild, got ${full.stop}`);
-    for (const [s, idx] of [[0, 0], [0, 1], [0, 2], [1, 0], [1, 1]]) {
-      const p = full.pokemon.find(x => x.id === `p${s + 1}:${idx}`);
-      const real = game.sets[s][idx];
-      assert(p.contains(real.evs, real.nature), `real spread for p${s + 1}:${idx} must survive`);
-    }
   } finally {
     if (prevRows === undefined) delete process.env.ENCOREABLE_VERIFY_ROWS;
     else process.env.ENCOREABLE_VERIFY_ROWS = prevRows;

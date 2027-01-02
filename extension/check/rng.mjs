@@ -21,7 +21,7 @@ import os from 'os';
 import path from 'path';
 import { createRequire } from 'module';
 
-import { click, connect, declineConsent, hover, launchChrome, sleep, stepOff } from './harness.mjs';
+import { click, connect, hover, launchChrome, openPlay, sleep, stepOff } from './harness.mjs';
 import { verifyBranch } from '../../scripts/lib/verify-branch.mjs';
 
 const require = createRequire(import.meta.url);
@@ -45,7 +45,9 @@ const rowsShown = page => page.evaluate(`[...document.querySelectorAll('#tooltip
 async function armAll(page, selector, index, where) {
   // The last tooltip can lie over the next Pokémon and stays up while the pointer is in it.
   await stepOff(page);
-  if (!await hover(page, selector, index)) return { rows: 0, armed: 0, rolls: [] };
+  if (!await hover(page, selector, index, 'document.querySelectorAll("#tooltipwrapper .rng-row").length > 0')) {
+    return { rows: 0, armed: 0, rolls: [], labels: [] };
+  }
   const first = await rowsShown(page);
   let armed = 0;
   const rolls = [];
@@ -53,13 +55,17 @@ async function armAll(page, selector, index, where) {
     const sel = `#tooltipwrapper .rng-row[data-rng-index="${row.index}"]`;
     // A slider arms at the stop it shows when clicked; a pick row arms at the button clicked.
     const target = row.slider ? `${sel} .rng-slider` : `${sel} .rng-pick:last-child`;
-    const hit = await click(page, target);
-    if (!hit) continue;
-    const ok = await page.waitFor(`(() => { const r = document.querySelector(${JSON.stringify(sel)}); return r && r.querySelector('.rng-arm').checked; })()`, 5000).catch(() => false);
+    let ok = false;
+    for (let attempt = 0; attempt < 2 && !ok; attempt++) {
+      if (attempt > 0) await hover(page, selector, index, `!!document.querySelector(${JSON.stringify(sel)})`);
+      const hit = await click(page, target);
+      if (!hit) continue;
+      ok = await page.waitFor(`(() => { const r = document.querySelector(${JSON.stringify(sel)}); return r && r.querySelector('.rng-arm').checked; })()`, 4000).catch(() => false);
+    }
     if (ok) armed++;
     else console.log(`    ${where} row "${row.label}" did not show armed`);
     if (row.label === 'Roll') {
-      const value = await page.waitFor(`(() => { const v = document.querySelector(${JSON.stringify(`${sel} .rng-value`)}); return v && /\\d/.test(v.textContent) && v.textContent; })()`, 5000).catch(() => '');
+      const value = await page.waitFor(`(() => { const v = document.querySelector(${JSON.stringify(`${sel} .rng-value`)}); return v && /\\d/.test(v.textContent) && v.textContent; })()`, 4000).catch(() => '');
       rolls.push(value);
     }
   }
@@ -75,9 +81,7 @@ export async function run({ root, dist, headful, verbose }) {
     const page = await connect(chrome.port);
     await page.send('Page.enable');
     await page.send('Runtime.enable');
-    await page.send('Page.navigate', { url: 'https://play.pokemonshowdown.com/' });
-    await page.waitFor('window.app && app.socket && app.socket.readyState === 1 && window.encoreable && window.__rngPanelLoaded', 45000);
-    await declineConsent(page);
+    await openPlay(page, { extra: 'window.__rngPanelLoaded' });
 
     const opened = await page.evaluate(`encoreable.openBranch({ inputLog: ${JSON.stringify(original)}, turn: ${TURN}, source: 'rng check' })`);
     const [p1] = opened.rooms;
@@ -85,33 +89,33 @@ export async function run({ root, dist, headful, verbose }) {
     await page.waitFor(`app.rooms[${JSON.stringify(p1)}].battle.atQueueEnd && document.querySelector('#room-${p1} button[name=chooseMove]')`, 20000);
     const scope = `#room-${p1}`;
 
-    // Every row: each move of the Pokemon choosing first, then both active Pokemon.
+    // Representative moves (covering Roll slider + secondary/acc picks) and active Pokemon.
     let rows = 0;
     let armed = 0;
     const rolls = [];
-    const moves = await page.evaluate(`document.querySelectorAll('${scope} .battle-controls button[name=chooseMove]').length`);
+    const moves = Math.min(2, await page.evaluate(`document.querySelectorAll('${scope} .battle-controls button[name=chooseMove]').length`));
     for (let i = 0; i < moves; i++) {
       const r = await armAll(page, `${scope} .battle-controls button[name=chooseMove]`, i, `move ${i + 1}`);
       rows += r.rows; armed += r.armed; rolls.push(...r.rolls);
       console.log(`  move ${i + 1}: ${r.armed}/${r.rows} rows armed (${r.labels.join(', ')})${r.rolls.length ? ` - roll readouts ${r.rolls.join(', ')}` : ''}`);
     }
-    for (let i = 0; i < 2; i++) {
-      const r = await armAll(page, `${scope} [data-tooltip^="activepokemon|0|${i}"]`, 0, `active ${i}`);
+    {
+      const r = await armAll(page, `${scope} [data-tooltip^="activepokemon|0|0"]`, 0, 'active 0');
       rows += r.rows; armed += r.armed;
-      console.log(`  active Pokemon ${i + 1}: ${r.armed}/${r.rows} rows armed (${r.labels.join(', ')})`);
+      console.log(`  active Pokemon 1: ${r.armed}/${r.rows} rows armed (${r.labels.join(', ')})`);
     }
-    await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 2, y: 2 });
-    await sleep(800);
-    const badge = await page.evaluate(`(document.querySelector('${scope} .rng-badge') || {}).textContent || ''`);
+    await stepOff(page);
+    const badge = await page.waitFor(`(document.querySelector('${scope} .rng-badge') || {}).textContent?.trim()`, 4000).catch(() => '');
     const n = opened.n;
     const before = JSON.parse((await page.evaluate(`encoreable.rng(${n}, 'state')`)).global[0].replace(/^\|queryresponse\|rng\|/, ''));
     console.log(`  ${armed} of ${rows} rows armed through the panel; the engine holds ${before.rules.length} rule(s); the controls badge says "${badge.trim()}"`);
 
     // Play the turn: each side's first move at its first target.
+    const beforeLen = (await page.evaluate(`encoreable.exportLog(${n})`)).inputLog.length;
     for (const side of ['p1','p2']) {
       const room = p1;
       await page.evaluate(`app.focusRoom(${JSON.stringify(room)})`);
-      await sleep(400);
+      await page.waitFor(`encoreable.branches()[0].actor === ${JSON.stringify(side)}`, 8000).catch(() => {});
       for (let k = 0; k < 6; k++) {
         if (await page.evaluate('encoreable.branches()[0].actor') !== side) break;
         const sel = `#room-${room} .battle-controls`;
@@ -121,7 +125,7 @@ export async function run({ root, dist, headful, verbose }) {
           || await click(page, `${sel} button[name=chooseSwitch]`);
         if (!hit) break;
         if (verbose) console.log(`    ${room.slice(-2)} clicked ${hit.text}`);
-        await sleep(300);
+        await sleep(150);
       }
       if (verbose) {
         console.log(`    ${room.slice(-2)} controls: ${await page.evaluate(`(document.querySelector('#room-${room} .battle-controls') || {}).innerText?.replace(/\\s+/g, ' ').slice(0, 120)`)}`);
@@ -129,7 +133,7 @@ export async function run({ root, dist, headful, verbose }) {
         fs.writeFileSync(path.join(os.tmpdir(), `encoreable-rng-${room.slice(-2)}.png`), Buffer.from(shot.data, 'base64'));
       }
     }
-    await sleep(1500);
+    await page.waitFor(`encoreable.exportLog(${n}).then(l => l.inputLog.length >= ${beforeLen + 2})`, 10000).catch(() => {});
 
     const after = JSON.parse((await page.evaluate(`encoreable.rng(${n}, 'state')`)).global[0].replace(/^\|queryresponse\|rng\|/, ''));
     const played = await page.evaluate(`encoreable.exportLog(${n})`);

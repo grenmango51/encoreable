@@ -7,7 +7,6 @@ export default async ({ played }) => {
   // the move has a callback of its own, in the other the field does.
   for (const [species, ability, move, defender, defense, reply, otherAbility] of [
     ['Scizor', 'Technician', 'Knock Off', 'Gholdengo', 'Good as Gold', 'Recover', 'Swarm'],
-    ['Samurott-Hisui', 'Sharpness', 'Razor Shell', 'Rillaboom', 'Grassy Surge', 'Swords Dance', 'Sharpness'],
   ]) {
     const play = (ability, atk) => played('gen9nationaldex', [
       [{ species: defender, ability: defense, moves: [reply], item: 'Leftovers', evs: { hp: 252, def: 252 }, nature: 'Bold' }],

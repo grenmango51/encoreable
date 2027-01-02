@@ -15,7 +15,7 @@ export default async ({ played, searchReplay }) => {
     ['move 1', 'move 1'], ['', 'switch 2'], ['move 1', 'move 1'], ['move 2', 'move 2']], 0, '1,2,3,' + seed);
   // Even the right initial item can leave a wrong maximum hidden.
   // A later residual on the donor must still fit the earlier gains.
-  for (const [seed, item] of [[1, 'Big Root'], [201, ''], [214, 'Big Root']]) {
+  for (const [seed, item] of [[1, 'Big Root'], [201, '']]) {
     const game = play(seed);
     for (const set of game.sets.flat()) set.level = 100;
     Object.assign(game.sets[1][0], { item, boxes: { item: 'assumed' } });

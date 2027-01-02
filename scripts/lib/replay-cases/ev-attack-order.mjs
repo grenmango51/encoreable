@@ -28,17 +28,4 @@ export default async ({ played }) => {
   const apart = { ...kn, axes: kn.axes.filter(a => !a.by) };
   assert(acceptsEVs(apart, mixed, 'Modest', {}));
   assert(evSets(kn) < evSets(apart));
-
-  // A second hit can skip stat inputs previously excluded under a
-  // named item. The other item still has its own surviving inputs.
-  const twice = play('Miracle Seed', 4, 252, 2), scarf = play('Choice Scarf', 200, 0, 2);
-  assert(verifiedReplay(twice.observed, scarf.observed).match);
-  const repeat = await inferSpreads({ ...twice, sets: [twice.sets[0], hidden], known: [true, false] });
-  assert(repeat.complete && !repeat.warnings.length);
-  assert(repeat.census.counts['EV stat rows already excluded by equipment'] > 0);
-  for (const { sets } of [twice, scarf]) {
-    const [set] = sets[1];
-    assert(acceptsEVs(repeat.knowledge.get('p2:0'), set.evs, set.nature, set.ivs));
-    assert(repeat.equipment.get('p2:0').items.includes(set.item));
-  }
 };

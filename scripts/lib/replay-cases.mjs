@@ -113,15 +113,28 @@ export async function runCases(only = [], mine = () => true) {
   const dir = new URL('./replay-cases/', import.meta.url);
   const topics = fs.readdirSync(dir).filter(file => file.endsWith('.mjs')).map(file => path.basename(file, '.mjs')).sort();
   for (const name of only) assert(topics.includes(name), `no such topic: ${name}`);
-  for (const topic of only.length ? only : topics) {
-    if (!mine()) continue;
+  const runOne = async topic => {
     const { battles = [], default: more } = await import(new URL(`${topic}.mjs`, dir)), work = [];
     try {
       for (const battle of typeof battles === 'function' ? battles(helpers) : battles) work.push((await solve(battle)).rebuilds);
       await more?.(helpers);
     } catch (error) { error.message = `${topic}: ${error.message}`; throw error; }
     console.log(`PASS: ${topic}.${work.length ? ` Rebuilds: ${work.join(', ')}.` : ''}`);
+  };
+  const queueDir = !only.length && process.argv.find(a => a.startsWith('--case-queue='))?.slice(13);
+  if (queueDir) {
+    const ordered = JSON.parse(fs.readFileSync(path.join(queueDir, 'topics.json'), 'utf8'));
+    for (let i = 0; i < ordered.length; i++) {
+      try { fs.writeFileSync(path.join(queueDir, String(i)), '', { flag: 'wx' }); }
+      catch (err) { if (err.code === 'EEXIST') continue; throw err; }
+      await runOne(ordered[i]);
+    }
+    return;
+  }
+  for (const topic of only.length ? only : topics) {
+    if (!mine()) continue;
+    await runOne(topic);
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) await runCases(process.argv.slice(2));
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) await runCases(process.argv.slice(2));

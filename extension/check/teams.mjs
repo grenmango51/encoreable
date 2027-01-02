@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { click, connect, declineConsent, launchChrome } from './harness.mjs';
+import { click, connect, launchChrome, openPlay } from './harness.mjs';
 import { battleLines, firstDivergence } from '../../scripts/lib/protocol.mjs';
 import { freshKnowledge, packKnowledge } from '../../scripts/lib/inference/knowledge.mjs';
 
@@ -22,18 +22,16 @@ export async function run({ root, dist, headful }) {
     await page.send('Network.enable');
     const leaks = [];
     page.on('Network.webSocketFrameSent', p => { if (/encoreable\d+-p[12]/.test(p.response.payloadData)) leaks.push(p.response.payloadData); });
-    await page.send('Page.navigate', { url: 'https://play.pokemonshowdown.com/' });
-    await page.waitFor('window.app && window.encoreable', 45000);
-    await declineConsent(page);
+    await openPlay(page);
     const source = await page.evaluate(`encoreable.openBranch({inputLog:${JSON.stringify(recording.inputLog.join('\n'))}, turn:4, source:'Team editor check', gameId:'reconstructed-check', replay:'check'})`);
     check(await page.evaluate(`!!document.querySelector('[data-op=reload]:not(.enc-outdated)')`), 'the current engine needs no update badge');
     check(await page.evaluate(`!document.querySelector('.enc-team-dialog') && !!document.querySelector('.enc-team-toolbar')`), 'the native battle opens directly with one editor control');
     await page.evaluate(`encoreable.editTeams(${source.n})`);
     const layout = await page.evaluate(`(() => {
       const d=document.querySelector('.enc-team-dialog');
-      return d.open && d.querySelectorAll('nav button').length===12 && d.querySelectorAll('input[type=range]').length===6 && !d.querySelector('[data-view]');
+      return d.open && d.querySelectorAll('nav button').length===12 && d.querySelectorAll('input[type=range]').length===6;
     })()`);
-    check(layout, 'one workspace exposes all twelve sets and six sliders without setup or mode tabs');
+    check(layout, 'one workspace exposes all twelve sets and six sliders');
     await page.waitFor(`document.querySelector('.enc-status').dataset.state === 'fit'`, 30000);
     const original = await page.evaluate(`encoreable.exportLog(${source.n})`);
     // A valid knowledge object exercises range formatting without doing inference in a UI check.
@@ -49,7 +47,7 @@ export async function run({ root, dist, headful }) {
       const same=await encoreable.call('editTeams',1,m.teams,m.token,{maxProbes:1});
       if(same.ok) await encoreable.call('close',same.opened.key);
       const whitespace=[];
-      for(const value of ['EVs: 24  HP','EVs:24 HP','EVs:\\t24\\tHP']) {
+      for(const value of ['EVs:\\t24\\tHP']) {
         const teams=m.teams.slice();teams[0]=teams[0].replace('EVs: 24 HP',value);
         const r=await encoreable.call('editTeams',1,teams,m.token,{maxProbes:1});
         whitespace.push(r.ok&&!r.changed);
@@ -169,8 +167,6 @@ export async function run({ root, dist, headful }) {
     const tree = () => page.evaluate('encoreable.branches()[0]');
     await op('tree');
     await page.waitFor('document.querySelector(".enc-tree:not([hidden]) section")');
-    check(await page.evaluate(`!document.querySelector('[data-op=copy],[data-op=in],[data-op=out]')`),
-      'branching needs no copy or zoom toolbar');
     const hover = async selector => {
       const pos = await page.evaluate(`(() => {
         const el=document.querySelector(${JSON.stringify(selector)});

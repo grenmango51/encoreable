@@ -17,7 +17,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
-import { connect, declineConsent, launchChrome } from './harness.mjs';
+import { connect, launchChrome, openPlay } from './harness.mjs';
 
 const ALLOWED_EXT = new Set(['.js', '.json', '.html', '.txt']);
 const RECORDING = 'recordings/local/scripted/gen9championsvgc2026regmb-25.log.json';
@@ -98,9 +98,7 @@ export async function run({ root, dist, headful }) {
     await page.send('Runtime.enable');
     await page.send('Network.enable');
     page.on('Network.requestWillBeSent', (p) => { if (/^https?:\/\/(127\.0\.0\.1|localhost)/.test(p.request.url)) localRequests.push(p.request.url); });
-    await page.send('Page.navigate', { url: 'https://play.pokemonshowdown.com/' });
-    await page.waitFor('window.app && window.encoreable', 45000);
-    await declineConsent(page);
+    await openPlay(page, { consent: false });
     const recording = JSON.parse(fs.readFileSync(path.join(root, RECORDING), 'utf8'));
     const played = await page.evaluate(`(async () => {
       const o = await encoreable.openBranch({ inputLog: ${JSON.stringify(recording.inputLog.join('\n'))}, turn: 2, source: 'package check' });

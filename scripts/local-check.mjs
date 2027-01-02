@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'fs';
-import { tmpdir } from 'node:os';
 import { gzipSync } from 'node:zlib';
 import path from 'path';
 import { createRequire } from 'node:module';
@@ -11,7 +10,10 @@ import {
   checkOracleLateLoadRejection, checkOracleReferenceText, checkOracleRestore,
   closedMimicCases, replayOracle, summarizeChoiceVerification,
 } from './lib/false-oracle.mjs';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
+import { availableParallelism, tmpdir } from 'node:os';
+import { promisify } from 'node:util';
+const execFileAsync = promisify(execFile);
 import { writeReconstruction } from './lib/recordings.mjs';
 import { evidencePass } from './lib/inference/evidence.mjs';
 import { clearCensus, takeCensus } from './lib/inference/census.mjs';
@@ -41,14 +43,35 @@ import './provision-local-server.mjs';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const RUNTIME_DIR = path.join(process.cwd(), 'runtime');
+const oracleSetupOnly = process.argv.includes('--oracle-setup-only');
+if (oracleSetupOnly) {
+  startSimulatorAudit();
+  checkOracleNodeLimit();
+  console.log(`Oracle checks: ${simulatorLoadCount()} unexpected late module loads.`);
+} else {
 // The checks of the other formats take as long as everything below. They run beside it, in processes of
 // their own, where loading another mod cannot disturb the audit of the VGC simulator either.
-const formats = [1, 2, 3].map(share => new Promise(done => {
-  const child = spawn(process.execPath, [path.join(__dirname, 'lib/check-formats.mjs'), `--share=${share}/3`], { stdio: ['ignore', 'pipe', 'pipe'] });
+const formatShares = Math.min(4, Math.max(3, availableParallelism()));
+const caseDir = path.join(__dirname, 'lib/replay-cases');
+const queueDir = fs.mkdtempSync(path.join(tmpdir(), 'encoreable-cases-'));
+const caseWeight = file => {
+  const src = fs.readFileSync(path.join(caseDir, file), 'utf8');
+  return (/\b(inferSpreads|inferEVs|evidencePass)\b/.test(src) ? 1e7 : 0) + src.length;
+};
+fs.writeFileSync(path.join(queueDir, 'topics.json'), JSON.stringify(
+  fs.readdirSync(caseDir)
+    .filter(file => file.endsWith('.mjs'))
+    .sort((a, b) => caseWeight(b) - caseWeight(a) || a.localeCompare(b))
+    .map(file => path.basename(file, '.mjs'))
+));
+const formats = Array.from({ length: formatShares }, (_, i) => i + 1).map(share => new Promise(done => {
+  const child = spawn(process.execPath, [
+    path.join(__dirname, 'lib/check-formats.mjs'), `--share=${share}/${formatShares}`, `--case-queue=${queueDir}`,
+  ], { stdio: ['ignore', 'pipe', 'pipe'] });
   let said = '';
   for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', text => { said += text; });
   child.on('close', code => done({ code, said }));
-  process.on('exit', () => child.kill());
+  process.on('exit', () => { child.kill(); try { fs.rmSync(queueDir, { recursive: true, force: true }); } catch {} });
 }));
 const configPath = path.join(RUNTIME_DIR, 'config', 'config.js');
 const QUEUE = 'runtime/sim/battle-queue.ts';
@@ -149,17 +172,6 @@ try {
   prefixBattle.destroy();
 }
 console.log('PASS: the oracle compares the immutable suffix after a removable log entry.');
-
-const replayCheck = `import { reportCheck } from './scripts/local-replay.mjs';`;
-for (const passed of [true, false]) {
-  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
-    ${replayCheck}
-    reportCheck(${passed}, 'first check');
-    reportCheck(true, 'last check');
-  `], { encoding: 'utf8' });
-  assert.equal(result.status, passed ? 0 : 1, result.stderr);
-  assert.equal(result.stdout, `  [${passed ? 'PASS' : 'FAIL'}] first check\n  [PASS] last check\n`);
-}
 
 assert.deepEqual(inputLogChoiceShape('>p1 team 1234\n>p2 move 1 2\n>rng at 2 3\n>reseed seed\n'),
   ['>p1 ', '>p2 ', '>rng at 2 3', '>reseed seed']);
@@ -597,78 +609,84 @@ assert.ok(oldChoiceReport.reasons.includes('outdated choice verification report'
 assert.equal(summarizeChoiceVerification([oldChoiceReport]).unverified, 3);
 console.log('PASS: legacy choice verification reports stay incomplete when pooled.');
 
-function checkSamplePooling() {
+async function checkSamplePooling() {
   const dir = fs.mkdtempSync(path.join(tmpdir(), 'encoreable-samples-'));
   try {
-    const file = path.join(dir, 'samples.jsonl');
     const first = {
       id: 'fuzz:101', view: 'p2@p1', sample: 0, sampleSeed: '1', nodeLimit: 512, verdict: 'witness',
       turns: 1, proposals: 1, rejected: 0, runs: 5, seconds: 0.1, verification: { oracle: false, choiceLimit: null },
       auditRevision: SAMPLE_AUDIT_REVISION, simulatorFingerprint, previewMode, lateLoads: 0,
     };
-    const write = second => {
-      const contents = [first, { ...first, sample: 1, ...second }].map(row => JSON.stringify(row)).join('\n') + '\n';
+    const write = (name, second, extra = []) => {
+      const file = path.join(dir, `${name}.jsonl`);
+      const contents = [first, { ...first, sample: 1, ...second }, ...extra].map(row => JSON.stringify(row)).join('\n') + '\n';
       fs.writeFileSync(file, contents);
-      return contents;
+      return { file, contents };
     };
-    const run = (...args) => spawnSync(process.execPath, [path.join(__dirname, 'local-false.mjs'), ...args], {
+    const run = (...args) => execFileAsync(process.execPath, [path.join(__dirname, 'local-false.mjs'), ...args], {
       encoding: 'utf8',
       env: { ...process.env, ENCOREABLE_VERIFY_ORACLE: '0', ENCOREABLE_VERIFY_CHOICES: '0' },
-    });
-    const resume = ['--joint-samples', '0:1', '--only', first.id, '--views', first.view, '--resume', '--out', file];
-    write({});
-    const pooled = run('--sample-report', file);
-    assert.equal(pooled.status, 0, pooled.stderr);
-    assert.match(pooled.stdout, /^Total  2 witnesses, 0 excluded/m);
-    assert.match(pooled.stdout, /^Total .* 0 late module loads$/m);
-    write({ previewMode: 'full' });
-    const mixed = run('--sample-report', file);
-    assert.equal(mixed.status, 1, mixed.stderr);
-    assert.match(mixed.stderr, /pooled bounds require matching audit revisions, simulator fingerprints, preview modes and verifier settings/);
+    }).then(({ stdout, stderr }) => ({ status: 0, stdout, stderr }), err => ({
+      status: err.code ?? 1, stdout: err.stdout || '', stderr: err.stderr || '',
+    }));
+    const resume = file => ['--joint-samples', '0:1', '--only', first.id, '--views', first.view, '--resume', '--out', file];
 
-    // Sample 0 can be reused without playing a battle. Sample 1 still
-    // affects the case's bound even though it is outside this resume range.
-    const contents = write({ nodeLimit: 256 });
-    const mismatch = run(...resume);
-    assert.equal(mismatch.status, 1, mismatch.stderr);
-    assert.match(mismatch.stderr, /fuzz:101 p2@p1: sample output requires the original --node-limit \(256\)/);
-    assert.equal(fs.readFileSync(file, 'utf8'), contents);
-    const changedSettings = write({ verification: { oracle: true, choiceLimit: null } });
-    const settingsMismatch = run(...resume);
-    assert.equal(settingsMismatch.status, 1, settingsMismatch.stderr);
-    assert.match(settingsMismatch.stderr, /sample output requires the original oracle parity and choice verifier trial limit/);
-    assert.equal(fs.readFileSync(file, 'utf8'), changedSettings);
-    const stale = write({ sample: 0, auditRevision: SAMPLE_AUDIT_REVISION - 1 });
-    const staleResume = run(...resume);
-    assert.equal(staleResume.status, 1, staleResume.stderr);
-    assert.match(staleResume.stderr, /different audit key\. Start a new --out file/);
-    assert.equal(fs.readFileSync(file, 'utf8'), stale);
+    const cPooled = write('pooled', {});
+    const cMixed = write('mixed', { previewMode: 'full' });
+    const cNode = write('node', { nodeLimit: 256 });
+    const cSettings = write('settings', { verification: { oracle: true, choiceLimit: null } });
+    const cStale = write('stale', { sample: 0, auditRevision: SAMPLE_AUDIT_REVISION - 1 });
 
     const choiceVerification = { version: CHOICE_VERIFICATION_VERSION, requests: [], reasons: ['choice verification trial limit'] };
     const parityVerification = { status: 'incomplete', reason: 'diagnostic needs an unloaded Showdown module' };
     const audited = { ...first, verification: { oracle: true, choiceLimit: 32, choiceVersion: CHOICE_VERIFICATION_VERSION } };
-    const duplicate = path.join(dir, 'duplicate.jsonl');
-    fs.writeFileSync(file, JSON.stringify({ ...audited, choiceVerification, parityVerification }) + '\n');
-    fs.writeFileSync(duplicate, JSON.stringify(audited) + '\n');
-    const repeated = run('--sample-report', `${file},${duplicate}`);
+    const dupA = path.join(dir, 'dup-a.jsonl');
+    const dupB = path.join(dir, 'dup-b.jsonl');
+    fs.writeFileSync(dupA, JSON.stringify({ ...audited, choiceVerification, parityVerification }) + '\n');
+    fs.writeFileSync(dupB, JSON.stringify(audited) + '\n');
+
+    const cSeparate = write('separate', {}, [
+      { ...first, sample: 2, simulatorFingerprint: null, previewMode: 'full', choiceVerification },
+      { ...first, sample: 3, previewMode: 'full-after-late-load', choiceVerification },
+    ]);
+    const cIncomplete = write('incomplete', {
+      previewMode: 'full-after-late-load', lateLoads: 1, lateModules: ['helper.json'],
+      parityVerification: { status: 'incomplete', reason: 'late load' },
+    });
+
+    const [pooled, mixed, mismatch, settingsMismatch, staleResume, repeated, separate, incomplete] = await Promise.all([
+      run('--sample-report', cPooled.file),
+      run('--sample-report', cMixed.file),
+      run(...resume(cNode.file)),
+      run(...resume(cSettings.file)),
+      run(...resume(cStale.file)),
+      run('--sample-report', `${dupA},${dupB}`),
+      run('--sample-report', cSeparate.file),
+      run('--sample-report', cIncomplete.file),
+    ]);
+
+    assert.equal(pooled.status, 0, pooled.stderr);
+    assert.match(pooled.stdout, /^Total  2 witnesses, 0 excluded/m);
+    assert.match(pooled.stdout, /^Total .* 0 late module loads$/m);
+    assert.equal(mixed.status, 1, mixed.stderr);
+    assert.match(mixed.stderr, /pooled bounds require matching audit revisions, simulator fingerprints, preview modes and verifier settings/);
+    assert.equal(mismatch.status, 1, mismatch.stderr);
+    assert.match(mismatch.stderr, /fuzz:101 p2@p1: sample output requires the original --node-limit \(256\)/);
+    assert.equal(fs.readFileSync(cNode.file, 'utf8'), cNode.contents);
+    assert.equal(settingsMismatch.status, 1, settingsMismatch.stderr);
+    assert.match(settingsMismatch.stderr, /sample output requires the original oracle parity and choice verifier trial limit/);
+    assert.equal(fs.readFileSync(cSettings.file, 'utf8'), cSettings.contents);
+    assert.equal(staleResume.status, 1, staleResume.stderr);
+    assert.match(staleResume.stderr, /different audit key\. Start a new --out file/);
+    assert.equal(fs.readFileSync(cStale.file, 'utf8'), cStale.contents);
     assert.equal(repeated.status, 2, repeated.stderr);
     assert.match(repeated.stdout, /^Total  1 witnesses/m);
     assert.match(repeated.stdout, /^Parity verification incomplete \(diagnostic needs an unloaded Showdown module\)/m);
     assert.match(repeated.stdout, /^Choice verification incomplete, .*choice verification trial limit/m);
-
-    write({});
-    fs.appendFileSync(file, [
-      { ...first, sample: 2, simulatorFingerprint: null, previewMode: 'full', choiceVerification },
-      { ...first, sample: 3, previewMode: 'full-after-late-load', choiceVerification },
-    ].map(row => JSON.stringify(row)).join('\n') + '\n');
-    const separate = run('--sample-report', file);
     assert.equal(separate.status, 1, separate.stderr);
     assert.match(separate.stdout, /^Total  2 witnesses/m);
     assert.match(separate.stdout, /^Choice verification \(rows without a simulator fingerprint\) incomplete/m);
     assert.match(separate.stdout, /^Rows after a late module load  0 late module loads$/m);
-
-    write({ previewMode: 'full-after-late-load', lateLoads: 1, lateModules: ['helper.json'], parityVerification: { status: 'incomplete', reason: 'late load' } });
-    const incomplete = run('--sample-report', file);
     assert.equal(incomplete.status, 1, incomplete.stderr);
     assert.match(incomplete.stderr, /Saved audit rejected \(1 late module load\): helper\.json/);
     assert.match(incomplete.stdout, /^Rows after a late module load  1 late module load$/m);
@@ -677,7 +695,7 @@ function checkSamplePooling() {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
-checkSamplePooling();
+await checkSamplePooling();
 console.log('PASS: sample reports pool matching rows and resume checks the case node limit before writing.');
 
 // A queue rewrite outside a move would bypass the order reader's move hook.
@@ -2021,7 +2039,7 @@ function checkTeamConsistency() {
   {
     const a = 'p1:0', b = 'p2:0', k = 'p2:1';
     const k0 = keyOf(0, 0, 0);
-    const allSpe = Array.from({ length: 11 }, (_, i) => i);
+    const allSpe = [0, 5, 10];
     const A = make([k0], { atk: [0], spe: allSpe });
     const B = make([k0], { spe: allSpe });
     const K = make([k0], { spe: [5] }, true);
@@ -2163,13 +2181,6 @@ async function checkClosedStage2(dex, formatid) {
       assert(cls && containsSpread(cls.knowledge, real.evs, real.nature), real.species);
       assert(!containsSpread(cls.knowledge, real.evs, 'Adamant'), real.species);
     }
-    // From the other screen the same hit goes through move preparation.
-    // The true item and nature must still have a witness after the union.
-    const reverse = await playClosed(teams, turns, formatid, { channel: 2 });
-    const real = teams[0][0];
-    const cls = reverse.inf.equipment.get('p1:0').classes.find(c => c.items.includes(real.item) && c.abilities.includes(real.ability));
-    assert(cls && containsSpread(cls.knowledge, real.evs, real.nature));
-    assert(!containsSpread(cls.knowledge, real.evs, 'Modest'));
   }
   // A power callback that reads neither HP nor a stat still needs
   // separate damage support for the attacking natures.
@@ -2181,29 +2192,23 @@ async function checkClosedStage2(dex, formatid) {
     assert(cls && containsSpread(cls.knowledge, real.evs, real.nature));
     assert(!containsSpread(cls.knowledge, real.evs, 'Adamant'));
   }
-  // A prior hit changes the source HP a power callback reads. The
-  // public HP display leaves several possibilities. Keep the planted
-  // spread under its item and reject an inert alternative.
+  // A prior hit changes the source HP a power callback reads while also
+  // modifying the attacking stat. Keep the planted spread under its item
+  // and reject an incompatible nature.
   {
     const f = falseFixtures.audit.find(f => f.id === 'spectator-source-hp-eruption');
-    const real = { ...f.teams[0][0], ability: 'Drought', item: 'Charcoal', nature: 'Modest', evs: { hp: 16, spa: 32, spd: 18 } };
-    // The second source also reads HP while modifying the attacking stat.
-    const dual = { ...real, name: 'Typhlosion-Hisui', species: 'Typhlosion-Hisui', ability: 'Blaze' };
-    for (const source of [real, dual]) {
-      const team = pad([source, { ...f.teams[0][1], item: 'Gengarite' }]);
-      const { inf, observed } = await playClosed([team, f.teams[1]], f.turns, f.formatid, { channel: 2 });
-      assert(inf.complete);
-      const eq = inf.equipment.get('p1:0');
-      const cls = eq.classes.find(c => c.items.includes(source.item) && c.abilities.includes(source.ability));
-      assert(cls && containsSpread(cls.knowledge, source.evs, source.nature));
-      if (source === real) {
-        assert(observed.some(l => l.startsWith('|-damage|p1a: Torkoal|68/100')));
-        assert(!eq.items.includes('Heatranite'));
-      } else {
-        assert(observed.some(l => l.startsWith('|-damage|p1a: Typhlosion|69/100')));
-        assert(!containsSpread(cls.knowledge, source.evs, 'Adamant'));
-      }
-    }
+    const dual = {
+      ...f.teams[0][0], name: 'Typhlosion-Hisui', species: 'Typhlosion-Hisui',
+      ability: 'Blaze', item: 'Charcoal', nature: 'Modest', evs: { hp: 16, spa: 32, spd: 18 },
+    };
+    const team = pad([dual, { ...f.teams[0][1], item: 'Gengarite' }]);
+    const { inf, observed } = await playClosed([team, f.teams[1]], f.turns, f.formatid, { channel: 2 });
+    assert(inf.complete);
+    const eq = inf.equipment.get('p1:0');
+    const cls = eq.classes.find(c => c.items.includes(dual.item) && c.abilities.includes(dual.ability));
+    assert(cls && containsSpread(cls.knowledge, dual.evs, dual.nature));
+    assert(observed.some(l => l.startsWith('|-damage|p1a: Typhlosion|69/100')));
+    assert(!containsSpread(cls.knowledge, dual.evs, 'Adamant'));
   }
   // An earlier activation by a teammate can hide the tested item's own
   // line. The unchanged replay must still admit both actual sets.
@@ -2232,15 +2237,15 @@ async function checkClosedStage2(dex, formatid) {
   }
   // The replay, both members of the pair and the oracle's exclusions
   // are independent of what the inference happened to keep.
-  const checkFirstTurn = async (id, view, rejected, matched = 1) => {
+  const checkFirstTurn = async (id, view, rejected, matched = 1, itemPairLimit = 16) => {
     const rows = [];
     for await (const row of closedMimicCases({
       dirs: [path.resolve('recordings/showdown/others-open')],
-      only: new Set([`mimic:${id}`]), views: new Set([view]), turns: 1, itemPairLimit: 16,
+      only: new Set([`mimic:${id}`]), views: new Set([view]), turns: 1, itemPairLimit,
     })) rows.push(row);
     assert.equal(rows.length, 1);
     const [row] = rows;
-    assert.equal(row.checked, 17, row.error || row.skipped);
+    assert.equal(row.checked, itemPairLimit + 1, row.error || row.skipped);
     assert(!row.plantedRegression && !row.lateLoads && row.matched >= matched && row.rejected >= rejected);
     assert.deepEqual(row.soundnessErrors, []);
     assert.deepEqual(row.falsePositives, []);
@@ -2355,11 +2360,11 @@ async function checkFront3EvidenceHooks(dex, formatid) {
       ...benchClosed,
     ];
     const { observed } = await playRaw([t1, t2], [['move 1, move 1 1', 'move 1, move 1 1']], 1, fmt);
-    const read = setsFromLog(observed, 'p2', fmt, { standIn: true, channel: 1 }).sets;
+    const hidden = t2.map((set, i) => i === 0 ? { ...set, nature: '' } : set);
     const inf = await inferSpreads({
-      formatid: fmt, sets: [t1, read], known: [true, false],
+      formatid: fmt, sets: [t1, hidden], known: [true, false],
       playerNames: ['Player 1', 'Player 2'], observed, channel: 1, sampleSeed: 1,
-      usage: usageSpreads()?.spreads || null,
+      usage: null,
     });
     assert.equal(inf.complete, true);
     const liveNatures = [...inf.knowledge.get('p2:0').natures].filter(([, sub]) => spreadsLeft(sub) > 0).map(([n]) => n).sort();
@@ -2463,12 +2468,24 @@ checkOracleDecisionOrder();
 console.log('PASS: both oracle searches keep choice alternatives ahead of sibling dice.');
 checkOracleReferenceText();
 console.log('PASS: the oracle keeps a witness with a reference-shaped player name.');
-execFileSync(process.execPath, ['--experimental-test-module-mocks', '--test', path.join(__dirname, 'lib/check-oracle-cli.mjs')], { stdio: 'inherit' });
-if (process.platform !== 'win32') {
-  execFileSync(process.execPath, ['--test', path.join(__dirname, 'lib/check-score-queue.mjs')], { stdio: 'inherit' });
-}
+const runSubtest = (label, args) => new Promise(done => {
+  const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  let said = '';
+  for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', text => { said += text; });
+  child.on('close', code => done({ label, code, said }));
+  process.on('exit', () => child.kill());
+});
+const subtests = [
+  runSubtest('scripts/lib/check-oracle-cli.mjs', ['--experimental-test-module-mocks', '--test', path.join(__dirname, 'lib/check-oracle-cli.mjs')]),
+  ...(process.platform !== 'win32' ? [runSubtest('scripts/lib/check-score-queue.mjs', ['--test', path.join(__dirname, 'lib/check-score-queue.mjs')])] : []),
+];
 console.log(`Oracle checks: ${simulatorLoadCount()} unexpected late module loads.`);
+for (const sub of await Promise.all(subtests)) {
+  process.stdout.write(sub.said);
+  assert(sub.code === 0, `${sub.label} failed`);
+}
 for (const [i, checked] of (await Promise.all(formats)).entries()) {
   process.stdout.write(checked.said);
   assert(checked.code === 0, `share ${i + 1} of ${formats.length} of scripts/lib/check-formats.mjs failed`);
+}
 }

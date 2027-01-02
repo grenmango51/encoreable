@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
-import test from 'node:test';
+import { describe, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
@@ -34,7 +34,9 @@ function sandbox(t) {
   execFileSync('git', ['-c', 'user.name=Queue Test', '-c', 'user.email=queue@example.test',
     'commit', '-qm', 'test checkout', '--allow-empty'], { cwd: checkout });
   const score = (...args) => new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [script, '--queue', root, ...args], { cwd: checkout });
+    const child = spawn(process.execPath, [script, '--queue', root, ...args], {
+      cwd: checkout, env: { ...process.env, ENCOREABLE_QUEUE_POLL_MS: '100' },
+    });
     let stdout = '';
     let stderr = '';
     child.stdout.setEncoding('utf8').on('data', data => { stdout += data; });
@@ -65,6 +67,7 @@ async function firstWords(cwd) {
 const FINISHED = '{"why":null,"crashed":0}\n';
 const CASE = ['--only', 'fuzz:101', '--views', 'p2@p1'];
 
+describe('score queue', { concurrency: 4 }, () => {
 test('a score is submitted, waits, and is graded in its own checkout', async t => {
   const q = sandbox(t);
   const sent = await q.score('--submit-only', ...CASE, '--budget', '2', '--priority', 'urgent', '--name', 'a trial');
@@ -98,7 +101,7 @@ test('a waiting score reads its records as they come, however they are cut', asy
   const bytes = Buffer.from(line);
   const half = bytes.indexOf(Buffer.from('ä')) + 1;
   fs.writeFileSync(path.join(dir, 'records.jsonl'), bytes.subarray(0, half));
-  await sleep(2500);
+  await sleep(250);
   fs.appendFileSync(path.join(dir, 'records.jsonl'), bytes.subarray(half));
   const { code, stderr } = await waiting;
   assert.equal(code, 0, stderr);
@@ -206,4 +209,5 @@ test('a queued hunt rejects missing or partial reports and keeps complete nonzer
   assert.equal(succeeded.status, 0, succeeded.stderr);
   assert.deepEqual(JSON.parse(read(output)).caught,
     [{ battle: real.id, view: real.view, why: 'removed a real spread' }]);
+});
 });

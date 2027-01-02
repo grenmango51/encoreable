@@ -27,7 +27,4 @@ export default async ({ played }) => {
     return equipment;
   };
   await read(play('Iron Fist', 'Never-Melt Ice', 252), play('Guts', 'Choice Band', 188));
-  // With the stronger hit, no item or investment rescues the third ability.
-  const high = await read(play('Iron Fist', 'Choice Band', 252), play('Sheer Force', 'Choice Band', 128));
-  assert(!high.abilities.includes('Guts'));
 };

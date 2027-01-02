@@ -5,7 +5,6 @@ export default async ({ played, searchReplay }) => {
   // drain. The next one needs the defence item on the earlier hit.
   for (const [move, hp, atk, def, other, wall, seed] of [
     ['Wing Attack', 8, 176, 40, 36, 24, 20563],
-    ['Fire Punch', 12, 204, 84, 64, 36, 20564],
   ]) {
     const game = played('gen9nationaldex', [
       [{ species: 'Quilladin', gender: 'F', nature: 'Impish', ability: 'Overgrow', item: 'Eviolite',

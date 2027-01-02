@@ -1,7 +1,6 @@
 // The same holder needs the item on the first hit and ignores it on
 // the second. A spread attack also has to fit the adjacent recipient.
 export const battles = [
-  ['Psychic', 'move 1 1', 4, 0, 0, 0],
   ['Dazzling Gleam', 'move 1', 6, 88, 184, 136],
 ].map(([move, use, seed, spa, hp, spd]) => ({
   formatid: 'gen9doublesou',

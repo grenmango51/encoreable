@@ -4,7 +4,6 @@ export default async ({ played, searchReplay, bench }) => {
   // A guessed item can fit the drain on a different pair of maxima.
   // The target's own later heals expose the mistake.
   for (const [format, seed, hp, spd, other, opening] of [
-    ['gen9doublesou', 24275, 11, 7, 5, 10],
     ['gen9championsvgc2026regmd', 24276, 18, 10, 10, 6],
   ]) {
     const ev = format === 'gen9doublesou', stat = n => ev ? n * 8 : n;

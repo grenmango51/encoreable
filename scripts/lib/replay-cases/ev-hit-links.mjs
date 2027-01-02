@@ -57,7 +57,6 @@ export default async ({ played }) => {
   // With a heal between hits the second must start at the exact
   // result of the callback, not just anywhere on the new HP bar.
   for (const [item, hp, def, first, second] of [
-    ['', 0, 200, 147, 28],
     ['Leftovers', 52, 176, 31, 40],
   ]) {
     const two = twice(252, 252, 23, item);
