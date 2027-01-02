@@ -1166,7 +1166,7 @@ const dieOthers = d => {
 function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches = [], opts = {}) {
   const canCache = Boolean(base?.probeCache && candSets === base.sets
     && !opts.preForced && !opts.sweptDice && !opts.hpInject && !opts.ohkoBoost && !opts.forceDice?.size);
-  const hasWithin = Boolean(opts.within);
+  const hasWithin = Boolean(opts.within) && !opts.quick;
   let cacheKey = '';
   if (canCache) {
     cacheKey = `${targetSide}:${targetIdx}:${field}:${toID(val)}|${extraPatches.length ? JSON.stringify(extraPatches) : ''}`;
@@ -2163,7 +2163,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
     // Three dice and 64 runs always, up to five dice and 512 runs when the
     // caller gives a work budget to stop on.
     const runs = post.reduce((n, d) => n * (d.vals.length + 1), 1) - 1;
-    if (post.length > (opts.within ? 5 : 3) || runs > (opts.within ? 512 : 64)) {
+    if (post.length > (opts.within && !opts.quick ? 5 : 3) || runs > (opts.within && !opts.quick ? 512 : 64)) {
       return { ...baseInfo, contradicted: false, why: `post-dice>3 (${runs} runs, acted at ${actAt}, read to ${endAt}: ${post.map(d => `${dice[d.seq].purpose ?? diePurpose(dice[d.seq])}@${dice[d.seq].mark.at}`)})` };
     }
     const combos = post.reduce((acc, d) => acc.flatMap(m => [m, ...d.vals.map(v => new Map([...m, [d.seq, v]]))]), [new Map()])
@@ -4395,6 +4395,7 @@ async function inferClosed(options) {
       const from = eventsNow(), probe = refuted(within);
       count(`closed 2B class probes, ${probe ? 'refuted' : 'kept'} events`, eventsNow() - from);
       entry.events += eventsNow() - from;
+      process._rawDebug('[S]', cls.repItem || '(none)', cls.repAbil, 'sweep', eventsNow() - from, probe ? 'REFUTED' : 'kept', within() ? '' : 'STOPPED', 'left', stage2EventDeadline - readingEvents());
       if (!probe) return false;
       count('closed equipment class refuted by simulator');
       dbg2?.(cls, `refuted by its probe (${JSON.stringify(probe.expected)} -> ${JSON.stringify(probe.actual)})`);
@@ -4441,6 +4442,7 @@ async function inferClosed(options) {
         // Check if swapLog already reproduces observed verbatim (0 rebuilds needed!).
         let complete = !patches.length, swept = null;
         // Read with the stage's budget left: a class past it is kept unread.
+        process._rawDebug('[C]', pid, cls.repItem || '(none)', cls.repAbil, cls.items.length, 'left', stage2EventDeadline - readingEvents(), withinStage2() ? '' : 'UNREAD');
         const probeEv = eventsNow();
         if (!complete && withinStage2()) {
           // Its members play as its representative: a contradiction that
@@ -4458,7 +4460,7 @@ async function inferClosed(options) {
           complete = top.divIdx >= refBase.visLines.length && !top.contradicted;
           if (top.contradicted && (!rest.length || top.ours)) {
             swept = { entry, surviving, dbg2, cls, refuted: (within) => {
-              const probe = guardedClosedCandidate(formatid, dex, refBase, bestSets, channel, known, s, i, field, val, rest, { top, within });
+              const probe = guardedClosedCandidate(formatid, dex, refBase, bestSets, channel, known, s, i, field, val, rest, { top, within, quick: true });
               return probe.contradicted && within() && prove(s, i, field, val, probe, rest, within).refuted && probe;
             } };
           }
