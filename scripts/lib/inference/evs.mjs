@@ -1393,29 +1393,33 @@ function healthPath(chains, rec, maximum, previous, at, input, roll, maxima = ma
 // Pokémon's HP. A replacement can affect both names. A shared HP
 // change prints a fresh display for each participant, so each starts
 // a new path at its own line, just as on entry.
-function breaksHealth(line, rec, byIdent) {
+function breaksHealth(line, rec, { byIdent, spaceOf }) {
   const change = /^\|(-transform|detailschange|-formechange|replace|faint)\|/.exec(line);
   if (!change) return false;
   if (change[1] === 'replace') return true;
   const who = line.split('|')[2];
   const actor = byIdent.get(`${identSide(who)}:${identName(who)}`);
   if (actor !== rec) return !actor;
-  // The player's exact display survives an announced change when
-  // Showdown gives every intervening forme the same maximum.
-  if (rec.kn.known && rec.exact && (change[1] === 'detailschange' || change[1] === '-formechange')) {
+  // The previous display is still valid when Showdown gives every
+  // intervening forme the same maximum for every possible HP input.
+  if (change[1] === 'detailschange' || change[1] === '-formechange') {
     const p = rec.pokemon, forme = p.battle.dex.species.get(line.split('|')[3]?.split(',')[0]);
-    if (forme.exists && !p.transformed && p.maxhp === p.baseMaxhp && [rec.startSpecies, forme].every(s =>
-      s && !s.maxHP && p.battle.statModify(s.baseStats, p.set, 'hp') === p.maxhp)) return false;
+    if (!forme.exists || p.transformed || p.maxhp !== p.baseMaxhp) return true;
+    if (rec.kn.known) return !rec.exact || ![rec.startSpecies, forme].every(s =>
+      s && !s.maxHP && p.battle.statModify(s.baseStats, p.set, 'hp') === p.maxhp);
+    const space = spaceOf(rec, 'hp');
+    return !space.byForme?.get(forme)?.every((max, i) => max === space.values[i]);
   }
   return true;
 }
 
 // Stop at changes that can replace the holder or its maximum.
-function priorHealth({ view, hpLine, byIdent, battle, suggest }, rec, i) {
+function priorHealth(context, rec, i) {
+  const { view, hpLine, battle, suggest } = context;
   let prior;
   for (let j = i - 1; j >= 0; j--) {
     const e = view[j];
-    if (breaksHealth(e.line, rec, byIdent)) break;
+    if (breaksHealth(e.line, rec, context)) break;
     const before = hpLine(e.line);
     if (before?.side !== rec.side || before.name !== rec.name) continue;
     if (!before.token.includes('/') || prior && prior.before.token !== before.token) break;
@@ -2751,6 +2755,7 @@ function readTraining(context) {
     }
     return inputs.get(key);
   };
+  context = { ...context, spaceOf };
   const displays = new Map();
   const displaysFor = (rec, max) => {
     const key = `${rec.exact}|${max}`;
@@ -2764,7 +2769,6 @@ function readTraining(context) {
   const spaces = new Map();
   const currentForme = rec => !rec.pokemon.transformed && (rec.pokemon.species === rec.startSpecies ||
     changes.get(rec)?.findLast(e => e.at < battle.log.length)?.forme === rec.pokemon.species);
-  // An unknown maximum needs two displays after the forme announcement.
   // Reuse the initial keys only if every possible maximum stayed the same.
   const stableHP = rec => {
     const p = rec.pokemon;
