@@ -104,11 +104,6 @@ const hasTies = ties => !!ties && (Object.keys(ties).length > 0 || !!ties[KEYED]
 const keyedBit = (table, x, y) => (y < 32 ? (table[2 * x] >>> y) & 1 : table[2 * x + 1] & 1) === 1;
 /** Whether every keyed pair tie allows the flat values in `vals` at key `k`. */
 const keyedAllow = (keyed, k, vals) => keyed.every(({ a, b, at, tables }) => !at[k] || keyedBit(tables[at[k]], vals[a], vals[b]));
-const keyedSig = (keyed, k) => {
-  let sig = '';
-  for (const { at } of keyed) sig += `${at[k]};`;
-  return sig;
-};
 /**
  * The pair ties as rows of bits, the way a keyed table holds them: index 0
  * Attack beside Special Attack, 1 Attack beside Speed, 2 Special Attack beside
@@ -242,104 +237,16 @@ const wordValues = (lo, hi) => {
 };
 
 /**
- * The keys and flat values that still make a whole spread together: a key
- * needs a value each tie allows beside it, and a tied value needs a key that
- * allows it.
+ * Evidence has not applied the point budget yet. Require a common
+ * completion of every tie, even when they form a cycle.
  */
 export function supported(keys, dom, ties = {}) {
-  const tied = FLAT.filter(s => ties?.[s]);
-  const pairs = pairsOf(ties);
-  const keyed = keyedOf(ties);
-  let list = [...keys];
-  if (!tied.length && !pairs.length && !keyed.length) return { keys: list, dom };
-  const out = { ...dom };
-  for (let round = 0; round < 8; round++) {
-    let changed = false;
-    const words = tied.map(s => maskWords(out[s]));
-    const next = list.filter(k => tied.every((s, j) => ((ties[s][2 * k] & words[j][0]) | (ties[s][2 * k + 1] & words[j][1])) !== 0));
-    if (next.length !== list.length) changed = true;
-    list = next;
-    for (const s of tied) {
-      let lo = 0;
-      let hi = 0;
-      for (const k of list) { lo |= ties[s][2 * k]; hi |= ties[s][2 * k + 1]; }
-      const mask = out[s].slice();
-      for (let v = 0; v < SPAN; v++) {
-        if (mask[v] && !(v < 32 ? (lo >>> v) & 1 : hi & 1)) { mask[v] = 0; changed = true; }
-      }
-      out[s] = mask;
-    }
-    for (const { a, b, m } of pairs) {
-      const ma = out[a].slice();
-      const mb = out[b].slice();
-      for (let x = 0; x < SPAN; x++) {
-        if (!ma[x]) continue;
-        let ok = false;
-        for (let y = 0; y < SPAN && !ok; y++) ok = out[b][y] === 1 && m[x * SPAN + y] === 1;
-        if (!ok) { ma[x] = 0; changed = true; }
-      }
-      for (let y = 0; y < SPAN; y++) {
-        if (!mb[y]) continue;
-        let ok = false;
-        for (let x = 0; x < SPAN && !ok; x++) ok = ma[x] === 1 && m[x * SPAN + y] === 1;
-        if (!ok) { mb[y] = 0; changed = true; }
-      }
-      out[a] = ma;
-      out[b] = mb;
-    }
-    // A keyed pair tie keeps a key only beside a pair its table allows, and
-    // a value only where some key keeps it.
-    for (const { a, b, at, tables } of keyed) {
-      const [aLo, aHi] = maskWords(out[a]);
-      const [bLo, bHi] = maskWords(out[b]);
-      const ta = ties[a];
-      const tb = ties[b];
-      const memo = new Map();
-      let keepA = [0, 0];
-      let keepB = [0, 0];
-      const kept = [];
-      for (const k of list) {
-        const xLo = ta ? (ta[2 * k] & aLo) >>> 0 : aLo;
-        const xHi = ta ? ta[2 * k + 1] & aHi : aHi;
-        const yLo = tb ? (tb[2 * k] & bLo) >>> 0 : bLo;
-        const yHi = tb ? tb[2 * k + 1] & bHi : bHi;
-        let got;
-        if (!at[k]) got = [xLo, xHi, yLo, yHi];
-        else {
-          const sig = `${at[k]}|${xLo}|${xHi}|${yLo}|${yHi}`;
-          got = memo.get(sig);
-          if (!got) {
-            const table = tables[at[k]];
-            got = [0, 0, 0, 0];
-            for (const x of wordValues(xLo, xHi)) {
-              const lo = (table[2 * x] & yLo) >>> 0;
-              const hi = table[2 * x + 1] & yHi;
-              if (!(lo | hi)) continue;
-              if (x < 32) got[0] = (got[0] | (1 << x)) >>> 0;
-              else got[1] = 1;
-              got[2] = (got[2] | lo) >>> 0;
-              got[3] |= hi;
-            }
-            memo.set(sig, got);
-          }
-        }
-        if (!((got[0] | got[1]) && (got[2] | got[3]))) { changed = true; continue; }
-        kept.push(k);
-        keepA = [(keepA[0] | got[0]) >>> 0, keepA[1] | got[1]];
-        keepB = [(keepB[0] | got[2]) >>> 0, keepB[1] | got[3]];
-      }
-      list = kept;
-      for (const [stat, [lo, hi]] of [[a, keepA], [b, keepB]]) {
-        const mask = out[stat].slice();
-        for (let v = 0; v < SPAN; v++) {
-          if (mask[v] && !(v < 32 ? (lo >>> v) & 1 : hi & 1)) { mask[v] = 0; changed = true; }
-        }
-        out[stat] = mask;
-      }
-    }
-    if (!changed) break;
-  }
-  return { keys: list, dom: out };
+  const list = [...keys];
+  if (!hasTies(ties)) return { keys: list, dom };
+  const keep = new Uint8Array(KEYS);
+  for (const k of list) keep[k] = 1;
+  const { flat, moved } = projectFlats(keep, dom, ties, false, true);
+  return { keys: moved ? list.filter(k => keep[k]) : list, dom: Object.fromEntries(FLAT.map((s, j) => [s, flat[j]])) };
 }
 
 // ------------------------------------------------------------ what is known
@@ -601,221 +508,114 @@ export function intersectKnowledge(kn, keys, flat, ties = {}, natures = null, na
   return moved;
 }
 
-/** Which totals a set of stats can reach, one surviving value from each. */
-function reach(masks) {
-  let out = Uint8Array.of(1);
-  for (const mask of masks) {
-    const next = new Uint8Array(out.length + mask.length - 1);
-    for (let t = 0; t < out.length; t++) {
-      if (!out[t]) continue;
-      for (let v = 0; v < mask.length; v++) if (mask[v]) next[t + v] = 1;
-    }
-    out = next;
-  }
-  return out;
-}
-
-function budgetTestFromMask(mask, dom, spent) {
-  const keySums = new Uint8Array(3 * (SPAN - 1) + 1);
-  for (let k = 0; k < KEYS; k++) if (mask[k]) keySums[KEY_SUM[k]] = 1;
-  return budgetForSums(keySums, dom, spent);
-}
-
-function budgetTest(keys, dom, spent) {
-  const keySums = new Uint8Array(3 * (SPAN - 1) + 1);
-  for (const k of keys) keySums[KEY_SUM[k]] = 1;
-  return budgetForSums(keySums, dom, spent);
-}
-
-function budgetForSums(keySums, dom, spent) {
-  const within = (sums) => {
-    if (spent) return need => need >= 0 && need < sums.length && sums[need] === 1;
-    const upTo = new Uint8Array(sums.length);
-    for (let t = 0, any = 0; t < sums.length; t++) { any |= sums[t]; upTo[t] = any; }
-    return need => need >= 0 && upTo[Math.min(need, sums.length - 1)] === 1;
-  };
-  const flatFits = within(reach(FLAT.map(s => dom[s])));
-  const keyOkBySum = new Uint8Array(3 * (SPAN - 1) + 1);
-  let anyKeyCut = false;
-  for (let s = 0; s < keySums.length; s++) {
-    if (!keySums[s]) continue;
-    if (flatFits(BUDGET - s)) keyOkBySum[s] = 1;
-    else anyKeyCut = true;
-  }
-  return {
-    key: k => keyOkBySum[KEY_SUM[k]],
-    anyKeyCut,
-    flat: FLAT.map((s, j) => {
-      const rest = within(reach([keySums, ...FLAT.filter((_, i) => i !== j).map(x => dom[x])]));
-      return v => rest(BUDGET - v);
-    }),
-  };
-}
-
 /**
- * `budgetTest` where ties hold: a key fits if some choice of flat values it
- * allows fits the budget beside it, and a flat value fits if some key allows
- * it with the rest fitting. With one tie on a key this is read off the sums of
- * the untied stats; with more, or a pair tie, each distinct set of choices
- * the keys allow is enumerated once, for the totals each value reaches.
+ * A key decides two things independently. It leaves a point budget, and it
+ * selects a relation on the three flat stats. Compile the relation once for
+ * all keys that select it, answering for every budget at once. The cache
+ * lives for just this query: domains and ties can change between queries.
  */
-// Which keys a `tiedBudget` call kept, marked with the call's own stamp: its
-// answer holds until the next call, and every caller reads it before then.
-const keyOkStamps = new Uint32Array(KEYS);
-let keyOkStamp = 0;
-
-function tiedBudget(keys, dom, ties, spent) {
-  const tied = FLAT.filter(s => ties[s]);
-  const pairs = pairsOf(ties);
+function flatProfiles(dom, ties, compile) {
+  const rows = pairRows(pairsOf(ties));
   const keyed = keyedOf(ties);
-  const words = FLAT.map(s => maskWords(dom[s]));
-  if (++keyOkStamp >= 0xffffffff) { keyOkStamps.fill(0); keyOkStamp = 1; }
-  const stampOf = keyOkStamp;
-  const flatOk = Object.fromEntries(FLAT.map(s => [s, new Uint8Array(SPAN)]));
-  const fit = (total, room) => (spent ? total === room : total <= room);
-  if (tied.length === 1 && !pairs.length && !keyed.length) {
-    const t = tied[0];
-    const free = FLAT.filter(x => x !== t);
-    const vals = Object.fromEntries(free.map(x => [x, aliveOf(dom[x])]));
-    if (free.some(x => !vals[x].length)) return { key: () => false, flat: FLAT.map(() => () => false) };
-    // Every total the two untied stats reach, and each one's with the other's.
-    const both = reach(free.map(x => dom[x]));
-    const other = Object.fromEntries(free.map((x, i) => [x, reach([dom[free[1 - i]]])]));
-    // Whether some total `totals` reaches, added to `base`, fits `room`: within
-    // it, the least total does; spent to the point, the one total that lands
-    // on it.
-    const least = totals => totals.indexOf(1);
-    const lowBoth = least(both);
-    const lowOther = Object.fromEntries(free.map(x => [x, least(other[x])]));
-    const fitsWith = (totals, low, base, room) => {
-      if (!spent) return low >= 0 && base + low <= room;
-      const need = room - base;
-      return need >= 0 && need < totals.length && totals[need] === 1;
-    };
-    // Which tied values fit each room beside the untied stats: precomputed as a
-    // bitmask per room so every key tests all 33 values at once, and the untied
-    // stats are marked once per (room, value) that any surviving key reached.
-    const j = FLAT.indexOf(t);
-    const tie = ties[t];
-    const w0 = words[j][0];
-    const w1 = words[j][1] & 1;
-    const fitLo = new Uint32Array(BUDGET + 1);
-    const fitHi = new Uint8Array(BUDGET + 1);
-    for (let room = 0; room <= BUDGET; room++) {
-      let lo = 0;
-      for (let v = 0; v < 32; v++) if (fitsWith(both, lowBoth, v, room)) lo |= 1 << v;
-      fitLo[room] = lo >>> 0;
-      if (fitsWith(both, lowBoth, 32, room)) fitHi[room] = 1;
-    }
-    const roomLo = new Uint32Array(BUDGET + 1);
-    const roomHi = new Uint8Array(BUDGET + 1);
-    for (const k of keys) {
-      const room = BUDGET - KEY_SUM[k];
-      if (room < 0) continue;
-      const lo = (tie[2 * k] & w0 & fitLo[room]) >>> 0;
-      const hi = tie[2 * k + 1] & w1 & fitHi[room];
-      if (lo === 0 && hi === 0) continue;
-      keyOkStamps[k] = stampOf;
-      roomLo[room] = (roomLo[room] | lo) >>> 0;
-      roomHi[room] |= hi;
-    }
-    for (let room = 0; room <= BUDGET; room++) {
-      const rLo = roomLo[room];
-      const rHi = roomHi[room];
-      if (rLo === 0 && rHi === 0) continue;
-      for (let v = 0; v < SPAN; v++) {
-        if (!(v < 32 ? (rLo >>> v) & 1 : rHi & 1)) continue;
-        flatOk[t][v] = 1;
-        for (const x of free) {
-          for (const w of vals[x]) {
-            if (!flatOk[x][w] && fitsWith(other[x], lowOther[x], v + w, room)) flatOk[x][w] = 1;
-          }
-        }
+  const [a, b, c] = FLAT.map(s => ties?.[s]);
+  if (!a && !b && !c && !keyed.length) {
+    const result = compile(FLAT.map(s => aliveOf(dom[s])), rows);
+    return () => result;
+  }
+  // Within this call each low word is consistently signed (has a tie)
+  // or unsigned (constant), so adding the high bit preserves all 33 bits.
+  const [[xa, ya], [xb, yb], [xc, yc]] = FLAT.map(s => maskWords(dom[s]));
+  const memo = new Map();
+  let last;
+  return k => {
+    const i = 2 * k;
+    const al = a ? xa & a[i] : xa, ah = a ? ya & a[i + 1] : ya;
+    const bl = b ? xb & b[i] : xb, bh = b ? yb & b[i + 1] : yb;
+    const cl = c ? xc & c[i] : xc, ch = c ? yc & c[i + 1] : yc;
+    const x = al + ah * 2 ** 32, y = bl + bh * 2 ** 32, z = cl + ch * 2 ** 32;
+    // At most three 16-bit table IDs, representable exactly as one number.
+    let id = 0;
+    for (const link of keyed) id = id * 65536 + link.at[k];
+    if (!last || x !== last.x || y !== last.y || z !== last.z || id !== last.id) {
+      const sig = `${x}/${y}/${z}/${id}`;
+      last = memo.get(sig);
+      if (!last) {
+        const vals = [wordValues(al, ah), wordValues(bl, bh), wordValues(cl, ch)];
+        last = { x, y, z, id, result: compile(vals, keyedRows(rows, keyed, k)) };
+        memo.set(sig, last);
       }
     }
-  } else {
-    // Per signature, the totals the whole choices reach, and each flat value's
-    // own; per signature and room, what fits.
-    const TOTALS = 3 * (SPAN - 1) + 1;
-    const rows = pairRows(pairs);
-    const memo = new Map();
-    const hasFlatTies = tied.length > 0;
-    const oneKeyed = !hasFlatTies && keyed.length === 1 ? keyed[0][1] : null;
-    let prevFlatSig = null;
-    let prevBy = null;
-    let prevKeyedId = -1;
-    for (const k of keys) {
-      const room = BUDGET - KEY_SUM[k];
-      if (room < 0) continue;
-      let by;
-      if (oneKeyed) {
-        const kid = oneKeyed.at[k];
-        if (kid === prevKeyedId && prevBy) {
-          by = prevBy;
-        } else {
-          by = memo.get(kid);
-          if (!by) {
-            const vals = FLAT.map(x => aliveOf(dom[x]));
-            const any = new Uint8Array(TOTALS);
-            const at = FLAT.map(() => new Array(SPAN).fill(null));
-            eachTriple(vals, keyedRows(rows, keyed, k), (a, b, c) => {
-              const t = a + b + c;
-              any[t] = 1;
-              (at[0][a] ||= new Uint8Array(TOTALS))[t] = 1;
-              (at[1][b] ||= new Uint8Array(TOTALS))[t] = 1;
-              (at[2][c] ||= new Uint8Array(TOTALS))[t] = 1;
-            });
-            by = { any, at, rooms: new Map() };
-            memo.set(kid, by);
-          }
-          prevKeyedId = kid;
-          prevBy = by;
-        }
-      } else {
-        const sig = (hasFlatTies ? sigFor(k, ties, words) : '') + keyedSig(keyed, k);
-        if (sig === prevFlatSig && prevBy) {
-          by = prevBy;
-        } else {
-          by = memo.get(sig);
-          if (!by) {
-            const { lists } = listsFor(k, dom, ties, words);
-            const vals = FLAT.map(x => lists[x] || aliveOf(dom[x]));
-            const any = new Uint8Array(TOTALS);
-            const at = FLAT.map(() => new Array(SPAN).fill(null));
-            eachTriple(vals, keyedRows(rows, keyed, k), (a, b, c) => {
-              const t = a + b + c;
-              any[t] = 1;
-              (at[0][a] ||= new Uint8Array(TOTALS))[t] = 1;
-              (at[1][b] ||= new Uint8Array(TOTALS))[t] = 1;
-              (at[2][c] ||= new Uint8Array(TOTALS))[t] = 1;
-            });
-            by = { any, at, rooms: new Map() };
-            memo.set(sig, by);
-          }
-          prevFlatSig = sig;
-          prevBy = by;
-        }
-      }
-      let ok = by.rooms.get(room);
-      if (ok === undefined) {
-        const fits = totals => {
-          for (let t = 0; t < totals.length; t++) if (totals[t] === 1 && fit(t, room)) return true;
-          return false;
-        };
-        ok = fits(by.any);
-        by.rooms.set(room, ok);
-        if (ok) {
-          for (let j = 0; j < FLAT.length; j++) {
-            const atJ = by.at[j];
-            const okX = flatOk[FLAT[j]];
-            for (let w = 0; w < SPAN; w++) if (atJ[w] && fits(atJ[w])) okX[w] = 1;
-          }
-        }
-      }
-      if (ok) keyOkStamps[k] = stampOf;
+    return last.result;
+  };
+}
+
+// With no pairs and no requirement to spend every point, a value fits
+// exactly when it fits beside the smallest values of the other two stats.
+// Project the three masks directly, even when every key is different.
+function projectIndependent(keys, dom, ties, unbounded) {
+  const [a, b, c] = FLAT.map(s => ties?.[s]);
+  const [[xa, ya], [xb, yb], [xc, yc]] = FLAT.map(s => maskWords(dom[s]));
+  const low = n => n >= 31 ? -1 : (1 << (n + 1)) - 1;
+  const first = (lo, hi) => lo ? 31 - Math.clz32(lo & -lo) : hi ? 32 : Infinity;
+  let liveA = 0, liveB = 0, liveC = 0, topA = 0, topB = 0, topC = 0;
+  let moved = false;
+  for (let k = 0; k < KEYS; k++) {
+    if (!keys[k]) continue;
+    const room = unbounded ? 3 * (SPAN - 1) : BUDGET - KEY_SUM[k];
+    const i = 2 * k;
+    const al = a ? xa & a[i] : xa, ah = a ? ya & a[i + 1] : ya;
+    const bl = b ? xb & b[i] : xb, bh = b ? yb & b[i + 1] : yb;
+    const cl = c ? xc & c[i] : xc, ch = c ? yc & c[i + 1] : yc;
+    const x = first(al, ah), y = first(bl, bh), z = first(cl, ch);
+    if (x + y + z > room) { keys[k] = 0; moved = true; continue; }
+    const ra = room - y - z, rb = room - x - z, rc = room - x - y;
+    liveA |= al & low(ra); liveB |= bl & low(rb); liveC |= cl & low(rc);
+    if (ra >= 32) topA |= ah;
+    if (rb >= 32) topB |= bh;
+    if (rc >= 32) topC |= ch;
+  }
+  return { live: [liveA, topA, liveB, topB, liveC, topC], moved };
+}
+
+// A value is supported at a given total if any complete triple uses it.
+// With points left over every smaller total is also a witness.
+function projectTotals(keys, dom, ties, spent, unbounded) {
+  const limit = unbounded ? 3 * (SPAN - 1) : BUDGET;
+  const profile = flatProfiles(dom, ties, (vals, rows) => {
+    const at = new Uint32Array((limit + 1) * 6);
+    eachTriple(vals, rows, (a, b, c) => {
+      const i = 6 * (a + b + c);
+      if (i >= at.length) return;
+      at[i + (a >>> 5)] |= 1 << a;
+      at[i + 2 + (b >>> 5)] |= 1 << b;
+      at[i + 4 + (c >>> 5)] |= 1 << c;
+    });
+    if (!spent) for (let i = 6; i < at.length; i++) at[i] |= at[i - 6];
+    return at;
+  });
+  const live = new Uint32Array(6);
+  let moved = false;
+  for (let k = 0; k < KEYS; k++) {
+    if (!keys[k]) continue;
+    const i = 6 * (unbounded ? limit : BUDGET - KEY_SUM[k]);
+    const at = profile(k);
+    if (i < 0 || !(at[i] | at[i + 1])) {
+      keys[k] = 0;
+      moved = true;
+    } else {
+      for (let j = 0; j < 6; j++) live[j] |= at[i + j];
     }
   }
-  return { key: k => keyOkStamps[k] === stampOf, flat: FLAT.map(x => v => flatOk[x][v] === 1) };
+  return { live, moved };
+}
+
+function projectFlats(keys, dom, ties, spent, unbounded = false) {
+  const { live, moved } = !spent && !ties?.[KEYED] && !pairsOf(ties).length
+    ? projectIndependent(keys, dom, ties, unbounded)
+    : projectTotals(keys, dom, ties, spent, unbounded);
+  const flat = FLAT.map(() => new Uint8Array(SPAN));
+  for (let j = 0; j < 3; j++) for (const v of wordValues(live[2 * j], live[2 * j + 1])) flat[j][v] = 1;
+  return { flat, moved };
 }
 
 function uniteSingleKnowledge(kn, other, link = true, normalized = false) {
@@ -1054,96 +854,6 @@ export function uniteKnowledge(kn, other) {
   uniteSingleKnowledge(kn, other);
 }
 
-// When spending every point is optional, a key fits if its cheapest
-// allowed triple fits. With no pairs the cheapest choices are independent.
-// Keys allowing identical choices can pool their flat projections at the
-// largest remaining budget. A single witness there suffices for a value.
-function tightenAtMost({ keys, dom, ties }) {
-  const words = FLAT.map(s => maskWords(dom[s]));
-  const pairs = pairsOf(ties);
-  let moved = false;
-  const [a, b, c] = FLAT.map(s => ties[s]);
-  const [[xa, ya], [xb, yb], [xc, yc]] = words;
-  const [ab, ac, bc] = pairRows(pairs);
-  const low = n => n >= 31 ? -1 : (1 << (n + 1)) - 1;
-  const first = (lo, hi) => lo ? 31 - Math.clz32(lo & -lo) : hi ? 32 : Infinity;
-  const memo = new Map(), groups = [];
-  let liveA = 0, liveB = 0, liveC = 0, topA = 0, topB = 0, topC = 0;
-  let last;
-  for (let k = 0; k < KEYS; k++) {
-    if (!keys[k]) continue;
-    const room = BUDGET - KEY_SUM[k];
-    const i = 2 * k;
-    const al = a ? xa & a[i] : xa, ah = a ? ya & a[i + 1] : ya;
-    const bl = b ? xb & b[i] : xb, bh = b ? yb & b[i + 1] : yb;
-    const cl = c ? xc & c[i] : xc, ch = c ? yc & c[i + 1] : yc;
-    const x = first(al, ah), y = first(bl, bh), z = first(cl, ch);
-    if (x + y + z > room) { keys[k] = 0; moved = true; continue; }
-    if (!pairs.length) {
-      const ra = room - y - z, rb = room - x - z, rc = room - x - y;
-      liveA |= al & low(ra); liveB |= bl & low(rb); liveC |= cl & low(rc);
-      if (ra >= 32) topA |= ah;
-      if (rb >= 32) topB |= bh;
-      if (rc >= 32) topC |= ch;
-      continue;
-    }
-    // A signed low word plus the high bit selects a unique 33-bit mask.
-    const ka = al + ah * 2 ** 32, kb = bl + bh * 2 ** 32, kc = cl + ch * 2 ** 32;
-    if (!last || ka !== last.ka || kb !== last.kb || kc !== last.kc) {
-      let byB = memo.get(ka);
-      if (!byB) memo.set(ka, byB = new Map());
-      let byC = byB.get(kb);
-      if (!byC) byB.set(kb, byC = new Map());
-      last = byC.get(kc);
-      if (!last) {
-        // For each pair, the remaining stat must satisfy both rows.
-        // Its first allowed value gives the cheapest completion.
-        const as = wordValues(al, ah), bs = wordValues(bl, bh);
-        let min = Infinity;
-        for (const u of as) {
-          if (u + y + z >= min) break;
-          for (const v of bs) {
-            if (u + v + z >= min) break;
-            if (ab && !rowHas(ab, u, v)) continue;
-            const lo = cl & (ac ? ac[2 * u] : -1) & (bc ? bc[2 * v] : -1);
-            const hi = ch & (ac ? ac[2 * u + 1] : 1) & (bc ? bc[2 * v + 1] : 1);
-            min = Math.min(min, u + v + first(lo, hi));
-          }
-        }
-        last = { ka, kb, kc, as, bs, cl, ch, min, room: -1 };
-        groups.push(last);
-        byC.set(kc, last);
-      }
-    }
-    if (room < last.min) { keys[k] = 0; moved = true; continue; }
-    if (room > last.room) last.room = room;
-  }
-  for (const { as, bs, cl, ch, room } of groups) {
-    if (room < 0) continue;
-    for (const u of as) for (const v of bs) {
-      const left = room - u - v;
-      if (left < 0) break;
-      if (ab && !rowHas(ab, u, v)) continue;
-      const lo = cl & low(left) & (ac ? ac[2 * u] : -1) & (bc ? bc[2 * v] : -1);
-      const hi = left < 32 ? 0 : ch & (ac ? ac[2 * u + 1] : 1) & (bc ? bc[2 * v + 1] : 1);
-      if (!(lo || hi)) continue;
-      if (u < 32) liveA |= 1 << u; else topA = 1;
-      if (v < 32) liveB |= 1 << v; else topB = 1;
-      liveC |= lo;
-      topC |= hi;
-    }
-  }
-  for (const [s, lo, hi] of [['atk', liveA, topA], ['spa', liveB, topB], ['spe', liveC, topC]]) {
-    const values = dom[s];
-    for (let v = 0; v < SPAN; v++) {
-      if (!values[v] || (v < 32 ? (lo >>> v) & 1 : hi)) continue;
-      values[v] = 0;
-      moved = true;
-    }
-  }
-  return moved;
-}
-
 function tightenSingle(kn) {
   const min0 = kn.dom.atk.indexOf(1);
   const min1 = kn.dom.spa.indexOf(1);
@@ -1189,20 +899,11 @@ function tightenSingle(kn) {
     }
     return moved;
   }
-  if (!kn.spent && !kn.ties[KEYED]) {
-    kn.budgeted = true;
-    return tightenAtMost(kn);
-  }
-  const keys = hasTies(kn.ties) ? maskKeys(kn.keys) : null;
-  const fits = keys ? tiedBudget(keys, kn.dom, kn.ties, kn.spent) : budgetTestFromMask(kn.keys, kn.dom, kn.spent);
-  if (keys) {
-    for (const k of keys) if (!fits.key(k)) { kn.keys[k] = 0; moved = true; }
-  } else if (fits.anyKeyCut) {
-    for (let k = 0; k < KEYS; k++) if (kn.keys[k] && !fits.key(k)) { kn.keys[k] = 0; moved = true; }
-  }
+  const fits = projectFlats(kn.keys, kn.dom, kn.ties, kn.spent);
+  moved = fits.moved;
   kn.budgeted = true;
   for (const [j, s] of FLAT.entries()) {
-    for (let v = 0; v < SPAN; v++) if (kn.dom[s][v] && !fits.flat[j](v)) { kn.dom[s][v] = 0; moved = true; }
+    for (let v = 0; v < SPAN; v++) if (kn.dom[s][v] && !fits.flat[j][v]) { kn.dom[s][v] = 0; moved = true; }
   }
   return moved;
 }
@@ -1517,101 +1218,49 @@ function sums(lists) {
  * using all 66.
  */
 export function spreadCount(keys, dom, ties = {}) {
-  const pairs = pairsOf(ties);
-  const tied = FLAT.filter(s => ties?.[s]);
-  if (ties?.[KEYED] || (pairs.length && tied.length)) return pairedCount(keys, dom, ties);
-  // A flat pair alone has the same sums at every key.
-  const flat = pairs.length ? pairedSums({}, dom, pairRows(pairs))
-    : sums(FLAT.filter(s => !tied.includes(s)).map(s => aliveOf(dom[s])));
-  const upTo = new Float64Array(flat.length);
-  let run = 0;
-  for (let t = 0; t < flat.length; t++) { run += flat[t]; upTo[t] = run; }
-  const words = tied.map(s => maskWords(dom[s]));
-  const memo = new Map();
-  let total = 0;
-  let spent = 0;
-  const oneTied = tied.length === 1 ? ties[tied[0]] : null;
-  const twoTied0 = tied.length === 2 ? ties[tied[0]] : null;
-  const twoTied1 = tied.length === 2 ? ties[tied[1]] : null;
-  const oneW0 = oneTied ? words[0][0] : 0;
-  const oneW1 = oneTied ? words[0][1] : 0;
-  const twoW00 = twoTied0 ? words[0][0] : 0, twoW01 = twoTied0 ? words[0][1] : 0;
-  const twoW10 = twoTied1 ? words[1][0] : 0, twoW11 = twoTied1 ? words[1][1] : 0;
-  let prevRoom = -1, prevLo = -1, prevHi = -1, prevLo1 = -1, prevHi1 = -1, prevGot = null;
-  for (const k of keys) {
-    const room = BUDGET - KEY_SUM[k];
-    if (room < 0) continue;
-    if (!tied.length) {
-      total += upTo[Math.min(room, flat.length - 1)];
-      if (room < flat.length) spent += flat[room];
-      continue;
-    }
-    let got;
-    if (oneTied) {
-      const idx = k << 1;
-      const lo = (oneTied[idx] & oneW0) >>> 0;
-      const hi = oneTied[idx + 1] & oneW1;
-      if (room === prevRoom && lo === prevLo && hi === prevHi && prevGot) {
-        got = prevGot;
-      } else {
-        const sig = `${room}|${lo},${hi}`;
-        got = memo.get(sig);
-        if (!got) {
-          const own = sums([wordValues(lo, hi)]);
-          got = [0, 0];
-          for (let x = 0; x < own.length; x++) {
-            if (!own[x] || x > room) continue;
-            got[0] += own[x] * upTo[Math.min(room - x, upTo.length - 1)];
-            if (room - x < flat.length) got[1] += own[x] * flat[room - x];
-          }
-          memo.set(sig, got);
-        }
-        prevRoom = room; prevLo = lo; prevHi = hi; prevGot = got;
-      }
-    } else if (twoTied0) {
-      const idx = k << 1;
-      const lo0 = (twoTied0[idx] & twoW00) >>> 0;
-      const hi0 = twoTied0[idx + 1] & twoW01;
-      const lo1 = (twoTied1[idx] & twoW10) >>> 0;
-      const hi1 = twoTied1[idx + 1] & twoW11;
-      if (room === prevRoom && lo0 === prevLo && hi0 === prevHi && lo1 === prevLo1 && hi1 === prevHi1 && prevGot) {
-        got = prevGot;
-      } else {
-        const sig = `${room}|${lo0},${hi0}|${lo1},${hi1}`;
-        got = memo.get(sig);
-        if (!got) {
-          const own = sums([wordValues(lo0, hi0), wordValues(lo1, hi1)]);
-          got = [0, 0];
-          for (let x = 0; x < own.length; x++) {
-            if (!own[x] || x > room) continue;
-            got[0] += own[x] * upTo[Math.min(room - x, upTo.length - 1)];
-            if (room - x < flat.length) got[1] += own[x] * flat[room - x];
-          }
-          memo.set(sig, got);
-        }
-        prevRoom = room; prevLo = lo0; prevHi = hi0; prevLo1 = lo1; prevHi1 = hi1; prevGot = got;
-      }
+  return countSpreads(keys, null, dom, ties);
+}
+
+function countSpreads(keys, mask, dom, ties) {
+  const profile = flatProfiles(dom, ties, (vals, rows) => {
+    let at;
+    if (rows.some(Boolean)) {
+      at = new Uint32Array(BUDGET + 1);
+      eachTriple(vals, rows, (a, b, c) => {
+        if (a + b + c <= BUDGET) at[a + b + c]++;
+      });
     } else {
-      const idx = k << 1;
-      let sig = `${room}`;
-      for (let j = 0; j < tied.length; j++) {
-        const t = ties[tied[j]];
-        sig += `|${(t[idx] & words[j][0]) >>> 0},${t[idx + 1] & words[j][1]}`;
-      }
-      got = memo.get(sig);
-      if (!got) {
-        const own = sums(tied.map((s, j) => wordValues((ties[s][idx] & words[j][0]) >>> 0, ties[s][idx + 1] & words[j][1])));
-        got = [0, 0];
-        for (let x = 0; x < own.length; x++) {
-          if (!own[x] || x > room) continue;
-          got[0] += own[x] * upTo[Math.min(room - x, upTo.length - 1)];
-          if (room - x < flat.length) got[1] += own[x] * flat[room - x];
-        }
-        memo.set(sig, got);
-      }
+      at = sums(vals);
     }
-    total += got[0];
-    spent += got[1];
+    const upTo = at.slice();
+    for (let t = 1; t < at.length; t++) upTo[t] += upTo[t - 1];
+    return { at, upTo };
+  });
+  let total = 0, spent = 0;
+  // Without ties the same two arrays serve every key. This is the hot
+  // path for an entire team of unresolved natures.
+  if (!keys && !hasTies(ties)) {
+    const { at, upTo } = profile(0);
+    for (let k = 0; k < KEYS; k++) {
+      if (!mask[k]) continue;
+      const room = BUDGET - KEY_SUM[k];
+      if (room < 0) continue;
+      total += upTo[room];
+      spent += at[room];
+    }
+    return { total, spent };
+  }
+  const add = k => {
+    const room = BUDGET - KEY_SUM[k];
+    if (room < 0) return;
+    const { at, upTo } = profile(k);
+    total += upTo[room];
+    spent += at[room];
+  };
+  if (keys) {
+    for (const k of keys) add(k);
+  } else {
+    for (let k = 0; k < KEYS; k++) if (mask[k]) add(k);
   }
   return { total, spent };
 }
@@ -1621,105 +1270,6 @@ export const maskKeys = (mask) => {
   for (let k = 0; k < KEYS; k++) if (mask[k]) out.push(k);
   return out;
 };
-
-/** Signature shared by two keys whose ties allow the same flat values. */
-function sigFor(k, ties, words) {
-  let sig = '';
-  for (let j = 0; j < FLAT.length; j++) {
-    const t = ties?.[FLAT[j]];
-    if (t) sig += `${(t[2 * k] & words[j][0]) >>> 0}.${t[2 * k + 1] & words[j][1]}|`;
-    else sig += '-|';
-  }
-  return sig;
-}
-
-/**
- * The flat values each key allows - its domain, cut by any tie on that key -
- * as lists, with a signature that two keys allowing the same share.
- */
-function listsFor(k, dom, ties, words) {
-  const lists = {};
-  let sig = '';
-  for (const [j, s] of FLAT.entries()) {
-    if (ties?.[s]) {
-      const lo = (ties[s][2 * k] & words[j][0]) >>> 0;
-      const hi = ties[s][2 * k + 1] & words[j][1];
-      lists[s] = wordValues(lo, hi);
-      sig += `${lo}.${hi}|`;
-    } else {
-      lists[s] = null;
-      sig += '-|';
-    }
-  }
-  return { lists, sig };
-}
-
-/** For each total of the three flat stats, the whole choices of them every pair tie allows at key `k`. */
-function pairedSums(lists, dom, rows) {
-  const vals = FLAT.map(s => lists[s] || aliveOf(dom[s]));
-  const out = new Float64Array(3 * (SPAN - 1) + 1);
-  eachTriple(vals, rows, (x, y, z) => { out[x + y + z]++; });
-  return out;
-}
-
-/** `spreadCount` with a pair tie: every key's own choices of the flat stats, enumerated. */
-function pairedCount(keys, dom, ties) {
-  const rows = pairRows(pairsOf(ties));
-  const keyed = keyedOf(ties);
-  const words = FLAT.map(s => maskWords(dom[s]));
-  const hasFlatTies = FLAT.some(s => ties?.[s]);
-  const oneKeyed = !hasFlatTies && keyed.length === 1 ? keyed[0][1] : null;
-  const memo = new Map();
-  let total = 0;
-  let spent = 0;
-  let prevSig = null;
-  let prevBy = null;
-  let prevKeyedId = -1;
-  for (const k of keys) {
-    const room = BUDGET - KEY_SUM[k];
-    if (room < 0) continue;
-    let by;
-    if (oneKeyed) {
-      const kid = oneKeyed.at[k];
-      if (kid === prevKeyedId && prevBy) {
-        by = prevBy;
-      } else {
-        by = memo.get(kid);
-        if (!by) {
-          const at = pairedSums({}, dom, keyedRows(rows, keyed, k));
-          const upTo = new Float64Array(at.length);
-          let run = 0;
-          for (let t = 0; t < at.length; t++) { run += at[t]; upTo[t] = run; }
-          by = { at, upTo };
-          memo.set(kid, by);
-        }
-        prevKeyedId = kid;
-        prevBy = by;
-      }
-    } else {
-      const sig = (hasFlatTies ? sigFor(k, ties, words) : '') + keyedSig(keyed, k);
-      if (sig === prevSig && prevBy) {
-        by = prevBy;
-      } else {
-        by = memo.get(sig);
-        if (!by) {
-          const { lists } = listsFor(k, dom, ties, words);
-          const at = pairedSums(lists, dom, keyedRows(rows, keyed, k));
-          const upTo = new Float64Array(at.length);
-          let run = 0;
-          for (let t = 0; t < at.length; t++) { run += at[t]; upTo[t] = run; }
-          by = { at, upTo };
-          memo.set(sig, by);
-        }
-        prevSig = sig;
-        prevBy = by;
-      }
-    }
-    total += by.upTo[Math.min(room, by.upTo.length - 1)];
-    if (room < by.at.length) spent += by.at[room];
-  }
-  return { total, spent };
-}
 
 /** Whether two natures' knowledge of one Pokemon leaves the same spreads.
  * Pair ties held by key are not compared: two with any count as different. */
@@ -1745,32 +1295,7 @@ export function spreadsLeft(kn, keys, dom) {
     }
     return sum;
   }
-  if (keys === undefined && !hasTies(kn.ties)) {
-    const d = dom ?? kn.dom;
-    const flat = sums(FLAT.map(s => aliveOf(d[s])));
-    const upTo = new Float64Array(flat.length);
-    let run = 0;
-    for (let t = 0; t < flat.length; t++) { run += flat[t]; upTo[t] = run; }
-    const mask = kn.keys;
-    const last = flat.length - 1;
-    let total = 0;
-    let spent = 0;
-    if (kn.spent) {
-      for (let k = 0; k < KEYS; k++) {
-        if (!mask[k]) continue;
-        const room = BUDGET - KEY_SUM[k];
-        if (room >= 0 && room < flat.length) spent += flat[room];
-      }
-      return spent;
-    }
-    for (let k = 0; k < KEYS; k++) {
-      if (!mask[k]) continue;
-      const room = BUDGET - KEY_SUM[k];
-      if (room >= 0) total += upTo[room < last ? room : last];
-    }
-    return total;
-  }
-  const count = spreadCount(keys ?? maskKeys(kn.keys), dom ?? kn.dom, kn.ties);
+  const count = countSpreads(keys, kn.keys, dom ?? kn.dom, kn.ties);
   return kn.spent ? count.spent : count.total;
 }
 
@@ -1782,34 +1307,39 @@ export function spreadsLeft(kn, keys, dom) {
  * without moving anything.
  */
 export function valuesOf(keys, dom, spent = false, ties = {}) {
-  const values = Object.fromEntries(STAT_IDS.map(s => [s, new Uint8Array(SPAN)]));
+  const keep = new Uint8Array(KEYS);
+  for (const k of keys) keep[k] = 1;
+  return projectValues({ keys: keep, dom, spent, ties });
+}
+
+// Project on a private key mask, sharing the immutable tie tables. A
+// read-only query and an in-place cut must see exactly the same witnesses.
+function projectValues({ keys, dom, spent, ties }) {
+  const values = Object.fromEntries(STAT_IDS.map(s => [s, FLAT.includes(s) ? dom[s].slice() : new Uint8Array(SPAN)]));
   const grids = { def: new Uint8Array(SPAN * SPAN), spd: new Uint8Array(SPAN * SPAN) };
-  const list = Array.isArray(keys) || ArrayBuffer.isView(keys) ? keys : [...keys];
-  if (!list.length || FLAT.some(s => !dom[s].includes(1))) return { values, grids };
-  const fits = hasTies(ties) ? tiedBudget(list, dom, ties, spent) : budgetTest(list, dom, spent);
-  let any = false;
-  for (const k of list) {
-    if (!fits.key(k)) continue;
-    any = true;
+  tightenSingle({ keys, dom: values, spent, ties });
+  for (let k = 0; k < KEYS; k++) {
+    if (!keys[k]) continue;
     values.hp[KEY_HP[k]] = 1;
     values.def[KEY_DEF[k]] = 1;
     values.spd[KEY_SPD[k]] = 1;
     grids.def[KEY_HP[k] * SPAN + KEY_DEF[k]] = 1;
     grids.spd[KEY_HP[k] * SPAN + KEY_SPD[k]] = 1;
   }
-  if (!any) return { values, grids };
-  for (const [j, s] of FLAT.entries()) for (const v of aliveOf(dom[s])) if (fits.flat[j](v)) values[s][v] = 1;
   return { values, grids };
 }
 
-/** `valuesOf` across every surviving nature of `kn`, or on `kn` directly when its nature is fixed. */
+/** `valuesOf` across every surviving nature of `kn`, or directly for a fixed nature. */
 export function valuesOfKnowledge(kn) {
-  if (!kn.natures) return valuesOf(maskKeys(kn.keys), kn.dom, kn.spent, kn.ties);
+  if (!kn.natures) return projectValues({ ...kn, keys: kn.keys.slice() });
   const values = Object.fromEntries(STAT_IDS.map(s => [s, new Uint8Array(SPAN)]));
   const grids = { def: new Uint8Array(SPAN * SPAN), spd: new Uint8Array(SPAN * SPAN) };
+  let last;
   for (const sub of kn.natures.values()) {
     if (!sub.keys.includes(1) || FLAT.some(s => !sub.dom[s].includes(1))) continue;
-    const got = valuesOf(maskKeys(sub.keys), sub.dom, sub.spent, sub.ties);
+    if (last && sameNatureKnowledge(last, sub)) continue;
+    last = sub;
+    const got = valuesOfKnowledge(sub);
     for (const s of STAT_IDS) for (let v = 0; v < SPAN; v++) if (got.values[s][v]) values[s][v] = 1;
     for (const d of ['def', 'spd']) for (let i = 0; i < SPAN * SPAN; i++) if (got.grids[d][i]) grids[d][i] = 1;
   }
@@ -1833,32 +1363,20 @@ export function rangesOfValues(values) {
 
 /** What survives for one Pokemon, as a range per stat plus the spread count. */
 export function summarise(kn) {
-  if (kn.natures) {
-    let total = 0;
-    let allSpent = 0;
-    for (const sub of kn.natures.values()) {
-      const c = spreadCount(maskKeys(sub.keys), sub.dom, sub.ties);
-      total += c.total;
-      allSpent += c.spent;
-    }
-    const { values } = valuesOfKnowledge(kn);
-    const stats = {};
-    for (const s of STAT_IDS) {
-      const list = aliveOf(values[s]);
-      stats[s] = list.length ? { min: list[0], max: list[list.length - 1], count: list.length } : null;
-    }
-    return { spreads: kn.spent ? allSpent : total, allSpent, stats };
+  let total = 0, allSpent = 0, last, count;
+  for (const sub of kn.natures?.values() || [kn]) {
+    if (!last || !sameNatureKnowledge(last, sub)) count = countSpreads(null, sub.keys, sub.dom, sub.ties);
+    total += count.total;
+    allSpent += count.spent;
+    last = sub;
   }
-  const { keys, dom } = supported(maskKeys(kn.keys), kn.dom, kn.ties);
-  const count = spreadCount(keys, dom, kn.ties);
-  const seen = { hp: new Uint8Array(SPAN), def: new Uint8Array(SPAN), spd: new Uint8Array(SPAN) };
-  for (const k of keys) { seen.hp[KEY_HP[k]] = 1; seen.def[KEY_DEF[k]] = 1; seen.spd[KEY_SPD[k]] = 1; }
+  const { values } = valuesOfKnowledge(kn);
   const stats = {};
   for (const s of STAT_IDS) {
-    const values = aliveOf(FLAT.includes(s) ? dom[s] : seen[s]);
-    stats[s] = values.length ? { min: values[0], max: values[values.length - 1], count: values.length } : null;
+    const list = aliveOf(values[s]);
+    stats[s] = list.length ? { min: list[0], max: list[list.length - 1], count: list.length } : null;
   }
-  return { spreads: kn.spent ? count.spent : count.total, allSpent: count.spent, stats };
+  return { spreads: kn.spent ? allSpent : total, allSpent, stats };
 }
 
 // ------------------------------------------------------------ the next guess
@@ -1950,169 +1468,41 @@ export function closestSpread(kn, prev) {
   // Every moved point has positive cost. If the aim itself survives,
   // it is the unique zero-cost answer, including under keyed ties.
   if (legalSpread(prev, kn.spent) && containsSpread(kn, prev)) return fullEvs(prev);
-  if (pairsOf(kn.ties).length || kn.ties?.[KEYED]) return closestPaired(kn, prev);
-  if (FLAT.some(s => kn.ties?.[s])) return closestTied(kn, prev);
-  const A = aliveOf(kn.dom.atk);
-  const S = aliveOf(kn.dom.spa);
-  const E = aliveOf(kn.dom.spe);
-  if (!A.length || !S.length || !E.length) return null;
   const w = statWeights(kn);
-  const best = new Array(3 * (SPAN - 1) + 1).fill(null);
-  for (const a of A) {
-    const ca = Math.abs(a - prev.atk) * w.atk;
-    for (const s of S) {
-      const cas = ca + Math.abs(s - prev.spa) * w.spa;
-      for (const e of E) {
-        const cost = cas + Math.abs(e - prev.spe) * w.spe;
-        const sum = a + s + e;
-        if (!best[sum] || cost < best[sum].cost) best[sum] = { cost, a, s, e };
-      }
-    }
-  }
-  const upTo = [];
-  let run = null;
-  for (let r = 0; r < best.length; r++) {
-    if (best[r] && (!run || best[r].cost < run.cost)) run = best[r];
-    upTo[r] = run;
-  }
-  let win = null;
-  for (let k = 0; k < KEYS; k++) {
-    if (!kn.keys[k]) continue;
-    const room = BUDGET - KEY_SUM[k];
-    if (room < 0) continue;
-    const f = kn.spent ? best[room] : upTo[Math.min(room, upTo.length - 1)];
-    if (!f) continue;
-    const cost = Math.abs(KEY_HP[k] - prev.hp) * w.hp + Math.abs(KEY_DEF[k] - prev.def) * w.def + Math.abs(KEY_SPD[k] - prev.spd) * w.spd + f.cost;
-    if (!win || cost < win.cost || (cost === win.cost && k > win.k)) win = { cost, k, f };
-  }
-  if (!win) return null;
-  return { hp: KEY_HP[win.k], atk: win.f.a, def: KEY_DEF[win.k], spa: win.f.s, spd: KEY_SPD[win.k], spe: win.f.e };
-}
-
-/** `closestSpread` where a tie lets each key keep its own values of a stat. */
-function closestTied(kn, prev) {
-  const w = statWeights(kn);
-  const tied = FLAT.filter(s => kn.ties[s]);
-  const free = FLAT.filter(s => !tied.includes(s));
-  // The cheapest values of the untied stats for each exact total, and for each
-  // total or less.
-  let best = [{ cost: 0, vals: {} }];
-  for (const s of free) {
-    const values = aliveOf(kn.dom[s]);
-    if (!values.length) return null;
-    const next = [];
-    best.forEach((b, t) => {
-      if (!b) return;
-      for (const v of values) {
-        const cost = b.cost + Math.abs(v - prev[s]) * w[s];
-        if (!next[t + v] || cost < next[t + v].cost) next[t + v] = { cost, vals: { ...b.vals, [s]: v } };
+  // Preserve the guess order on equal costs. With independent key ties,
+  // compare the tied values first. Otherwise prefer the smaller total.
+  // eachTriple visits equal-total alternatives in flat stat order.
+  const [ta, tb, tc] = FLAT.map(s => !!kn.ties?.[s]);
+  const independent = !pairsOf(kn.ties).length && !kn.ties?.[KEYED];
+  const profile = flatProfiles(kn.dom, kn.ties, (vals, rows) => {
+    const best = [];
+    const better = (cost, rank, old) => !old || cost < old.cost || (cost === old.cost && rank < old.rank);
+    eachTriple(vals, rows, (a, b, c) => {
+      const sum = a + b + c;
+      if (sum > BUDGET) return;
+      const cost = Math.abs(a - prev.atk) * w.atk + Math.abs(b - prev.spa) * w.spa + Math.abs(c - prev.spe) * w.spe;
+      const rank = independent ? (ta ? a * SPAN * SPAN : 0) + (tb ? b * SPAN : 0) + (tc ? c : 0) : 0;
+      if (better(cost, rank, best[sum])) {
+        best[sum] = { cost, rank, a, b, c };
       }
     });
-    best = next;
-  }
-  const upTo = [];
-  let run = null;
-  for (let r = 0; r <= 3 * (SPAN - 1); r++) {
-    if (best[r] && (!run || best[r].cost < run.cost)) run = best[r];
-    upTo[r] = run;
-  }
-  const words = tied.map(s => maskWords(kn.dom[s]));
-  const memo = new Map();
+    if (!kn.spent) for (let i = 1; i <= BUDGET; i++) {
+      if (!best[i] || !better(best[i].cost, best[i].rank, best[i - 1])) best[i] = best[i - 1];
+    }
+    return best;
+  });
   let win = null;
   for (let k = 0; k < KEYS; k++) {
-    if (!kn.keys[k]) continue;
-    const room = BUDGET - KEY_SUM[k];
-    if (room < 0) continue;
+    if (!kn.keys[k] || KEY_SUM[k] > BUDGET) continue;
     const keyCost = Math.abs(KEY_HP[k] - prev.hp) * w.hp + Math.abs(KEY_DEF[k] - prev.def) * w.def + Math.abs(KEY_SPD[k] - prev.spd) * w.spd;
     if (win && keyCost > win.cost) continue;
-    let sig = `${room}`;
-    let empty = false;
-    for (let j = 0; j < tied.length; j++) {
-      const t = kn.ties[tied[j]];
-      const lo = (t[2 * k] & words[j][0]) >>> 0;
-      const hi = t[2 * k + 1] & words[j][1];
-      if (lo === 0 && (hi & 1) === 0) { empty = true; break; }
-      sig += `|${lo},${hi}`;
-    }
-    if (empty) continue;
-    let got = memo.get(sig);
-    if (got === undefined) {
-      const lists = tied.map((s, j) => wordValues((kn.ties[s][2 * k] & words[j][0]) >>> 0, kn.ties[s][2 * k + 1] & words[j][1]));
-      got = null;
-      const pick = (j, sum, cost, vals) => {
-        if (j === tied.length) {
-          const r = room - sum;
-          if (r < 0) return;
-          const f = kn.spent ? best[r] : upTo[Math.min(r, upTo.length - 1)];
-          if (!f) return;
-          const flatCost = cost + f.cost;
-          if (!got || flatCost < got.cost) got = { cost: flatCost, vals: { ...vals, ...f.vals } };
-          return;
-        }
-        for (const v of lists[j]) pick(j + 1, sum + v, cost + Math.abs(v - prev[tied[j]]) * w[tied[j]], { ...vals, [tied[j]]: v });
-      };
-      pick(0, 0, 0, {});
-      memo.set(sig, got);
-    }
-    if (!got) continue;
-    const total = keyCost + got.cost;
-    if (!win || total < win.cost || (total === win.cost && k > win.k)) win = { cost: total, k, vals: got.vals };
-  }
-  if (!win) return null;
-  return { hp: KEY_HP[win.k], atk: win.vals.atk, def: KEY_DEF[win.k], spa: win.vals.spa, spd: KEY_SPD[win.k], spe: win.vals.spe };
-}
-
-/** `closestSpread` with a pair tie: the cheapest whole choice of flat values per total, per key. */
-function closestPaired(kn, prev) {
-  const w = statWeights(kn);
-  const pairs = pairsOf(kn.ties);
-  const keyed = keyedOf(kn.ties);
-  const words = FLAT.map(s => maskWords(kn.dom[s]));
-  const memo = new Map();
-  let win = null;
-  for (let k = 0; k < KEYS; k++) {
-    if (!kn.keys[k]) continue;
-    const room = BUDGET - KEY_SUM[k];
-    if (room < 0) continue;
-    const keyCost = Math.abs(KEY_HP[k] - prev.hp) * w.hp + Math.abs(KEY_DEF[k] - prev.def) * w.def + Math.abs(KEY_SPD[k] - prev.spd) * w.spd;
-    if (win && keyCost > win.cost) continue;
-    const sig = sigFor(k, kn.ties, words) + keyedSig(keyed, k);
-    let best = memo.get(sig);
-    if (!best) {
-      const { lists } = listsFor(k, kn.dom, kn.ties, words);
-      const vals = FLAT.map(s => lists[s] || aliveOf(kn.dom[s]));
-      const at = [];
-      const v = {};
-      for (const x of vals[0]) {
-        v.atk = x;
-        const cx = Math.abs(x - prev.atk) * w.atk;
-        for (const y of vals[1]) {
-          v.spa = y;
-          const cxy = cx + Math.abs(y - prev.spa) * w.spa;
-          for (const z of vals[2]) {
-            v.spe = z;
-            if (!pairsAllow(pairs, v) || !keyedAllow(keyed, k, v)) continue;
-            const cost = cxy + Math.abs(z - prev.spe) * w.spe;
-            if (!at[x + y + z] || cost < at[x + y + z].cost) at[x + y + z] = { cost, vals: { ...v } };
-          }
-        }
-      }
-      const upTo = [];
-      let run = null;
-      for (let r = 0; r <= 3 * (SPAN - 1); r++) {
-        if (at[r] && (!run || at[r].cost < run.cost)) run = at[r];
-        upTo[r] = run;
-      }
-      best = { at, upTo };
-      memo.set(sig, best);
-    }
-    const f = kn.spent ? best.at[room] : best.upTo[Math.min(room, best.upTo.length - 1)];
+    const f = profile(k)[BUDGET - KEY_SUM[k]];
     if (!f) continue;
-    const total = keyCost + f.cost;
-    if (!win || total < win.cost || (total === win.cost && k > win.k)) win = { cost: total, k, vals: f.vals };
+    const cost = keyCost + f.cost;
+    if (!win || cost <= win.cost) win = { cost, k, f };
   }
   if (!win) return null;
-  return { hp: KEY_HP[win.k], atk: win.vals.atk, def: KEY_DEF[win.k], spa: win.vals.spa, spd: KEY_SPD[win.k], spe: win.vals.spe };
+  return { hp: KEY_HP[win.k], atk: win.f.a, def: KEY_DEF[win.k], spa: win.f.b, spd: KEY_SPD[win.k], spe: win.f.c };
 }
 
 export const sameSpread = (a, b) => STAT_IDS.every(s => a[s] === b[s]);
@@ -2308,32 +1698,23 @@ export function typicalSpread(kn, baseStats, nature = {}, values = valuesOfKnowl
   let best = -1;
   for (const sub of kn.natures?.values() || [kn]) {
     const { dom, ties } = sub;
-    const rows = pairRows(pairsOf(ties));
-    const keyed = keyedOf(ties);
-    const words = FLAT.map(s => maskWords(dom[s]));
-    const free = FLAT.map(s => aliveOf(dom[s]));
     if (FLAT.includes(first) && !dom[first][top]) continue;
-    const fixed = [top];
-    const memo = new Map();
+    const profile = flatProfiles(dom, ties, (vals, rows) => {
+      const scores = new Int32Array(BUDGET + 1).fill(-1);
+      if (FLAT.includes(first)) vals[FLAT.indexOf(first)] = [top];
+      eachTriple(vals, rows, (a, b, c) => {
+        const sum = a + b + c;
+        if (sum <= BUDGET) scores[sum] = Math.max(scores[sum], a * weight.atk + b * weight.spa + c * weight.spe);
+      });
+      if (!sub.spent) for (let i = 1; i <= BUDGET; i++) scores[i] = Math.max(scores[i], scores[i - 1]);
+      return scores;
+    });
     for (let k = KEYS - 1; k >= 0; k--) {
       if (best >= 0 && KEY_HP[k] < Math.floor(best / weight.hp) % SPAN) break;
       if (!sub.keys[k] || KEY_SUM[k] > BUDGET || (first === 'def' && KEY_DEF[k] !== top)
           || (first === 'spd' && KEY_SPD[k] !== top)) continue;
       if (ties?.[first] && FLAT.includes(first) && !tieHas(ties[first], k, top)) continue;
-      const sig = sigFor(k, ties, words) + keyedSig(keyed, k);
-      let scores = memo.get(sig);
-      if (!scores) {
-        const { lists } = listsFor(k, dom, ties, words);
-        const vals = FLAT.map((s, j) => s === first ? fixed : lists[s] || free[j]);
-        scores = new Int32Array(BUDGET + 1).fill(-1);
-        eachTriple(vals, keyedRows(rows, keyed, k), (a, b, c) => {
-          const sum = a + b + c;
-          if (sum <= BUDGET) scores[sum] = Math.max(scores[sum], a * weight.atk + b * weight.spa + c * weight.spe);
-        });
-        if (!sub.spent) for (let i = 1; i <= BUDGET; i++) scores[i] = Math.max(scores[i], scores[i - 1]);
-        memo.set(sig, scores);
-      }
-      const flat = scores[BUDGET - KEY_SUM[k]];
+      const flat = profile(k)[BUDGET - KEY_SUM[k]];
       if (flat >= 0) best = Math.max(best, flat + KEY_HP[k] * weight.hp + KEY_DEF[k] * weight.def + KEY_SPD[k] * weight.spd);
     }
   }
