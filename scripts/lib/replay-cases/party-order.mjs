@@ -7,22 +7,32 @@ const { Teams } = createRequire(import.meta.url)('pokemon-showdown');
 // Both uses call two unseen teammates. A strength that fits the
 // opening hit can leave no roll for the next one after the heal.
 // Keep the fielded sets fixed and replay with the guessed bench.
-export default async ({ played, readOff }) => {
-  // The target falls to the third hit. Only the second separates the five
-  // bench members. Reordering those after it gives no new fit to try.
+export default async ({ played, readOff, searchReplay }) => {
+  // The first hit breaks the substitute and the last knocks the target
+  // out. One measured hit gives every order the same score. Changing
+  // the bench member behind the knockout still matters.
   const short = played('gen9nationaldex', [
-    [{ species: 'Weavile', ability: 'Pressure', moves: ['Beat Up'] },
+    [{ species: 'Weavile', ability: 'Pressure', moves: ['Beat Up', 'Protect'] },
       { species: 'Kartana', ability: 'Beast Boost', moves: ['Swords Dance'] },
       { species: 'Blissey', ability: 'Natural Cure', moves: ['Protect'] },
       { species: 'Chansey', ability: 'Natural Cure', moves: ['Protect'] },
       { species: 'Ditto', ability: 'Limber', moves: ['Transform'] },
       { species: 'Mew', ability: 'Synchronize', moves: ['Protect'] }],
-    [{ species: 'Kadabra', ability: 'Synchronize', moves: ['Calm Mind'] }],
-  ], ['team 123456', 'team 1'], [['move 1', 'move 1']], 0);
+    [{ species: 'Kadabra', ability: 'Synchronize', moves: ['Calm Mind', 'Substitute'] }],
+  ], ['team 125436', 'team 1'], [['move 2', 'move 2'], ['move 1', 'move 1']], 0);
   assert(short.observed.includes('|-hitcount|p2: Kadabra|3'));
-  const { report } = await reconstruct({ ...short, packedTeams: short.sets.map(team => Teams.pack(team)) });
-  assert(report.complete);
-  assert.equal(report.alike.length, 4);
+  assert(short.observed.includes('|-end|p2a: Kadabra|Substitute'));
+  const { built: replay } = await searchReplay({ ...short, known: [true, true], maxTrials: 16 });
+  assert(replay.report.complete, JSON.stringify(replay.report.diffs[0]));
+
+  // With the weak attacker listed first on the bench, no spread can
+  // explain even the measured hit until the order changes.
+  const [lead, strong, third, weak, ...rest] = short.sets[0];
+  const early = played(short.formatid, [[lead, weak, strong, third, ...rest], short.sets[1]],
+    ['team 136425', 'team 1'], [['move 2', 'move 2'], ['move 1', 'move 1']], 0);
+  for (const mon of early.sets[0]) Object.assign(mon, { nature: null, level: 100, boxes: { item: 'read', ability: 'read' } });
+  const result = await searchReplay({ ...early, known: [false, true], maxTrials: 20 });
+  assert(result.built.report.complete, JSON.stringify(result.built.report.diffs[0]));
 
   const same = played('gen3ou', [
     [{ species: 'Dugtrio', ability: 'Arena Trap', moves: ['Beat Up'] },

@@ -287,7 +287,7 @@ export function hpNumbers(token) {
  * they stand in, each as strong as `strengths` says. Rolls spread by 5%, and a whole
  * percentage leaves a small hit much less exact.
  */
-export function beatUpOff(names, strengths, lines, side, scale = () => 1, screen = () => 1) {
+export function beatUpOff(names, strengths, lines, side, scale = () => 1, screen = () => 1, profile) {
   const changes = new Map();
   let ours = new Set(), theirs = new Set();
   const strong = new Map(names.map((name, i) => [name, strengths[i]])), party = names.slice(), unfit = new Set(), left = new Map();
@@ -329,7 +329,8 @@ export function beatUpOff(names, strengths, lines, side, scale = () => 1, screen
       for (const effect of theirs) use.times *= screen(effect);
     } else if (use && who === use.target && /Substitute$/.test(what) && (kind === '-end' || kind === '-activate' && hp === '[damage]')) {
       // A hit hidden behind the substitute still spends a party member.
-      use.able.shift();
+      const member = use.able.shift();
+      profile?.bounded.push(strong.get(member));
       use.times = 1;
     } else if (enters || kind === '-damage' || kind === '-heal' || kind === '-sethp') {
       const token = enters ? hp : what, [has, max] = hpNumbers(token), share = max ? 100 * has / max : 0;
@@ -339,8 +340,9 @@ export function beatUpOff(names, strengths, lines, side, scale = () => 1, screen
         if (has && strength && !heldBefore(lines, i)) {
           const relative = (mon, stat) => scale(mon, stat, changes.get(mon)?.[stat], use.times !== 1);
           const by = use.times * strength * relative(use.source, 'atk') / relative(who, 'def');
+          profile?.measured.push(strength);
           use.hits.push({ lost: left.get(who) - share, by, exact: max === 100 ? 0.4 : 40 / max, full: left.get(who) === 100 });
-        }
+        } else profile?.bounded.push(strength);
         use.times = 1;
       }
       left.set(who, share);
