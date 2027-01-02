@@ -828,8 +828,10 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
     deeper,
     // A choice that had been barred can take one more of those the line names before it shows.
     () => { for (const x of silent.values()) if (x.changes.length > 1) for (const next of soon) if (aboutOf(line).includes(who(next.changes[0]))) together(x, next, undefined, {}); },
+    // First where it had Showdown ask for something of another, whom the line is about.
     () => {
-      for (const x of [...silent.values()].sort((a, b) => Math.sign(b.odd.length) - Math.sign(a.odd.length)).slice(0, 2 * wide)) for (const next of inputs(x.more)) if (!next.late) together(x, next);
+      const named = aboutOf(line), reaches = ({ changes, more }) => more.some(({ pid }) => named.includes(pid) && !changes.some(x => who(x) === pid)), first = x => 2 * reaches(x) + Math.sign(x.odd.length);
+      for (const x of [...silent.values()].sort((a, b) => first(b) - first(a)).slice(0, 2 * wide)) for (const next of inputs(x.more)) if (!next.late) together(x, next);
     },
     () => { for (const [k, a] of less.entries()) for (const b of less.slice(0, k)) together(a, b); },
     // Each of two can leave an effect the other's moves to choose from. Those that leave the fewest go first.
