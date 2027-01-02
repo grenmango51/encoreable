@@ -12,11 +12,18 @@
  * turn: the replay rules the face out, or the turn ends as it did, or it is a world to hear everyone in again.
  */
 import { createRequire } from 'module';
+import { expandedFormat } from '../formats.mjs';
+import { battleLines } from '../protocol.mjs';
+import { identName, identSide, sameButHp, verifiedReplay } from '../reconstruct.mjs';
+import { trainingFor } from '../replay-teams.mjs';
 import { install } from '../rng-control.mjs';
 import { rosterIndexOf } from './equipment.mjs';
 import { count, eventsNow } from './census.mjs';
 import { brief, dryCalls, raw, sameEnd } from './dry-call.mjs';
-const { Battle, BattleStream, Pokemon, toID } = createRequire(import.meta.url)('pokemon-showdown');
+import { SPAN, fullEvs } from './knowledge.mjs';
+const require = createRequire(import.meta.url);
+const { Battle, BattleStream, TeamValidator, Teams, toID } = require('pokemon-showdown');
+const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 
 const FIELDS = ['item', 'ability'];
 const NOTHING = { shows: null, lines: [], cut: false, edits: false, ret: undefined, times: 1, changes: [], asks: { die: null, health: new Set(), gear: new Map(), unsure: null }, failed: null };
@@ -46,16 +53,92 @@ const otherFaces = (d) => {
   return (d.size === 100 && !d.sample ? [0, 99] : Array.from({ length: d.size }, (_, v) => d.off + v)).filter(v => v !== d.value);
 };
 
+// ---- what the replay says
+const HP_LINES = new Set(['-damage', '-heal', '-sethp']);
+/** Two lines that differ in an amount of HP only, a faint it came to included. */
+const sameLine = (a = '', b = '') => {
+  if (a === b || sameButHp(a, b)) return true;
+  const x = a.split('|'), y = b.split('|'), status = hp => hp?.split(' ')[1];
+  return HP_LINES.has(x[1]) && x.length === y.length && x.every((part, k) => k === 3 || part === y[k])
+    && (status(x[3]) === status(y[3]) || [x, y].some(l => status(l[3]) === 'fnt'));
+};
+/** Two lines that stand where the order of two Pokemon put them. */
+const swapped = (want = '', got = '', turn = []) => {
+  const x = want.split('|'), y = got.split('|'), acts = k => k === 'move' || k === 'cant';
+  return Boolean(x[2] && y[2] && x[2] !== y[2] && (acts(x[1]) && acts(y[1]) || x[1] === y[1] && turn.some(l => sameLine(l, got))));
+};
+/** The moves the log shows each hidden Pokemon choose: Map(pid -> Map(turn -> Set(move id))). */
+function choicesIn(observed, sets, known) {
+  const out = new Map(), copies = new Set(), pidOf = new Map(sets.flatMap((team, s) => (known?.[s] ? [] : team.map((set, i) => [`p${s + 1}:${set.name || set.species}`, `p${s + 1}:${i}`]))));
+  let turn = 0;
+  for (const line of observed) {
+    const [, kind, who, what] = line.split('|'), pid = pidOf.get(`${identSide(who)}:${identName(who)}`);
+    if (kind === 'turn') turn = Number(who) || turn + 1;
+    if (!pid) continue;
+    if (kind === 'switch' || kind === 'drag' || kind === 'replace') copies.delete(pid);
+    if (kind === '-transform') copies.add(pid);
+    if (kind !== 'move' || copies.has(pid) || line.includes('|[from]') || toID(what) === 'struggle') continue;
+    if (!out.has(pid)) out.set(pid, new Map());
+    if (!out.get(pid).has(turn)) out.get(pid).set(turn, new Set());
+    out.get(pid).get(turn).add(toID(what));
+  }
+  return out;
+}
+const validators = new Map();
+/** The server's validator settles each set's starting forme from its ability, item and moves before the battle. */
+function startingForme(formatid, set) {
+  if (!validators.has(formatid)) validators.set(formatid, TeamValidator.get(formatid));
+  const out = { ...set, moves: [...(set.moves || [])] };
+  validators.get(formatid).validateForme(out);
+  return out;
+}
+/** The input log with other equipment in its teams: `patches` is [[side, index, { item, ability }]]. */
+const withGear = (input, formatid, patches) => input.map((line) => {
+  const [, side, json] = /^>player p(\d) (.*)$/.exec(line) ?? [], ours = patches.filter(([s]) => s === side - 1);
+  if (!ours.length) return line;
+  const meta = JSON.parse(json), team = Teams.unpack(meta.team);
+  for (const [, i, patch] of ours) if (team[i]) team[i] = startingForme(formatid, { ...team[i], ...patch });
+  return `>player p${side} ${JSON.stringify({ ...meta, team: Teams.pack(team) })}`;
+});
+/** Every [maximum, HP] at the ends of what `shown` can stand for on `mon`, or null where its maximum is not its own. */
+function healthBehind(battle, mon, shown, hurt) {
+  const { set, species } = mon, training = trainingFor(battle.format.id), evs = fullEvs(set.evs), ivs = set.ivs || {};
+  if (species.baseStats.hp !== battle.dex.species.get(set.species).baseStats.hp || mon.maxhp !== mon.baseMaxhp) return null;
+  const of = (ev, iv) => battle.statModify(species.baseStats, { ...set, evs: { ...evs, hp: ev }, ivs: iv === undefined ? ivs : { ...ivs, hp: iv } }, 'hp');
+  const inputs = training.evs ? Array.from({ length: training.ivCap + Math.floor(training.cap / 4) + 1 }, (_, v) => [4 * Math.max(0, v - training.ivCap), Math.min(v, training.ivCap)])
+    : Array.from({ length: SPAN }, (_, v) => [v, ivs.hp]);
+  const most = species.maxHP ? [species.maxHP] : [...new Set(inputs.map(([ev, iv]) => of(ev, iv)))].sort((a, b) => a - b);
+  if (!hurt) return [...new Set([most[0], most.at(-1)])].map(M => [M, M]);
+  const [, left, out] = /^(\d+)\/(\d+)$/.exec(shown) ?? [];
+  if (!(left > 0)) return null;
+  if (out !== '100') return [[Number(out), Number(left)]];
+  const was = [mon.hp, mon.maxhp, mon.baseMaxhp], fits = [];
+  try {
+    for (const M of most) {
+      const about = Math.round(M * left / 100), pad = Math.ceil(M / 100) + 2;
+      for (let hp = Math.max(1, about - pad); hp <= Math.min(M, about + pad); hp++) {
+        Object.assign(mon, { hp, maxhp: M, baseMaxhp: M });
+        if (String(mon.getHealth().shared || '').split(' ')[0] === shown) fits.push([M, hp]);
+      }
+    }
+  } finally { [mon.hp, mon.maxhp, mon.baseMaxhp] = was; }
+  if (!fits.length) return null;
+  // The least and the largest share of a maximum are on both sides of any fraction an effect asks for.
+  const share = ([M, hp]) => hp / M, least = fits.reduce((a, b) => (share(b) < share(a) ? b : a)), largest = fits.reduce((a, b) => (share(b) > share(a) ? b : a));
+  return [...new Set([least, largest, fits.find(([, hp]) => hp === 1), fits[0], fits.at(-1)])].filter(Boolean);
+}
+
 /**
  * `ctx`, the same for every play:
  *   input, lines, trusted, turns, turnOf   the rebuild's input log and visible lines (and by turn), and how many it shares with the replay
- *   visible(log), alike(a, b), swap(want, got, turn)   how lines are seen and compared
- *   patch(input, patches), witnesses(battle, mon, shown, hurt), base(pid, field), choices, known, quickClaw
+ *   visible(log)       what a viewer sees of a log
+ *   base(pid, field)   what the rebuild holds
+ *   formatid, choices, known, quickClaw
  */
 function play(ctx, { patches = [], from = null, fork = null, parent = null, live, toTurn = Infinity, keep = false, glance = false }) {
   const stream = new BattleStream({ keepAlive: true }), refusals = [];
   stream.pushMessage = (type, data) => { if (/\|error\|\[(?:Unavailable|Invalid) choice\]/.test(String(data))) refusals.push(String(data)); };
-  const input = patches.length && !from ? ctx.patch(ctx.input, patches) : ctx.input;
+  const input = patches.length && !from ? withGear(ctx.input, ctx.formatid, patches) : ctx.input;
   const replaced = new Set(patches.flatMap(([s, i, patch]) => Object.keys(patch).map(f => `p${s + 1}:${i}|${f}`)));
   let battle = null, dry = null, clock = from?.clock ?? 0, seen = from?.log.length ?? 0, quiet = 0, covered = null, inDamage = null, rolling = 0;
   const dice = from ? parent.dice.slice(0, from.dice) : [], lineAt = from?.lineAt.slice() ?? [];
@@ -78,12 +161,12 @@ function play(ctx, { patches = [], from = null, fork = null, parent = null, live
     if (kind === 'apart') slot.apart[field].add(id);
     slot[field].delete(id);
   };
-  const inReplay = line => (ctx.turns[battle.turn] || []).some(l => ctx.alike(l, line));
+  const inReplay = line => (ctx.turns[battle.turn] || []).some(l => sameLine(l, line));
   const health = new Map();
   /** Every HP and maximum at the ends of what the replay allows `mon` here. */
   const healthOf = (mon) => {
     const pid = pidOf.get(mon), shown = String(mon.getHealth().shared || '').split(' ')[0], key = `${pid}|${hurt.has(pid) ? shown : 'full'}`;
-    if (!health.has(key)) health.set(key, silently(() => ctx.witnesses(battle, mon, shown, hurt.has(pid))));
+    if (!health.has(key)) health.set(key, silently(() => healthBehind(battle, mon, shown, hurt.has(pid))));
     return health.get(key);
   };
   /** Which of `ids` say something where `names` were asked for. */
@@ -502,8 +585,8 @@ function ending(ctx, w, since, tie = false) {
   }
   const want = ctx.lines[w.at], got = w.lines[w.at];
   if (want === undefined || w.at >= ctx.trusted) return { kind: 'open', why: 'past the replay' };
-  if (ctx.alike(want, got)) return { kind: 'open', why: 'amount' };
-  if (!tie && ctx.swap(want, got, ctx.turns[ctx.turnOf[w.at]] || [])) return { kind: 'open', why: 'order' };
+  if (sameLine(want, got)) return { kind: 'open', why: 'amount' };
+  if (!tie && swapped(want, got, ctx.turns[ctx.turnOf[w.at]] || [])) return { kind: 'open', why: 'order' };
   const { line, at } = shownAt(ctx, w, w.at);
   if (w.reads.some(r => r > since && r <= at)) return { kind: 'open', why: 'stat' };
   if (w.guessed !== null && w.guessed <= at) return { kind: 'open', why: 'another choice' };
@@ -513,13 +596,26 @@ function ending(ctx, w, since, tie = false) {
 }
 
 /**
- * What the replay rules out of `lists`, Map(pid -> { item: [id], ability: [id] }):
+ * What `observed`, as seen on `channel`, rules out of `lists`, Map(pid -> { item: [id], ability: [id] }), heard in the
+ * rebuild `built` of the teams `sets`:
  *   out     Map(`pid|field|id` -> why)
  *   pairs   Map(pid -> Set(`item|ability`)), an item that goes beside one ability and stays beside another
  *   root    the play of the rebuild
  *   alike   (pid, field, id) -> the same text for values that did the same wherever they were heard
  */
-export function hearEquipment(ctx, lists, { within = () => true } = {}) {
+export function hearEquipment({ formatid, built, sets, observed, channel, known, lists, within = () => true }) {
+  const visible = log => battleLines((extractChannelMessages(log.join('\n'), [channel])[channel] || []).map(l => (l.startsWith('|t:|') ? '|t:|' : l)));
+  const input = built.inputLog.map(l => l.trimEnd()).filter(l => l.startsWith('>')), lines = visible(built.rawLog), turns = [[]];
+  const turnOf = lines.map((line) => { if (line.startsWith('|turn|')) turns.push([]); turns.at(-1).push(line); return turns.length - 1; });
+  const seen = observed.filter(l => typeof l === 'string'), want = battleLines(seen.map(l => (l.startsWith('|t:|') ? '|t:|' : l)));
+  // The lines the rebuild shares with the replay: past them its choices and dice are not the replay's, and nothing there
+  // rules anything out. What a public log has before the first turn can differ from what the simulator prints.
+  let trusted = lines.findIndex((line, k) => line !== want[k]);
+  if (trusted < 0 || expandedFormat(formatid) && verifiedReplay(want, lines).match) trusted = lines.length;
+  const ctx = {
+    formatid, known, input, lines, trusted, turns, turnOf, visible, choices: choicesIn(seen, sets, known), quickClaw: [...lists.values()].some(l => l.item.includes('quickclaw')),
+    base: (pid, field) => toID(sets[pid[1] - 1][pid.split(':')[1]][field]),
+  };
   const out = new Map(), pairs = new Map(), why = new Map(), started = eventsNow(), live = lists;
   const note = (k, n = 1) => count(`hearing ${k}`, n);
   const root = play(ctx, { live, keep: true }), stages = new Map();
@@ -600,9 +696,10 @@ export function hearEquipment(ctx, lists, { within = () => true } = {}) {
         if (!o.full) {
           note('worlds of other dice');
           o.full = play(ctx, { patches: w.patches, from: o.from, fork: o.fork, parent: w, live, keep: true });
-          o.full.snaps.unshift(o.from);
+          if (o.from) o.full.snaps.unshift(o.from);
           // Once it stands as the world it left did, the two go on alike.
-          for (const x of o.full.snaps.slice(1)) {
+          for (const x of o.full.snaps) {
+            if (x === o.from) continue;
             const was = w.snaps.find(y => y.turn === x.turn);
             if (was && standAlike(ctx, JSON.parse(x.state), JSON.parse(was.state), x.pids, [])) { o.joins = [x.clock, was.clock]; break; }
           }

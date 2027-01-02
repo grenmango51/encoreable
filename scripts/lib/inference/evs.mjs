@@ -3330,7 +3330,7 @@ function fitOrigins(joint, profiles) {
   return false;
 }
 
-export async function inferEVs(options, playback, { candidatesFor, fielded, refute, itemClause }) {
+export async function inferEVs(options, playback, { candidatesFor, fielded, hear }) {
   const { formatid, known, observed, channel, pin } = options;
   const { built, picks, sets, work } = playback;
   const { complete } = built.report;
@@ -3404,12 +3404,7 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
   // Only trainingEvidence follows public replacements. A refutation
   // also needs every entrance settled through the end of the replay.
   if (read && fielded.length && beforeTurn === Infinity && !replaced.length) {
-    const proof = refute({
-      formatid, dex, built, bestSets: sets, observed, channel, known, fielded, survivingItems, survivingAbilities,
-      itemClause, eventCap: 350_000, deadline: Infinity,
-      wholeValuesOnly: true, battleDate: options.battleDate ?? battleDateOf(observed),
-    });
-    proof.base.close();
+    hear({ formatid, built, bestSets: sets, observed, channel, known, fielded, survivingItems, survivingAbilities, deadline: Infinity });
   }
   const hidden = {};
   for (const { id, set, used, s, i, kn } of units) {
