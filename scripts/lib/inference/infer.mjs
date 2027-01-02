@@ -3414,6 +3414,14 @@ function refuteClosedEquipment({
           continue;
         }
         count(`closed 2A value runs, kept${capped ? ' at a cap' : ''} events`, eventsNow() - valEv);
+        {
+          const kind = w => String(w ?? '').replace(/^combo \(.*?\).*/s, 'combo').replace(/^combos .*/s, 'combos').replace(/^(pre|post)-dice-alt.*/s, '$1-dice-alt').replace(/[\d(@>].*$/s, '').trim().slice(0, 40);
+          const whys = [...new Set(outcomes.filter(o => !o.refuted).map(o => kind(o.why)))].sort().join('+');
+          const did = val && !bearsAny && ranOut ? 'inert' : !r0.acted ? 'never acted' : !r0.effectActed ? 'acted, no effect' : 'acted';
+          count(`2A kept [${field}] ${did}: ${whys} events`, eventsNow() - valEv);
+          count(`2A kept [${field}] ${did}: ${whys}`);
+          if (whys === 'same-log' || whys === 'hp-only' || whys === 'hp-only+same-log') count(`2A val ${field} ${toID(val)} ${did} ${whys} events`, eventsNow() - valEv);
+        }
         for (const o of refutedOutcomes) markPairRefuted(pid, toID(val), toID(o.abil));
         const keptOutcomes = outcomes.filter(o => !o.refuted);
         if (field === 'item' && keptOutcomes.length && keptOutcomes.every(o => typeof o.why === 'string' && o.why.startsWith('combo') && !o.why.includes('budget'))) {
