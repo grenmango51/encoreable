@@ -479,13 +479,14 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       const changing = whole => turns.flatMap((lines, turn) => (lines.some(line => itsHP(whole, line)) ? [turn] : []));
       const places = [...new Set([...patches.wrong.filter(x => x.turn >= 0).map(x => x.turn), ...wholes.flatMap(changing)])].filter(turn => turn >= 0 && turn <= end.turn).slice(0, 4);
       const found = [], parting = [], made = [];
-      // Weighs what else could be behind these from the turn itself, or from when those they are about came in.
+      // Weighs what else could be behind these from the turn itself, from a few turns before it, or from when those they are
+      // about came in: what an ability once did can last for as long as its holder stays (Unburden).
       const weighed = async back => {
         for (const turn of places) {
           const those = patches.wrong.filter(x => x.turn === turn), names = new Set(those.flatMap(x => x.order || hits.hits.filter(hit => hit.key === `${turn}|${x.index}`)
             .flatMap(hit => [hit.source, hit.target]).filter(Boolean).map(({ side, name }) => `${side}: ${name}`)));
-          const first = back ? Math.max(turn - 3, begins, Math.min(...[...names].map(name => cameIn(name, turn)))) : turn;
-          if (back && !(first < turn)) continue;
+          const entered = back ? Math.max(begins, Math.min(...[...names].map(name => cameIn(name, turn)))) : turn, first = back > 1 ? entered : Math.max(entered, turn - 3);
+          if (back && !(first < (back > 1 ? turn - 3 : turn))) continue;
           const again = await turnsAgain(trial, visible, first, turn, channel), from = turns.slice(first, turn).flat().length;
           if (!again) continue;
           const wrong = [...those.map(({ order, ...x }) => (order ? { pair: order, from } : { ...x, index: x.index + from })), ...wholes.map(whole => ({ lines: turns.slice(first, turn + 1).flat().map(line => itsHP(whole, line)) }))];
@@ -496,7 +497,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
           found.push(...weighing(again, asked => asks(asked).filter(involved), wrong).map(x => (x.changes[0].field === 'type' ? { ...x, helps: 2 * x.helps } : x)));
         }
       };
-      await weighed();
+      await weighed(0);
       // What it is guessed to have can tie its IVs: a move by its type, an ability by the event it comes from.
       const about = new Set(patches.wrong.flatMap(({ turn, index, whole }) => (whole ? [whole] : hits.hits.filter(hit => hit.key === `${turn}|${index}`)
         .flatMap(hit => [hit.target, hit.raises?.slot, hit.against?.slot, hit.given?.slot]))).filter(Boolean));
@@ -566,7 +567,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       };
       // Of those that do the same here the third is no likelier to go with all else than the second.
       const alike = new Map(), nth = x => { const n = alike.get(x.does) || 0; if (x.does) alike.set(x.does, n + 1); return n; }, tried = new Set();
-      for (const back of [false, true]) {
+      for (const back of [0, 1, 2]) {
         if (back) await weighed(back);
         for (const { changes, helps, parts, picks, chance, said = [] } of found.splice(0).sort((a, b) => a.parts - b.parts || b.helps - a.helps).filter(x => nth(x) < 3).slice(0, 32)) {
           const key = JSON.stringify(changes);
