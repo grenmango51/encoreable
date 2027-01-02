@@ -300,7 +300,7 @@ function planSegment(segment, dex, readAnnouncements) {
   // Revival Blessing asks its user's player which fainted Pokemon to bring
   // back, as a switch request for the user's slot; the heal line names the one
   // chosen.
-  let reviver = null;
+  let moveUser = null;
   let lastMove = null;
   const instructed = new Set();
 
@@ -308,14 +308,15 @@ function planSegment(segment, dex, readAnnouncements) {
     const parts = line.split('|');
     const kind = parts[1];
 
-    if (kind === '-heal' && tagsOf(line).from === 'move: Revival Blessing' && reviver) {
+    if (kind === '-heal' && tagsOf(line).from === 'move: Revival Blessing' && moveUser) {
       const side = identSide(parts[2]);
-      plan.forced[side].push({ slot: reviver.slot, name: identName(parts[2]) });
-      reviver = null;
+      plan.forced[side].push({ slot: identSlot(moveUser), name: identName(parts[2]) });
+      moveUser = null;
       continue;
     }
-    // Also where it is used again (Instruct).
-    if (ACTION_START.has(kind) || kind === 'faint') reviver = kind === 'move' && /^(?:Z-)?Revival Blessing$/.test(parts[3]) ? { slot: identSlot(parts[2]) } : null;
+    // A powered or called move still makes its own request, even
+    // when it is not the choice we record below.
+    if (ACTION_START.has(kind) || kind === 'faint') moveUser = kind === 'move' ? parts[2] : null;
 
     if (kind === 'swap') {
       const side = identSide(parts[2]);
@@ -1645,8 +1646,9 @@ function choiceFor(side, plan, state, notes) {
       const guess = action.landsOn && !action.aimed && !side.battle.dex.moves.get(action.moveid).flags.charge;
       // Who stands there by then can come in on this turn.
       const extra = suffix => {
-        const sent = plan.switches[side.foe.id][Number(suffix) - 1];
-        return (sent ? side.foe.pokemon.find(p => p.name === sent.name) : side.foe.active[Number(suffix) - 1])?.getAbility().onDeductPP;
+        const index = Number(suffix) - 1, sent = plan.switches[side.foe.id][index];
+        const target = sent ? side.foe.pokemon.find(p => p.name === sent.name) : side.foe.active[index];
+        return target?.getAbility().onDeductPP;
       };
       const unseen = (!action.target || guess) && options.length > 1, dear = unseen && options.find(s => Number(s) > 0 && extra(s));
       if (dear && extra(options[0])) {
@@ -3799,9 +3801,11 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, sub
 
     if (diff) {
       const describe = (diff, lines) => {
-        // An Encore that ends too late here, like a move still offered where the replay shows a Struggle, has PP left.
+        // A lock ending earlier in the replay can also suggest a
+        // target that cost extra PP. Only a full replay can confirm it.
         const ran = /^\|-end\|(p[12])[a-d]: (.+)\|Encore$/.exec(diff.expected || '');
-        if (state.unspent || ran) diff.unspent = [...state.unspent || [], ...ran ? [`${ran[1]}: ${ran[2]}`] : []];
+        if (state.unspent) diff.unspent = state.unspent;
+        if (ran) diff.unspent = [...(diff.unspent || []), `${ran[1]}: ${ran[2]}`];
         if (state.disabled && !diff.refused) diff.refused = state.disabled.map(p => `${p.side.id}:${slotOf(p.side, p)}`);
         const [, kind, who, hp] = String(diff.actual || '').split('|');
         const over = kind === '-damage' && hp === '0 fnt' && excess.findLast(x => x.who === who);

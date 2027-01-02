@@ -1720,7 +1720,8 @@ function fallen(lines) {
     for (let i = 2; i < lines.length; i++) {
       const holder = /^\|faint\|(.+)$/.exec(lines[i - 1])?.[1];
       if (!holder || lines[i] !== `|-activate|${holder}|move: Destiny Bond`) continue;
-      const since = lines.slice(0, i - 1).findLastIndex(l => /^\|(?:move|turn|switch)\|/.test(l)), [, kind, source] = lines[since].split('|');
+      const since = lines.slice(0, i - 1).findLastIndex(l => /^\|(?:move|turn|switch)\|/.test(l));
+      const [, kind, source] = lines[since]?.split('|') || [];
       const fell = kind === 'move' && source !== holder && lines.slice(since, i - 1).some(l =>
         l.startsWith(`|-damage|${source}|0 fnt`) || l === `|faint|${source}` || /^\|-activate\|[^|]*\|move: Destiny Bond$/.test(l));
       if (fell || lines.includes('|gametype|singles') && lines[i - 2].startsWith('|faint|')) lines = lines.toSpliced(i--, 1);

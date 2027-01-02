@@ -140,8 +140,9 @@ export function chargeWasSilent(lines, date) {
     if (!line.startsWith('|move|') || !/\|\[from\] ?lockedmove/.test(line) || !drawn(lines[i + 1])) return false;
     const [, , who, move] = line.split('|');
     // Its user can change forme on the way (Gulp Missile).
-    const at = lines.lastIndexOf(`|-prepare|${who}|${move}`, i), used = lines.slice(0, Math.max(at, 0)).findLastIndex(l => !l.startsWith('|-formechange|'));
-    return used > 0 && lines[used].startsWith(`|move|${who}|${move}|`);
+    let used = lines.lastIndexOf(`|-prepare|${who}|${move}`, i) - 1;
+    while (lines[used]?.startsWith(`|-formechange|${who}|`)) used--;
+    return lines[used]?.startsWith(`|move|${who}|${move}|`);
   });
 }
 function silentCharge(battle) {
@@ -149,7 +150,11 @@ function silentCharge(battle) {
   battle.attrLastMove = function (...tags) {
     const at = this.lastMoveLine + 1;
     if (tags.includes('[still]') && this.activePokemon?.volatiles.twoturnmove &&
-        drawn(this.log[at]) && this.log.slice(at + 1).some(line => line.startsWith('|-prepare|'))) this.log.splice(at, 1);
+        drawn(this.log[at])) {
+      let next = at + 1;
+      while (this.log[next]?.startsWith('|-formechange|')) next++;
+      if (this.log[next]?.startsWith('|-prepare|')) this.log.splice(at, 1);
+    }
     return attrLastMove.apply(this, tags);
   };
 }
