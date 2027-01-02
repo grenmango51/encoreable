@@ -694,9 +694,35 @@ function moveIn(kn, values, current, stat, value, domains) {
   return best && { spread: best, reach: reachableEVs(kn, values, best, domains) };
 }
 
+// States that no row still to be spent can tell apart are one. Of its profiles, those with the same support on all of
+// these rows are one class, one that a row allows nothing has no part in any vector, and one that allows every EV
+// another does can stand in for it. This counts EV vectors only, never the IVs or natures that witness them.
+function merged(counts, [spent, ...rows]) {
+  const marks = rows.map(row => [...new Set(row)]), any = list => list.reduce((a, b) => a | b, 0n);
+  let classes = [marks.map(any).reduce((a, b) => a & b)].filter(Boolean);
+  for (const mark of marks.flat()) classes = classes.flatMap(span => [span & mark, span & ~mark].filter(Boolean));
+  const labels = classes.map((_, i) => storedBit(i)), named = mask => classes.reduce((all, span, i) => (mask & span ? all | labels[i] : all), 0n);
+  const names = new Map(marks.flat().map(mark => [mark, named(mark)])), sets = [...new Set(names.values())];
+  const covers = labels.map(label => sets.reduce((all, set) => (set & label ? all & set : all), storedBit(labels.length) - 1n) & ~label);
+  const next = new Map(), known = new Map();
+  for (const [mask, ways] of counts) {
+    const all = named(mask), kept = known.get(all) ?? labels.reduce((left, label, i) => (all & label && all & covers[i] ? left & ~label : left), all);
+    known.set(all, kept);
+    const sum = kept && next.get(kept);
+    if (sum) for (let cost = 0; cost < sum.length; cost++) sum[cost] += ways[cost];
+    else if (kept) next.set(kept, ways);
+  }
+  return [next, [spent, ...rows.map(row => row.map(mark => names.get(mark)))]];
+}
+const MANY_STATES = 64;
+
 // Count each EV vector once, even if several natures and IVs permit it.
 // A state is its remaining set of compatible profiles and total cost.
-function evCount(kn, { profiles, masks, link }) {
+import { evCount as evCountOld } from './evs_old.mjs';
+const CK = { n: 0, big: 0, a: 0, b: 0, last: 0, worst: [0, 0], skip: 0 };
+function evCount(kn, d) { const t = performance.now(), r = evCount1(kn, d), t1 = performance.now(); let o = r; if (d.profiles.length < 700 || !kn.ivClasses) o = evCountOld(kn, d); else CK.skip++; const t2 = performance.now(); CK.n++; if (d.profiles.length > 50) CK.big++; CK.a += t1 - t; CK.b += t2 - t1; if (t2 - t1 > CK.worst[1]) CK.worst = [t1 - t, t2 - t1]; if (o !== r) { process.stderr.write(`DIFF ${o} ${r} profiles ${d.profiles.length} ivc ${!!kn.ivClasses}\n`); throw new Error('count differs'); } if (t1 - t > 1000) process.stderr.write(`SLOW ${Math.round(t1 - t)} ms profiles ${d.profiles.length} = ${r}\n`); if (t2 - CK.last > 4000) { CK.last = t2; process.stderr.write(`CK ${JSON.stringify(CK)}\n`); } return r; }
+process.on('exit', () => process.stderr.write(`CK end ${JSON.stringify(CK)}\n`));
+function evCount1(kn, { profiles, masks, link }) {
   const empty = () => new Float64Array(kn.budget + 1);
   // Every EV of a stat added to each state. Consecutive investments
   // that leave a state the same profiles add one sliding window.
@@ -728,6 +754,13 @@ function evCount(kn, { profiles, masks, link }) {
     }
     return next;
   };
+  const spendAll = (counts, rows) => {
+    for (; rows.length; rows = rows.slice(1)) {
+      counts = spend(counts, rows[0], null, rows.length === 1);
+      if (kn.axes && rows.length > 1 && counts.size > MANY_STATES) [counts, rows] = merged(counts, rows);
+    }
+    return counts;
+  };
   let counts = new Map();
   if (link) {
     for (let h = 0; h <= kn.cap; h++) {
@@ -747,7 +780,7 @@ function evCount(kn, { profiles, masks, link }) {
     // to check, any nonempty mask is equivalent to any other.
     const order = STAT_IDS.map(s => ({ row: masks[s], size: kn.ivClasses && new Set(masks[s]).size }));
     if (kn.ivClasses) order.sort((a, b) => a.size - b.size);
-    for (const [i, { row }] of order.entries()) counts = spend(counts, row, null, i === order.length - 1);
+    counts = spendAll(counts, order.map(({ row }) => row));
   } else {
     // Fix the HP investment and spend on every stat whose hits depend
     // on that maximum. Then only the nature and non-HP links matter.
@@ -787,43 +820,10 @@ function evCount(kn, { profiles, masks, link }) {
         else counts.set(key, more);
       }
     }
-    // Spend on the shared inputs first. Among profiles still possible
-    // for the same investments, one which permits every remaining EV
-    // of another can stand in for it. This counts EV vectors only,
-    // never the IVs or natures that witness them.
+    // Spend on the shared inputs first.
     const leaders = new Set(kn.axes.map(a => a.by));
     remaining.sort((a, b) => leaders.has(b) - leaders.has(a));
-    const future = remaining.map(s => masks[s].map(natures));
-    const all = storedBit(spans.length) - 1n;
-    const cover = future.map(row => {
-      const sets = new Set(row);
-      return labels.map(bit => {
-        let covers = all;
-        for (const mask of sets) if (mask & bit) covers &= mask;
-        return covers;
-      });
-    });
-    for (const [k, row] of future.entries()) {
-      // Compare only the unspent stats. For identical sets of
-      // completions keep the lowest numbered profile present.
-      const same = new Map(), shadows = [];
-      for (let i = labels.length - 1; i >= 0; i--) {
-        const covers = cover.slice(k + 1).reduce((a, b) => a & b[i], all);
-        const peers = (same.get(covers) || 0n) | labels[i];
-        same.set(covers, peers);
-        shadows[i] = covers & ~peers;
-      }
-      const cache = new Map();
-      counts = spend(counts, row, mask => {
-        if (k === future.length - 1) return 1n;
-        if (!cache.has(mask)) {
-          let kept = mask;
-          for (let i = 0; i < shadows.length; i++) if (mask & shadows[i]) kept &= ~labels[i];
-          cache.set(mask, kept);
-        }
-        return cache.get(mask);
-      });
-    }
+    counts = spendAll(counts, remaining.map(s => masks[s].map(natures)));
   }
   let total = 0;
   for (const ways of counts.values()) for (const count of ways) total += count;
