@@ -232,7 +232,11 @@ export function heldSearch({ options, slots, training, validator, turns, visible
   const begunAt = (line, before) => {
     const last = starts => visible.slice(0, before).findLastIndex(lines => lines.some(starts));
     // One goes on with a move that it began on the last turn it chose it.
-    if (/^\|move\|.*\[from\] ?lockedmove/.test(line)) return last(other => other.startsWith(line.split('|', 4).join('|')) && !/\[from\]/.test(other));
+    if (/^\|move\|.*\[from\] ?lockedmove/.test(line)) {
+      const prefix = line.split('|', 4).join('|');
+      // A call can store a random target while it charges.
+      return last(other => other.startsWith(prefix + '|') && (!other.includes('[from]') || other.includes('[still]')));
+    }
     // One that it tires of ends with a line that does not name it.
     if (/^\|-start\|[^|]*\|confusion\|\[fatigue\]/.test(line)) return last(other => other.startsWith(`|move|${line.split('|')[2]}|`) && !/\[from\]/.test(other));
     if (!/^\|(?:-(?:weather|fieldend|sideend|end|activate|curestatus)|cant)\|/.test(line)) return -1;

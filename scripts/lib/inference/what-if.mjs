@@ -601,10 +601,17 @@ function distinct(found) {
 
 const who = x => (x.side === undefined ? `${x.value}|${x.nth}` : `${x.side}:${x.i}`), same = (a, b) => a.length === b.length && a.every((x, k) => who(x) === who(b[k]) && x.field === b[k].field && String(x.value) === String(b[k].value) && x.choice === b[k].choice), clash = (a, b) => a.some(x => b.some(y => who(x) === who(y) && x.field === y.field));
 
-// How long something lasts was drawn when it began.
+// How long something lasts or whom it targets can be drawn when it begins.
 const lasting = again => again.dice.filter(die => die.turn < again.last && die.i !== undefined && typeof die.value === 'number').flatMap(({ by: turn, i, key, nth, value, items, step }) => {
   // Champions takes it from a list of lengths, and not one between two.
-  if (items) return items.length <= 8 && items.every(Number.isInteger) ? [...new Map(items.map((length, to) => [length, to]))].filter(([length]) => length !== items[value]).map(([, to]) => ({ step, changes: [{ field: 'die', value: key, nth, to, i, turn, face: to }] })) : [];
+  if (items) {
+    // Champions samples a list of lengths. A called move can instead
+    // sample a target that first appears on the release turn.
+    const targets = /\[from\] ?lockedmove/.test(again.wanted[again.start.at]) && items.every(p => /^p[12]: /.test(p?.fullname));
+    if (items.length > 8 || !targets && !items.every(Number.isInteger)) return [];
+    return [...new Map(items.map((item, to) => [item, to]))].filter(([item]) => item !== items[value])
+      .map(([, to]) => ({ step, changes: [{ field: 'die', value: key, nth, to, i, turn, face: to }] }));
+  }
   const [, low, end] = /\|random\|(\d+)\|(\d*)/.exec(key) || [], [from, to] = end ? [Number(low), Number(end)] : [0, Number(low)];
   return to - from > 1 && to - from <= 8 ? Array.from({ length: to - from }, (_, k) => from + k).filter(face => face !== value).map(face => ({ step, changes: [{ field: 'die', value: key, nth, to: face, i, turn, face }] })) : [];
 }).slice(-24);
