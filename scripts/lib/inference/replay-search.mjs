@@ -7902,6 +7902,30 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const history = linkedHistory(read, moreDonors, diff);
       if (!history) return;
       const { end, lines, partner } = history, { slot } = end, holder = partner?.slot;
+      // A rewritten stat need not change one for one with the
+      // investment. Ask the simulator about intermediate IVs while
+      // the same recovery remains the first disagreement.
+      const gain = end.gains?.read;
+      if (start === best && training.evs && gain?.slot && !gain.slot.pinned && end.kind === '-heal' && end.line === diff.expected) {
+        const { slot: by, stat, species, value } = gain, set = training.settled(start.sets[by.s][by.i]);
+        const original = model.statModify(model.dex.species.get(species).baseStats,
+          { ...set, ivs: { [stat]: set.ivs?.[stat] ?? training.ivCap } }, stat);
+        if (value !== original) {
+          const values = training.ivsOf(set, stat, true);
+          for (let lo = 0, hi = values.length - 1; lo <= hi && !done();) {
+            const mid = (lo + hi) >> 1;
+            const ivs = { ...set.ivs, [stat]: values[mid] };
+            const trial = await test(replace(start.sets, by, { ivs }), start);
+            if (!trial) break;
+            if (reach(trial)) return true;
+            const d = difference(trial), actual = d.actual?.split('|');
+            if (d.expected !== diff.expected || d.turn !== diff.turn || d.index !== diff.index ||
+                actual?.[1] !== '-heal' || actual[2] !== want[2]) break;
+            if (parseInt(actual[3]) < parseInt(want[3])) lo = mid + 1;
+            else hi = mid - 1;
+          }
+        }
+      }
       // The first drain can fit with a healing item only because
       // an earlier hit took too much. Try an item on the defence
       // Showdown read there, then fit both histories as usual.
