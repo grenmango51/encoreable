@@ -24,4 +24,13 @@ export default async ({ played, searchReplay }) => {
   assert.deepEqual(battleLines(game.observed), old);
   const { built } = await searchReplay({ ...game, known: [true, true], maxTrials: 1 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
+  // One whose user changes forme as it charges is announced before that.
+  const dive = format => played(format, [
+    [{ species: 'Cramorant', ability: 'Gulp Missile', moves: ['Dive'] }, { species: 'Amoonguss', ability: 'Regenerator', moves: ['Growth'] }],
+    [{ species: 'Gastrodon', ability: 'Storm Drain', moves: ['Recover', 'Protect'] }, { species: 'Orthworm', ability: 'Earth Eater', moves: ['Iron Defense'] }],
+  ], lead, choices, 0);
+  const diving = battleLines(dive('gen9doublesou').observed), shown = diving.findIndex(line => line === '|-activate|p2a: Gastrodon|ability: Storm Drain');
+  assert(diving[shown + 1].startsWith('|-formechange|'), diving.join('\n'));
+  const earlier = diving.toSpliced(shown, 1), format = formatWhenPlayed('gen9doublesou', ['|t:|1720000000', ...earlier]);
+  assert.deepEqual(battleLines(dive(format).observed), earlier);
 };
