@@ -3521,7 +3521,7 @@ function refuteClosedEquipment({
 }
 
 /** Drops from `survivingItems` and `survivingAbilities` what the replay rules out (`hearing.mjs`). */
-function hearClosedEquipment({ formatid, built, bestSets, observed, channel, known, fielded, survivingItems, survivingAbilities, deadline, eventCapMax }) {
+function hearClosedEquipment({ formatid, built, bestSets, observed, channel, known, fielded, survivingItems, survivingAbilities, deadline, eventCap, eventCapMax = eventCap }) {
   const base = baselineClosedReplay(formatid, built, bestSets, observed, channel, known), from = eventsNow();
   const pids = fielded.map(({ s, i }) => `p${s + 1}:${i}`), setOf = pid => bestSets[Number(pid[1]) - 1][Number(pid.split(':')[1])];
   const lists = new Map(pids.map(pid => [pid, { item: survivingItems.get(pid).map(toID), ability: survivingAbilities.get(pid).map(toID) }]));
@@ -3531,17 +3531,15 @@ function hearClosedEquipment({ formatid, built, bestSets, observed, channel, kno
     patch: (input, patches) => patchInputLogTeams(input, formatid, patches), witnesses: (battle, mon, shown, hurt) => hpBoundaryWitnesses(battle, mon, mon.set, shown, hurt),
     base: (pid, field) => toID(setOf(pid)[field]), quickClaw: [...lists.values()].some(l => l.item.includes('quickclaw')),
   }, lists, { within: () => Date.now() < deadline && eventsNow() - from < eventCapMax });
-  const provedInertItems = new Map(), provedInertAbilities = new Map();
   for (const pid of pids) {
-    for (const [field, surviving, inert] of [['ability', survivingAbilities, provedInertAbilities], ['item', survivingItems, provedInertItems]]) {
+    for (const [field, surviving] of [['ability', survivingAbilities], ['item', survivingItems]]) {
       const kept = surviving.get(pid).filter(v => !heard.out.has(`${pid}|${field}|${toID(v)}`));
-      inert.set(pid, heard.quiet(pid, field));
       if (kept.length) surviving.set(pid, kept);
       count(`heard ${field}s ruled out`, heard.out.size && surviving.get(pid).length ? lists.get(pid)[field].length - surviving.get(pid).length : 0);
     }
     if (globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG) for (const [k, why] of heard.why) if (k.startsWith(`${pid}|`)) globalThis.process.stderr.write(`[heard] ${k} ${setOf(pid).species}: ${heard.out.has(k) ? 'out' : 'kept'}, ${why}\n`);
   }
-  return { base, unprobedItems: new Map(), provedInertItems, provedInertAbilities, refutedPairs: heard.pairs, refutedCount: heard.out.size };
+  return { base, alike: heard.alike, refutedPairs: heard.pairs, refutedCount: heard.out.size };
 }
 
 function propagateClosedItemClause(sets, known, survivingItems, itemClause) {
@@ -3869,7 +3867,7 @@ async function inferClosed(options) {
   };
   if (usage && playback.built.report.complete) admit(currentSets);
   if (trainingFor(formatid).evs) {
-    return inferEVs(options, playback, { candidatesFor, fielded, refute: refuteClosedEquipment, itemClause });
+    return inferEVs(options, playback, { candidatesFor, fielded, refute: hearClosedEquipment, itemClause });
   }
   const { work, lost, limits, absorb } = tally(), blank = blankOf(options);
   // The final pass can stop before the first ambiguous entrance.
@@ -4066,7 +4064,7 @@ async function inferClosed(options) {
     propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
 
     options.onProgress?.('closed sheet: trying each unseen item and ability');
-    const { base: refBase, unprobedItems, provedInertItems, provedInertAbilities, refutedPairs, refutedCount } = hearClosedEquipment({
+    const { base: refBase, alike, refutedPairs, refutedCount } = hearClosedEquipment({
       formatid, dex, built: built, bestSets, observed, channel, known, fielded, survivingItems, survivingAbilities, itemClause, deadline,
       eventCap: stage2aEventCap,
       eventCapMax: stage2aEventCapMax,
@@ -4244,8 +4242,6 @@ async function inferClosed(options) {
       const abilities = survivingAbilities.get(pid) || [bestSets[s][i].ability || ''];
       const baseItem = bestSets[s][i].item || '';
       const baseAbil = bestSets[s][i].ability || '';
-      const inertI = provedInertItems.get(pid) || new Set();
-      const inertA = provedInertAbilities.get(pid) || new Set();
       const rPairs = refutedPairs.get(pid) || new Set();
 
       // With neither side known, a long item list rarely fits in the class
@@ -4256,44 +4252,14 @@ async function inferClosed(options) {
       }
       if (items.length <= 1 && abilities.length <= 1) return { pid, items, abilities, trivial: true };
 
-      // Collapse ONLY equipment proved inert on the full replay into one inert class,
-      // and mechanically identical bearing items (not asked by ID) into one class;
-      // any distinct or untested item/ability stays separate so budget cuts stay 100% sound.
-      const inertItems = items.filter(it => it && inertI.has(toID(it)));
-      const bearingItems = items.filter(it => !it || !inertI.has(toID(it)));
-      const itemEquiv = itemEquivMap(dex);
-      const lookedPid = refBase.lookedByPid.get(pid);
-      const wildItemPid = Boolean(lookedPid?.has('#item:*'));
+      // Values that did the same in every play they were heard in are one to whatever reads the battle.
       const teamHeld = new Set(bestSets[s].filter((_, ti) => ti !== i).map(set => toID(set.item)).filter(Boolean));
-      const bearingItemGroups = [];
-      const equivBuckets = new Map();
-      for (const it of bearingItems) {
-        const id = toID(it);
-        const eq = id && !wildItemPid && !lookedPid?.has(`#item:${id}`) ? itemEquiv.get(id) : undefined;
-        if (eq !== undefined) {
-          // Only collapse peers that share the exact same Stage 2A pair refutations.
-          const pairSig = abilities.map(a => (rPairs.has(`${id}|${toID(a)}`) ? '0' : '1')).join('');
-          const bKey = `${eq}|${pairSig}`;
-          let bucket = equivBuckets.get(bKey);
-          if (!bucket) { bucket = []; equivBuckets.set(bKey, bucket); bearingItemGroups.push(bucket); }
-          bucket.push(it);
-        } else {
-          bearingItemGroups.push([it]);
-        }
-      }
-      const itemGroups = [
-        ...(inertItems.length ? [{ list: inertItems, rep: inertItems.find(x => toID(x) === toID(baseItem)) ?? inertItems[0] }] : []),
-        ...bearingItemGroups.map(list => ({
-          list,
-          rep: list.find(x => toID(x) === toID(baseItem)) ?? list.find(x => !teamHeld.has(toID(x))) ?? list[0],
-        })),
-      ];
-      const inertAbils = abilities.filter(a => a && inertA.has(toID(a)));
-      const bearingAbils = abilities.filter(a => !a || !inertA.has(toID(a)));
-      const abilGroups = [
-        ...(inertAbils.length ? [{ list: inertAbils, rep: inertAbils.find(x => toID(x) === toID(baseAbil)) ?? inertAbils[0] }] : []),
-        ...bearingAbils.map(a => ({ list: [a], rep: a })),
-      ];
+      const grouped = (field, values, base) => {
+        const groups = new Map();
+        for (const v of values) { const key = alike(pid, field, toID(v)); if (!groups.has(key)) groups.set(key, []); groups.get(key).push(v); }
+        return [...groups.values()].map(list => ({ list, rep: list.find(x => toID(x) === toID(base)) ?? list.find(x => x && !teamHeld.has(toID(x))) ?? list[0] }));
+      };
+      const itemGroups = grouped('item', items, baseItem), abilGroups = grouped('ability', abilities, baseAbil);
 
       const rawClasses = [];
       for (const ig of itemGroups) {
@@ -4311,24 +4277,14 @@ async function inferClosed(options) {
       const own = c => c.items.some(it => toID(it) === toID(baseItem)) && c.abilities.some(a => toID(a) === toID(baseAbil));
       rawClasses.sort((a, b) => Number(own(b)) - Number(own(a)));
       if (rawClasses.length > MAX_EQUIP_CLASSES) {
-        // Read groups the first pass covered, including inert items
-        // and the rebuild's own group, before spending a teammate's
-        // budget on unprobed items. Keep the latter wide by ability.
-        const skipped = unprobedItems.get(pid);
-        const tail = [];
-        const room = MAX_EQUIP_CLASSES - abilities.length;
-        const groups = rawClasses.splice(0);
-        for (const group of groups) {
-          if (rawClasses.length < room && !group.items.some(it => skipped?.has(toID(it)))) rawClasses.push(group);
-          else tail.push(group);
-        }
+        const tail = rawClasses.splice(MAX_EQUIP_CLASSES - abilities.length);
         for (const ability of abilities) {
           const rest = tail.filter(c => c.abilities.includes(ability)).flatMap(c => c.items);
           if (rest.length) rawClasses.push({ items: rest, abilities: [ability], unread: true });
         }
         count('closed 2B classes grouped at the limit', tail.length);
       }
-      return { pid, items, abilities, baseItem, baseAbil, inertItems, inertAbils, rawClasses };
+      return { pid, items, abilities, baseItem, baseAbil, rawClasses };
     };
     const partitions = fielded.map(({ s, i }) => partitionOf(s, i));
     // Stage 2B's budget grows with its question: the classes to read, each
@@ -4357,7 +4313,7 @@ async function inferClosed(options) {
 
     const queued = [];
     for (const [k, { s, i }] of fielded.entries()) {
-      const { pid, items, abilities, baseItem, baseAbil, inertItems, inertAbils, rawClasses, trivial } = partitions[k];
+      const { pid, items, abilities, baseItem, baseAbil, rawClasses, trivial } = partitions[k];
       if (trivial) {
         equipClasses.set(pid, [{
           items: [...items], abilities: [...abilities], knowledge: cloneOneKn(prunedBaseKn.get(pid)),
@@ -4367,7 +4323,7 @@ async function inferClosed(options) {
       }
 
       if (globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG) {
-        process.stderr.write(`[closed 2B] ${pid} items ${items.length} (inert ${inertItems.length}) abilities ${abilities.length} (inert ${inertAbils.length}): ${rawClasses.length} classes, stage events left ${stage2EventDeadline - readingEvents()}\n`);
+        process.stderr.write(`[closed 2B] ${pid} items ${items.length} abilities ${abilities.length}: ${rawClasses.length} classes, stage events left ${stage2EventDeadline - readingEvents()}\n`);
       }
       if (rawClasses.length <= 1 || !withinStage2()) {
         // Still apply single-class exact knowledge when all surviving equipment is inert (1 class)!

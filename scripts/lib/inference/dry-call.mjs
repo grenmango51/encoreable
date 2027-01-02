@@ -1,7 +1,7 @@
 /**
  * What one of Showdown's functions would do, without it happening. It runs on proxies of the battle: a read goes
  * to the battle, and the first write to an object makes a copy of it that lasts for the call, so the function goes
- * on as if its writes had happened. A call ends at the first line it shows or the first die it throws.
+ * on as if its writes had happened. A call ends at the first die it throws whose face it is not given.
  */
 class Stop extends Error {}
 
@@ -16,7 +16,7 @@ const MOVES = new Set(['moveSlots', 'baseMoveSlots']);
 // What Showdown sets for the length of an event and puts back, and its count of effects started.
 const PASSING = new Set(['event', 'effect', 'effectState', 'eventDepth', 'effectOrder', 'log', 'lastMoveLine']);
 
-const brief = (v) => {
+export const brief = (v) => {
   v = raw(v);
   if (typeof v === 'function') return 'function';
   if (v === null || typeof v !== 'object') return String(v);
@@ -30,7 +30,8 @@ const brief = (v) => {
  *   fn, on, args, effect, state, event  the function, its `this`, and what Showdown sets around it
  *   gear   [[mon, 'item' | 'ability', id, state]], what Pokemon hold in the call in place of what they do
  *   health Map(mon -> [maxhp, hp]), faces [value, ...] of the dice thrown
- * and gives `{ shows, edits, ret, times, changes, asks: { die, health, gear, unsure } }`.
+ * and gives `{ shows, lines, cut, edits, ret, times, changes, asks: { die, health, gear, unsure } }`: the first line
+ * a viewer sees and all of them, `cut` where it stopped after one.
  */
 export function dryCalls(battle, { hidden, shows }) {
   const proxies = new WeakMap();
@@ -55,11 +56,12 @@ export function dryCalls(battle, { hidden, shows }) {
   const inner = (t, v) => { if (v !== null && typeof v === 'object' && now.old.has(t)) now.old.add(raw(v)); return wrap(v); };
   const printed = (from) => {
     const lines = at(battle.log).slice(from);
-    if (lines.length && shows(lines).length) { now.out.shows = shows(lines)[0]; throw new Stop(); }
+    if (lines.length) now.out.lines.push(...shows(lines));
+    now.out.shows = now.out.lines[0] ?? null;
   };
   const die = k => (...args) => {
     const face = now.faces[now.thrown++];
-    if (face === undefined || k === 'shuffle') { now.out.asks.die = { kind: k, args: args.map(raw) }; throw new Stop(); }
+    if (face === undefined || k === 'shuffle') { if (now.out.shows) now.out.cut = true; else now.out.asks.die = { kind: k, args: args.map(raw) }; throw new Stop(); }
     return k === 'sample' ? args[0][face] : face;
   };
   const object = {
@@ -115,7 +117,7 @@ export function dryCalls(battle, { hidden, shows }) {
   };
   const call = ({ fn, on = battle, args, effect, state = {}, event, gear = [], health = null, faces = [], self = null }) => {
     const before = now, asks = { die: null, health: new Set(), gear: new Map(), unsure: null };
-    const out = { shows: null, edits: false, ret: undefined, times: 1, changes: [], asks, failed: null };
+    const out = { shows: null, lines: [], cut: false, edits: false, ret: undefined, times: 1, changes: [], asks, failed: null };
     now = { copies: new Map(), old: new WeakSet([battle, ...args.map(raw).filter(x => x && typeof x === 'object')]), own: state, out, health, faces, thrown: 0, self, held: new Map(), event };
     if (raw(on) !== battle) now.old.add(raw(on));
     calls.inside++;
@@ -140,7 +142,7 @@ export function dryCalls(battle, { hidden, shows }) {
       out.edits = Boolean(log) && battle.log.some((line, i) => log[i] !== line);
       if (event) out.times = at(event).modifier ?? 1;
     } catch (e) {
-      if (!(e instanceof Stop)) out.failed = e;
+      if (!(e instanceof Stop)) { if (out.shows) out.cut = true; else out.failed = e; }
     } finally { calls.inside--; now = before; }
     return out;
   };
@@ -161,6 +163,6 @@ export function dryCalls(battle, { hidden, shows }) {
 /** Whether two dry calls came to the same, but for numbers: another stat or roll can make up for one. */
 export function sameEnd(a, b) {
   const num = x => x === undefined || x === true || typeof raw(x) === 'number' && raw(x) !== 0;
-  return !a.failed && !b.failed && a.shows === b.shows && a.edits === b.edits && !a.asks.die && !b.asks.die && `${a.changes}` === `${b.changes}`
+  return !a.failed && !b.failed && `${a.lines}` === `${b.lines}` && a.cut === b.cut && a.edits === b.edits && !a.asks.die && !b.asks.die && `${a.changes}` === `${b.changes}`
     && (num(a.ret) && num(b.ret) || brief(a.ret) === brief(b.ret));
 }

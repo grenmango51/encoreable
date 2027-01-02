@@ -15,13 +15,18 @@ import { createRequire } from 'module';
 import { install } from '../rng-control.mjs';
 import { rosterIndexOf } from './equipment.mjs';
 import { count, eventsNow } from './census.mjs';
-import { dryCalls, raw, sameEnd } from './dry-call.mjs';
+import { brief, dryCalls, raw, sameEnd } from './dry-call.mjs';
 const { Battle, BattleStream, Pokemon, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
 const FIELDS = ['item', 'ability'];
-const NOTHING = { shows: null, edits: false, ret: undefined, times: 1, changes: [], asks: { die: null, health: new Set(), gear: new Map(), unsure: null }, failed: null };
+const NOTHING = { shows: null, lines: [], cut: false, edits: false, ret: undefined, times: 1, changes: [], asks: { die: null, health: new Set(), gear: new Map(), unsure: null }, failed: null };
 // Showdown's own methods that read equipment to answer one question: what counts is the answer.
 const ANSWERS = { pokemon: ['isGrounded', 'ignoringAbility', 'ignoringItem', 'effectiveWeather'], field: ['suppressingWeather'], battle: ['suppressingAbility'] };
+// What Showdown reads equipment for to keep its own books or to offer choices. A choice made is heard by itself.
+const BOOKS = new Set(['endTurn', 'getSwitchRequestData', 'canZMove', 'canMegaEvo', 'runMegaEvo', 'switchIn', 'faintMessages', 'resolveFaints', 'eatItem', 'useItem', 'takeItem', 'setItem', 'setAbility']);
+/** What a call came to, numbers and all. */
+const sense = x => `${x.times}|${brief(x.ret)}|${x.changes}|${x.lines}|${x.edits}`;
+const SILENCE = sense(NOTHING);
 const memo = (make) => { const kept = new WeakMap(); return (fn) => { if (!kept.has(fn)) kept.set(fn, make(String(fn))); return kept.get(fn); }; };
 /** Which equipment can change what a function says: the names its source mentions, and the traits it reads. */
 const mentions = memo((src) => {
@@ -54,6 +59,7 @@ function play(ctx, { patches = [], from = null, fork = null, parent = null, live
   const replaced = new Set(patches.flatMap(([s, i, patch]) => Object.keys(patch).map(f => `p${s + 1}:${i}|${f}`)));
   let battle = null, dry = null, clock = from?.clock ?? 0, seen = from?.log.length ?? 0, quiet = 0, covered = null, inDamage = null, rolling = 0;
   const dice = from ? parent.dice.slice(0, from.dice) : [], lineAt = from?.lineAt.slice() ?? [];
+  let asked = 0;
   const reads = [], hpSets = [], settled = new Map(), snaps = [], slots = new Map(), pidOf = new WeakMap(), hurt = new Set(from?.hurt);
   const silently = (fn) => { quiet++; try { return fn(); } finally { quiet--; } };
   const tick = () => {
@@ -69,6 +75,7 @@ function play(ctx, { patches = [], from = null, fork = null, parent = null, live
   const settle = (slot, field, id, kind, why) => {
     const key = `${slot.pid}|${field}|${id}`;
     if (!settled.has(key)) settled.set(key, { kind, why, at: tick(), turn: battle.turn });
+    if (kind === 'apart') slot.apart[field].add(id);
     slot[field].delete(id);
   };
   const inReplay = line => (ctx.turns[battle.turn] || []).some(l => ctx.alike(l, line));
@@ -84,7 +91,7 @@ function play(ctx, { patches = [], from = null, fork = null, parent = null, live
     || (n[0] === '#' ? n.slice(1).split(',').includes(id) : battle.getCallback(mon, effectOf(field, id), n) !== undefined)));
   /** What `mon` may hold for a dry call that asked for `names`: all with an answer, and one without. */
   const gearOf = (mon, field, names) => {
-    const all = [mon[field], ...slots.get(mon)?.[field].keys() ?? []], says = new Set(answering(mon, field, names, all));
+    const slot = slots.get(mon), all = [mon[field], ...slot ? [...slot[field].keys(), ...slot.apart[field]] : []], says = new Set(answering(mon, field, names, all));
     const none = says.has(mon[field]) ? all.find(id => !says.has(id)) : undefined;
     return [...new Set([mon[field], ...says, ...none === undefined ? [] : [none]])];
   };
@@ -138,24 +145,43 @@ function play(ctx, { patches = [], from = null, fork = null, parent = null, live
     state: q.state ? { ...q.state } : t.state, args: typeof q.args[0] === 'number' && t.relay !== undefined ? [t.relay, ...q.args.slice(1)] : q.args,
     gear: [[slot.mon, field, id, t.state], ...t.gear],
   });
-  /** One question to `ids`: `fnOf(id)` is what a value has to say to it, undefined for nothing. */
+  /** Whether a call that did nothing at this world's HP would change something unseen at another the replay allows. */
+  const elsewhere = (a, now, x) => {
+    if (x.asks.unsure || x.asks.die || x.cut) return true;
+    const other = y => !y.shows && sense(y) !== sense(x);
+    for (const [mon, by] of x.asks.gear) {
+      for (const f of FIELDS) if (by[f].size && gearOf(mon, f, by[f]).some(id => id !== mon[f] && other(a({ ...now, gear: [[mon, f, id]] })))) return true;
+    }
+    return [...x.asks.health].some(mon => hurt.has(pidOf.get(mon)) && (healthOf(mon) ?? [[1, 1]])
+      .some(w => other(a({ ...now, health: new Map([...x.asks.health].map(m => [m, m === mon ? w : [m.maxhp, m.hp]])) }))));
+  };
+  /**
+   * What a value did in this play, question by question: two that did the same are one to whoever reads the battle.
+   * One that could do something else at a figure nobody knows is like no other.
+   */
+  const mark = (slot, field, id, text) => slot.trail[field].set(id, `${slot.trail[field].get(id) ?? ''};${text}`);
+  /**
+   * One question to `ids`: `fnOf(id)` is what a value has to say to it, undefined for nothing. `q.no` numbers the
+   * question, `q.rest` is what those nobody asks would do, and `q.real` marks the call the world's own value is in.
+   */
   const hear = (slot, field, name, ids, fnOf, q) => silently(() => {
     const own = slot.mon[field], relay = typeof q.args[0] === 'number' ? q.args[0] : undefined;
     const stateOf = id => ({ ...id === own ? slot.mon[`${field}State`] : slot[field].get(id) });
     const call = id => { const fn = fnOf(id); return fn === undefined ? () => NOTHING : t => callOf(slot, field, id, fn, q)({ state: stateOf(id), ...t }); };
     const world = call(own), now = { health: null, gear: [], faces: [], relay };
     let here = glance ? null : world(now), silent;
-    if (here && here !== NOTHING) (sameEnd(here, NOTHING) ? here.times !== 1 || here.ret !== undefined ? slot.numbers : null : slot.acts)?.[field].add(own);
+    const rest = q.rest === undefined ? SILENCE : q.rest === 'here' ? here && sense(here) : null;
+    const tell = (id, a, x) => { if (sense(x) !== rest) mark(slot, field, id, `${q.no}${name}${sense(x)}`); if (elsewhere(a, now, x)) mark(slot, field, id, `?${id}`); };
+    if (here && q.real) tell(own, world, here);
     for (const id of glance && dice.length <= fork.ord ? [] : ids) {
       if (id === own || !slot[field].has(id)) continue;
       const state = stateOf(id), a = call(id), x = a({ ...now, state });
       here ??= world(now);
       if (sameEnd(x, here)) {
         slot[field].set(id, state);
-        if (x.times !== here.times || x.ret !== here.ret) slot.numbers[field].add(id);
+        if (!glance) tell(id, a, x);
         continue;
       }
-      slot.acts[field].add(id);
       // At a glance, all that matters is whether it could do something else unseen.
       if (glance && x.shows && !inReplay(x.shows)) { slot[field].delete(id); continue; }
       // Everyone with nothing to say to this fares alike.
@@ -176,7 +202,7 @@ function play(ctx, { patches = [], from = null, fork = null, parent = null, live
     Object.defineProperty(mon, 'hp', { configurable: true, enumerable: true, get: () => hp, set(v) { if (!quiet) { if (v < hp) hurt.add(pid); hpSets.push(tick()); } hp = v; } });
     if (!lists) return;
     const sets = () => ({ item: new Set(), ability: new Set() });
-    const slot = { pid, mon, item: new Map(), ability: new Map(), numbers: sets(), acts: sets(), unread: sets(), says: { item: new Map(), ability: new Map() } };
+    const slot = { pid, mon, item: new Map(), ability: new Map(), apart: sets(), trail: { item: new Map(), ability: new Map() }, says: { item: new Map(), ability: new Map() } };
     slots.set(mon, slot);
     for (const field of FIELDS) {
       for (const id of lists[field]) slot[field].set(id, { ...from?.states.get(`${pid}|${field}|${id}`), id, target: mon });
@@ -186,7 +212,7 @@ function play(ctx, { patches = [], from = null, fork = null, parent = null, live
         get() {
           if (!quiet && !dry.inside && !covered?.(mon, field, '#*')) {
             const by = new Error().stack.split('\n').slice(2, 6).map(l => /at (?:\w+\.)?([\w<>]+)/.exec(l)?.[1]).find(x => x !== 'getItem' && x !== 'getAbility' && x !== 'get');
-            slot.unread[field].add(by); count(`hearing ${field} read by ${by}`);
+            if (!BOOKS.has(by)) { count(`hearing ${field} read by ${by}`); for (const id of [cur, ...slot[field].keys()]) mark(slot, field, id, `?${id}`); }
           }
           return cur;
         },
@@ -207,7 +233,6 @@ function play(ctx, { patches = [], from = null, fork = null, parent = null, live
         if (quiet || !ids.length || covered?.(mon, field, `#${ids}`) || !yes && !ids.some(id => slot[field].has(id)) || silently(() => mon[ignoring]())) return yes;
         for (const id of [...slot[field].keys()]) {
           if (ids.includes(id) === yes) continue;
-          slot.acts[field].add(id);
           settle(slot, field, id, 'apart', `named by ${ids.slice(0, 2)}`);
         }
         return yes;
@@ -230,13 +255,13 @@ function play(ctx, { patches = [], from = null, fork = null, parent = null, live
     if (typeof was !== 'function') return;
     on[method] = function (...args) {
       if (dry.inside || quiet) return was.apply(this, args);
-      const r = silently(() => was.apply(this, args));
+      const r = silently(() => was.apply(this, args)), no = ++asked;
       for (const slot of slots.values()) {
         for (const field of FIELDS) {
           const key = `${slot.pid}|${field}`;
           if (!able.has(key)) able.set(key, silently(() => [slot.mon[field], ...slot[field].keys()].filter(id => mentions(was)(field, effectOf(field, id)))));
-          const ids = able.get(key);
-          if (ids.length) hear(slot, field, method, silently(() => ids.includes(slot.mon[field])) ? [...slot[field].keys()] : ids, () => was, { on, args, effect: null });
+          const ids = able.get(key), own = silently(() => ids.includes(slot.mon[field]));
+          if (ids.length) hear(slot, field, method, own ? [...slot[field].keys()] : ids, () => was, { on, args, effect: null, no, rest: own ? null : 'here', real: own });
         }
       }
       return r;
@@ -244,19 +269,27 @@ function play(ctx, { patches = [], from = null, fork = null, parent = null, live
   };
   /** Somebody else's handler that looks at a candidate's slot is run dry for each value it could find there. */
   const reheard = (name, fn, of) => function (...args) {
-    const q = { args, effect: this.effect, state: this.effectState, event: this.event }, look = silently(() => dry.call({ ...q, fn, state: { ...q.state }, event: { ...q.event } }));
+    const q = { args, effect: this.effect, state: this.effectState, event: this.event, no: ++asked }, look = silently(() => dry.call({ ...q, fn, state: { ...q.state }, event: { ...q.event } }));
     for (const [mon, by] of look.asks.gear) {
       const slot = slots.get(mon);
       for (const field of FIELDS) {
         if (!slot || !by[field].size) continue;
-        const ids = [...slot[field].keys()];
-        hear(slot, field, `${name} of ${of.id}`, silently(() => answering(mon, field, by[field], [mon[field]]).length ? ids : answering(mon, field, by[field], ids)), () => fn, q);
+        const ids = [...slot[field].keys()], own = silently(() => answering(mon, field, by[field], [mon[field]]).length > 0);
+        hear(slot, field, `${name} of ${of.id}`, own ? ids : silently(() => answering(mon, field, by[field], ids)), () => fn, { ...q, rest: own ? null : 'here', real: own });
       }
     }
-    // What it looks for after its first line was not seen in the dry call.
+    // What it looks for after a die was not seen in the dry call.
     const was = covered;
     covered = (mon, field, word) => look.asks.gear.get(mon)?.[field].has(word) || was?.(mon, field, word);
     try { return fn.apply(this, args); } finally { covered = was; }
+  };
+  /** Runs `go` with the move's function `name` heard, and the move as it was afterwards. */
+  const lent = (move, name, go) => {
+    const fn = move?.[name];
+    if (dry.inside || typeof fn !== 'function' || !readsGear(fn) || Object.isFrozen(move)) return go();
+    const own = Object.hasOwn(move, name);
+    move[name] = reheard(name, fn, move);
+    try { return go(); } finally { if (own) move[name] = fn; else delete move[name]; }
   };
   const hook = () => {
     battle = stream.battle;
@@ -278,8 +311,14 @@ function play(ctx, { patches = [], from = null, fork = null, parent = null, live
       },
     };
     st.trace = { push(row) { dice.push({ ...next ?? { ord: dice.length, size: 0, off: 0, n: null, at: tick(), key: '' }, value: row.value }); next = null; } };
-    const { getDamage } = battle.actions, { randomizer, singleEvent, findPokemonEventHandlers, speedSort } = battle;
-    battle.actions.getDamage = function (source, target, ...rest) { const was = inDamage; inDamage = target; try { return getDamage.call(this, source, target, ...rest); } finally { inDamage = was; } };
+    const { getDamage } = battle.actions, { randomizer, singleEvent, runEvent, findPokemonEventHandlers, speedSort } = battle;
+    battle.actions.getDamage = function (source, target, move, ...rest) {
+      const was = inDamage;
+      inDamage = target;
+      try { return lent(move, 'basePowerCallback', () => getDamage.call(this, source, target, move, ...rest)); } finally { inDamage = was; }
+    };
+    // A move's own handlers are in no list: they come straight off the move.
+    battle.runEvent = function (...args) { return args[5] ? lent(args[3], `on${args[0]}`, () => runEvent.apply(this, args)) : runEvent.apply(this, args); };
     battle.randomizer = function (...args) { rolling++; try { return randomizer.apply(this, args); } finally { rolling--; } };
     for (const name of ['attrLastMove', 'retargetLastMove']) {
       const was = battle[name];
@@ -307,13 +346,14 @@ function play(ctx, { patches = [], from = null, fork = null, parent = null, live
           else if (typeof h.callback === 'function' && readsGear(h.callback)) h.callback = reheard(name, h.callback, h.effect);
         }
         if (!slot) return list;
+        const no = ++asked;
         for (const field of FIELDS) {
           const known = slot.says[field], says = known.get(name) ?? known.set(name, new Map([...new Set([...slot[field].keys(), mon[field], ctx.base(slot.pid, field)])]
             .map(id => [id, this.getCallback(mon, effectOf(field, id), name)]).filter(([, fn]) => fn !== undefined))).get(name);
           if (!says.size) continue;
           const callback = id => says.get(id), ids = [...slot[field].keys()].filter(id => id !== mon[field]);
           const standIn = (id, fn) => list.push(Object.assign(this.resolvePriority({ effect: effectOf(field, id), callback: fn, state: { effectOrder: mon[`${field}State`].effectOrder }, end: null, effectHolder: mon }, name), { asked: true }));
-          for (const id of ids) if (callback(id) !== undefined) standIn(id, function (...args) { hear(slot, field, name, [id], callback, { args, event: this.event }); });
+          for (const id of ids) if (callback(id) !== undefined) standIn(id, function (...args) { hear(slot, field, name, [id], callback, { args, event: this.event, no }); });
           const real = own.get(field), fn = real?.callback, mute = replaced.has(`${slot.pid}|${field}`), base = mute ? ctx.base(slot.pid, field) : null;
           // In a play of its own a value's numbers are left out and the rebuild's kept: the HP stays the replay's.
           if (mute && callback(base) !== undefined) {
@@ -321,7 +361,7 @@ function play(ctx, { patches = [], from = null, fork = null, parent = null, live
           }
           if (fn === undefined) continue;
           real.callback = function (...args) {
-            const q = { args, event: this.event };
+            const q = { args, event: this.event, no, real: true };
             hear(slot, field, name, ids.filter(id => callback(id) === undefined), callback, q);
             return mute && onlyNumbers(slot, field, real.effect.id, fn, q) ? undefined : typeof fn === 'function' ? fn.apply(this, args) : fn;
           };
@@ -341,11 +381,12 @@ function play(ctx, { patches = [], from = null, fork = null, parent = null, live
       const slot = slots.get(target), callback = effect[`on${eventid}`], field = effect.effectType === 'Item' ? 'item' : effect.effectType === 'Ability' ? 'ability' : null;
       if (dry.inside || custom) return singleEvent.call(this, eventid, effect, state, target, source, sourceEffect, relayVar, custom);
       if (slot && field && state === slot.mon[`${field}State`]) {
-        const answer = id => effectOf(field, id)[`on${eventid}`];
+        const answer = id => effectOf(field, id)[`on${eventid}`], no = ++asked;
         for (const id of eventid === 'TakeItem' ? [] : [...slot[field].keys()]) {
           if (id === effect.id || answer(id) === undefined && callback === undefined) continue;
-          singleEvent.call(this, eventid, effectOf(field, id), { effectOrder: state.effectOrder }, target, source, sourceEffect, relayVar, function (...args) { hear(slot, field, `on${eventid}`, [id], answer, { args, event: this.event }); });
+          singleEvent.call(this, eventid, effectOf(field, id), { effectOrder: state.effectOrder }, target, source, sourceEffect, relayVar, function (...args) { hear(slot, field, `on${eventid}`, [id], answer, { args, event: this.event, no }); });
         }
+        if (callback !== undefined && eventid !== 'TakeItem') mark(slot, field, effect.id, `${no}on${eventid} its own`);
       } else if (typeof callback === 'function' && readsGear(callback)) custom = reheard(`on${eventid}`, callback, effect);
       return singleEvent.call(this, eventid, effect, state, target, source, sourceEffect, relayVar, custom);
     };
@@ -452,22 +493,24 @@ function ending(ctx, w, since, tie = false) {
  * What the replay rules out of `lists`, Map(pid -> { item: [id], ability: [id] }):
  *   out     Map(`pid|field|id` -> why)
  *   pairs   Map(pid -> Set(`item|ability`)), an item that goes beside one ability and stays beside another
- *   root    the play of the rebuild, with what each value did in it
+ *   root    the play of the rebuild
+ *   alike   (pid, field, id) -> the same text for values that did the same wherever they were heard
  */
 export function hearEquipment(ctx, lists, { within = () => true } = {}) {
-  const out = new Map(), pairs = new Map(), why = new Map(), gone = new Set(), worlds = new Map(), started = eventsNow(), live = lists;
+  const out = new Map(), pairs = new Map(), why = new Map(), started = eventsNow(), live = lists;
   const note = (k, n = 1) => count(`hearing ${k}`, n);
-  const root = play(ctx, { live, keep: true });
-  /** What did nothing in any world it may be in: it plays as every other value that does nothing. */
-  const quiet = (pid, field) => {
-    if (root.failed || root.at < ctx.trusted) return new Set();
-    const plays = [root, ...[...worlds].filter(([k]) => field === 'item' && k.startsWith(`${pid}|ability|`) && !gone.has(k)).map(([, w]) => w)];
-    return new Set(lists.get(pid)[field].filter(id => id && plays.every((w) => {
-      const slot = !w.failed && [...w.slots.values()].find(x => x.pid === pid);
-      return slot && !slot.acts[field].has(id) && !slot.numbers[field].has(id) && !w.settled.has(`${pid}|${field}|${id}`);
-    })));
+  const root = play(ctx, { live, keep: true }), stages = new Map();
+  const trail = (w, pid, field, id) => [...w.slots.values()].find(x => x.pid === pid)?.trail[field].get(id) ?? '';
+  const alike = (pid, field, id) => {
+    if (!stages.size) return id;
+    const heard = field === 'ability' ? [root.sorted] : [...new Set(stages.get(pid).values())];
+    return heard.map((x) => {
+      const key = `${pid}|${field}|${id}`, home = x?.homes.get(key);
+      if (!x || !home && x.w.settled.has(key) || home?.failed) return id;
+      return `${trail(x.w, pid, field, id)}${home ? `>${home.no}${trail(home, pid, field, id)}` : ''}`;
+    }).join(' / ');
   };
-  const give = () => { note('events', eventsNow() - started); return { out, pairs, root, why, quiet }; };
+  const give = () => { note('events', eventsNow() - started); return { out, pairs, root, why, alike }; };
   if (root.failed || root.at < ctx.trusted) { note('the rebuild played otherwise'); return give(); }
 
   // ---- the other faces of a world's dice
@@ -552,49 +595,67 @@ export function hearEquipment(ctx, lists, { within = () => true } = {}) {
   };
 
   // ---- verdicts
-  const keysOf = (pid, field) => lists.get(pid)[field].map(id => `${pid}|${field}|${id}`);
-  const went = new Map();
-  for (const [k, x] of root.settled) { why.set(k, `${x.why} (turn ${x.turn})`); if (x.kind === 'out') went.set(k, x.at); }
-  for (const k of hold(root, went).keys()) gone.add(k);
-  for (const k of went.keys()) if (!gone.has(k)) why.set(k, `${why.get(k)}, but for a die`);
-  // Values that part from the rebuild, each in a play of its own, and whoever goes the same way with it.
-  for (const pid of lists.keys()) {
-    for (const field of ['ability', 'item']) {
-      const apart = new Set(keysOf(pid, field).filter(k => root.settled.get(k)?.kind === 'apart'));
-      for (const key of apart) {
-        if (!within()) break;
-        const id = key.split('|')[2];
-        note('worlds of one value');
-        // Asked there: who may go the same way, where the rebuild's own value parts, and the items beside an ability.
-        const some = { item: [], ability: [], ...field === 'ability' && { item: lists.get(pid).item }, [field]: [...[...apart].map(k => k.split('|')[2]), ctx.base(pid, field)] };
-        const w = play(ctx, { patches: [[Number(pid[1]) - 1, Number(pid.split(':')[1]), { [field]: id }]], parent: root, live: new Map([[pid, some]]), keep: true });
-        // The rebuild's own value is asked there too: it parts where this one begins to matter.
-        const parted = w.settled?.get(`${pid}|${field}|${ctx.base(pid, field)}`)?.at ?? 1, e = ending(ctx, w, parted - 1);
-        w.parted = parted;
-        let end = e.kind === 'never' ? e.at : 0;
-        if (e.kind === 'refused') {
-          // The player went on to make a choice this value forbids.
-          const mon = w.monOf(pid), chose = ctx.choices.get(pid)?.get(w.refused), name = (field === 'item' ? w.battle.dex.items : w.battle.dex.abilities).get(id).name;
-          if (mon.moveSlots.some(m => chose?.has(m.id) && m.disabled && (m.disabledSource === name || mon.volatiles[toID(m.disabledSource)]?.sourceEffect?.id === id))) end = w.clock;
+  let plays = 0;
+  /** Sorts what `w` was asked of `pid`: who goes (`gone`), and the play in which each other that parts goes on (`homes`). */
+  const sort = (w, pids, fields, patches = []) => {
+    const gone = new Set(), homes = new Map(), went = new Map(), told = new Map(), first = w === root;
+    const ours = ([k]) => pids.includes(k.split('|')[0]) && fields.includes(k.split('|')[1]);
+    for (const [k, x] of [...w.settled].filter(ours)) { told.set(k, `${x.why} (turn ${x.turn})`); if (x.kind === 'out') went.set(k, x.at); }
+    for (const k of hold(w, went).keys()) gone.add(k);
+    for (const k of went.keys()) if (!gone.has(k)) told.set(k, `${told.get(k)}, but for a die`);
+    for (const pid of pids) {
+      for (const field of fields) {
+        const key = id => `${pid}|${field}|${id}`, idOf = k => k.split('|')[2], base = ctx.base(pid, field);
+        const apart = new Set(lists.get(pid)[field].map(key).filter(k => w.settled.get(k)?.kind === 'apart'));
+        for (const k of apart) {
+          if (!within()) break;
+          note('worlds of one value');
+          // Asked there: who may go the same way, and where the rebuild's own values part. Beside an ability, every item.
+          const some = { item: [ctx.base(pid, 'item')], ability: [ctx.base(pid, 'ability')] };
+          some[field] = [...[...apart].map(idOf), base];
+          if (field === 'ability') some.item = lists.get(pid).item;
+          const patch = [Number(pid[1]) - 1, Number(pid.split(':')[1]), { [field]: idOf(k) }], all = [...patches, patch];
+          const own = play(ctx, { patches: all, parent: w, live: new Map([[pid, some]]), keep: true });
+          own.no = ++plays;
+          own.patches = all;
+          // It parts from the rebuild where one of the rebuild's own values would do something else.
+          own.parted = own.settled.get(key(base))?.at ?? 1;
+          if (!first) own.parted = Math.min(own.parted, own.settled.get(`${pid}|ability|${ctx.base(pid, 'ability')}`)?.at ?? 1);
+          homes.set(k, own);
+          if (own.failed) { apart.delete(k); continue; }
+          const e = ending(ctx, own, own.parted - 1);
+          let end = e.kind === 'never' ? e.at : 0;
+          if (e.kind === 'refused') {
+            // The player went on to make a choice this value forbids.
+            const mon = own.monOf(pid), chose = ctx.choices.get(pid)?.get(own.refused), { name } = (field === 'item' ? own.battle.dex.items : own.battle.dex.abilities).get(idOf(k));
+            if (mon.moveSlots.some(m => chose?.has(m.id) && m.disabled && (m.disabledSource === name || mon.volatiles[toID(m.disabledSource)]?.sourceEffect?.id === idOf(k)))) end = own.clock;
+          }
+          const mates = [k, ...[...apart].filter(x => !homes.has(x) && !own.settled.has(x))];
+          for (const x of mates) { homes.set(x, own); apart.delete(x); told.set(x, `${told.get(x)} -> ${e.kind}${e.why ? ` ${e.why}` : ''}`); }
+          if (end) for (const x of hold(own, new Map(mates.map(m => [m, end]))).keys()) gone.add(x);
         }
-        worlds.set(key, w);
-        if (w.failed) { apart.delete(key); continue; }
-        const mates = [key, ...[...apart].filter(k => k !== key && !worlds.has(k) && !w.settled.has(k))];
-        for (const k of mates) { apart.delete(k); why.set(k, `${why.get(k)} -> ${e.kind}${e.why ? ` ${e.why}` : ''}`); }
-        if (end) for (const k of hold(w, new Map(mates.map(m => [m, end]))).keys()) gone.add(k);
       }
     }
-  }
-  // An item goes only if it goes beside every ability its holder may have.
-  for (const pid of lists.keys()) {
-    const beside = [...worlds].filter(([k]) => k.startsWith(`${pid}|ability|`) && !gone.has(k));
-    for (const k of keysOf(pid, 'ability')) if (gone.has(k)) out.set(k, why.get(k));
-    for (const k of keysOf(pid, 'item')) {
-      if (!gone.has(k)) continue;
-      if (beside.every(([, w]) => w.settled.get(k)?.kind === 'out')) { out.set(k, why.get(k)); continue; }
-      const open = new Set(beside.filter(([, w]) => w.settled.get(k)?.kind !== 'out').map(([x]) => x.split('|')[2]));
+    if (first) for (const [k, x] of told) why.set(k, x);
+    return { w, gone, homes };
+  };
+  root.sorted = sort(root, [...lists.keys()], ['ability', 'item']);
+  for (const [pid, { item, ability }] of lists) {
+    // An item is heard beside every ability its holder may have: in the rebuild, or in the play of an ability that parts.
+    const beside = new Map(), heard = new Map([[root, root.sorted]]);
+    for (const a of ability) {
+      const k = `${pid}|ability|${a}`, w = root.sorted.homes.get(k) ?? (root.settled.has(k) ? null : root);
+      if (root.sorted.gone.has(k)) { out.set(k, why.get(k)); continue; }
+      if (w && !w.failed && !heard.has(w)) heard.set(w, within() ? sort(w, [pid], ['item'], w.patches) : null);
+      beside.set(a, heard.get(w) ?? null);
+    }
+    stages.set(pid, beside);
+    for (const i of item) {
+      const k = `${pid}|item|${i}`, without = [...beside].filter(([, x]) => x?.gone.has(k)).map(([a]) => a);
+      if (without.length === beside.size) { out.set(k, why.get(k) ?? 'beside every ability'); continue; }
+      if (!without.length) continue;
       if (!pairs.has(pid)) pairs.set(pid, new Set());
-      for (const a of lists.get(pid).ability) if (!open.has(a)) pairs.get(pid).add(`${k.split('|')[2]}|${a}`);
+      for (const a of without) pairs.get(pid).add(`${i}|${a}`);
     }
   }
   return give();
