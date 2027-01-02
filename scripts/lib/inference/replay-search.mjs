@@ -3125,9 +3125,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
   // A local improvement in damage can lose the only explanation for a
   // later forced move. Keep a possible lock for the first order alone.
   const locks = resume ? [] : slots.filter(slot => slot.guessedLock);
+  let best = resume;
   const test = async (sets, base, retry, prior = base) => {
-    if (locks.length && Number.isFinite(base?.score[2]) && locks.some(({ s, i }) =>
-      validator.dex.items.get(base.sets[s][i].item).isChoice && !validator.dex.items.get(sets[s][i].item).isChoice)) return;
+    if (locks.length && Number.isFinite(best?.score[2]) && locks.some(({ s, i }) =>
+      validator.dex.items.get(best.sets[s][i].item).isChoice && !validator.dex.items.get(sets[s][i].item).isChoice)) return;
     if (options.keep?.some(({ s, i, field }) => sets[s][i][field] !== resume.sets[s][i][field])) return;
     const taste = options.taste;
     if (taste && !taste.natures.includes(sets[taste.s][taste.i].nature)) return;
@@ -3336,7 +3337,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     }
     return next;
   };
-  let best = resume || await test(teams);
+  best ||= await test(teams);
   // A new reading of a late disguise can leave the entire opening
   // intact. Replay the earlier guesses once under the new identities,
   // keeping this reading's moves, revealed equipment and pinned sets.
