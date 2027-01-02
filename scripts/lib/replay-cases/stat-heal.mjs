@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { readHits } from '../inference/hit-fit.mjs';
+import { unshownBy } from '../inference/replay-search.mjs';
+import { readHits, transferSteps } from '../inference/hit-fit.mjs';
 import { battleLines } from '../protocol.mjs';
 import { splitTurns } from '../reconstruct.mjs';
 
@@ -17,9 +18,15 @@ export default async ({ played, searchReplay }) => {
     assert(built.report.complete);
     const slots = game.sets.flatMap((team, s) => team.map(({ name }, i) => ({ s, i, side: 'p' + (s + 1), name })));
     const turns = splitTurns(battleLines(game.observed));
-    const { hits, chains } = await readHits({ built }, slots, turns, 0, { turn: 1, index: turns[1].length - 1 });
+    const history = await readHits({ built }, slots, turns, 0, { turn: 1, index: turns[1].length - 1 });
+    const { hits, chains } = history;
     const heal = hits.find(h => h.gained && h.raises?.stat === 'atk');
     assert(chains.some(c => c.items.some(i => i.key === heal.key)));
+    // A stat read can supply a recovery. Treating it as a hit
+    // would count a mismatch even at the real maximum.
+    const steps = transferSteps(history, turns);
+    const wrong = unshownBy(game.formatid, game.sets[0][0], new Map(), slots[0], turns, { steps });
+    assert.equal(wrong(heal.max), 0);
     return heal;
   };
   const first = await read(252), other = await read(4);

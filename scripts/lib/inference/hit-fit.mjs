@@ -1222,8 +1222,10 @@ function shareStep(max, by, exact, near = false) {
 export function transferSteps({ hits, lines }, turns) {
   const starts = [0], steps = new Map();
   for (const turn of turns) starts.push(starts.at(-1) + turn.length);
-  for (const { turn, index, exact, raises, against } of hits) {
-    if (exact?.amounts && (raises || against)) {
+  // Only a direct hit has a damage event index. Other rows can
+  // describe how a stat or an earlier hit paid for a recovery.
+  for (const { turn, index, at, exact, raises, against } of hits) {
+    if (at !== undefined && exact?.amounts && (raises || against)) {
       steps.set(starts[turn] + index, { rolls: new Set(exact.amounts(1).flat()) });
     }
   }
