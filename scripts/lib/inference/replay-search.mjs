@@ -6337,12 +6337,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (slots.some(({ s, i }) => best.sets[s][i].boxes?.zOptions?.length)) {
         const read = details || await hitsOf(best, diff);
         for (const { hit, slot: target, turn, index } of read.lines) {
-          if (!hit?.used?.isZ || target !== read.lines.at(-1).slot || turn === diff.turn) continue;
+          if (!hit?.used?.isZ || turn === diff.turn) continue;
+          const end = read.lines.at(-1);
+          // A knockout drain or recoil can be the first display to
+          // distinguish the donor's HP after an earlier powered hit.
+          const paid = target && target === donorOf(end)?.slot;
+          if (!paid && target !== end.slot) continue;
           const slot = read.hits.find(h => h.turn === turn && h.index === index)?.source;
           if (!slot || slot.pinned) continue;
           const set = best.sets[slot.s][slot.i], base = poweredChoice(best, slot, validator.dex);
           if (!base) continue;
-          for (const patch of alternateBases(set, m => set.moves.includes(m) && validator.dex.moves.get(m).category !== base.category)) {
+          for (const patch of alternateBases(set, m => (paid || set.moves.includes(m)) && validator.dex.moves.get(m).category !== base.category)) {
             const move = patch.moves[set.moves.indexOf(base.name)];
             if (!move) continue;
             const again = withEquipment(best, [slot], patch);
