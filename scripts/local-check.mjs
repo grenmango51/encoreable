@@ -2016,6 +2016,43 @@ function checkTeamConsistency() {
     }
   }
 
+  // Distinct row masks can be the same question once the attacker's
+  // domain is known. Every measured key below needs an unavailable
+  // Attack. The one absent row still allows both of the defender's sets.
+  {
+    const a = 'p1:0', b = 'p2:0';
+    const keys = Array.from({ length: 64 }, (_, i) => keyOf(i >> 3, i & 7, 14 - (i >> 3) - (i & 7)));
+    const zero = keyOf(0, 0, 0);
+    const A = make(keys, { atk: [0, 1] });
+    const B = make([zero]);
+    const links = indexJoints([
+      { attacker: b, defender: a, stat: 'atk', rows: keys.slice(1).map((k, i) => [k, (i + 1) << 1, 0]) },
+      { attacker: a, defender: b, stat: 'atk', rows: [[zero, 3, 0]] },
+    ]);
+    const pair = new Map([[a, A], [b, B]]);
+    projectTeamConsistency(pair, links, [], { setupBudget: 600 });
+    assert.equal(spreadsLeft(A), 2);
+    for (const atk of [0, 1]) assert(containsSpread(A, { spd: 14, atk }));
+  }
+
+  // Changing only the row of a self link rules out a local combination.
+  // All external classes and both receiver groups still have a witness.
+  {
+    const a = 'p1:0', b = 'p2:0';
+    const free = keyOf(0, 0, 0), linked = keyOf(1, 0, 0);
+    const A = make([free, linked], { atk: [0, 1] });
+    const B = make([free]);
+    const links = indexJoints([
+      { attacker: a, defender: a, stat: 'atk', rows: [[linked, 2, 0]] },
+      { attacker: a, defender: b, stat: 'atk', rows: [[free, 3, 0]] },
+    ]);
+    projectTeamConsistency(new Map([[a, A], [b, B]]), links);
+    assert.equal(spreadsLeft(A), 3);
+    assert(!containsSpread(A, { hp: 1, atk: 0 }));
+    assert(containsSpread(A, { hp: 1, atk: 1 }));
+    for (const atk of [0, 1]) assert(containsSpread(A, { hp: 0, atk }));
+  }
+
   // 4. Known-Pokémon interaction: constrains unknown partners without mutating
   // the known Pokémon's own knowledge.
   {

@@ -19,7 +19,7 @@
 
 import { count } from './census.mjs';
 import {
-  BUDGET, FLAT, KEYED, KEYS, KEY_DEF, KEY_DIM, KEY_HP, KEY_SPD, KEY_SUM, SPAN, aliveOf, canonicalNatureName, cloneKnowledge, containsSpread, intersectKnowledge, keyOf, narrowKeyedPair, newTie, pairName, speedOrderKey, tieWords, tighten,
+  BUDGET, FLAT, KEYED, KEYS, KEY_DEF, KEY_DIM, KEY_HP, KEY_SPD, KEY_SUM, SPAN, aliveOf, byFlatMasks, canonicalNatureName, cloneKnowledge, containsSpread, intersectKnowledge, keyOf, narrowKeyedPair, newTie, pairName, speedOrderKey, tieWords, tighten,
 } from './knowledge.mjs';
 
 const bit = (row, v, at = 0) => ((row[at + (v >>> 5)] >>> (v & 31)) & 1) === 1;
@@ -478,6 +478,38 @@ function readRows(links, withCross, flatDomains) {
 // incoming rows and from keyed values read only by a link's bit check.
 const flatDomainsOf = kn => FLAT.map(s => tieWords(aliveOf(kn.dom[s]))).flat();
 
+// A pair, a star and a team ask the same question about each key. What
+// rows of flat values does it allow, and how much can they cost? Only
+// a pair or star also needs key dimensions used by a linked total.
+function localDomains(kn, totalDims = []) {
+  const domains = flatDomainsOf(kn);
+  const keyedTies = pairNames.map(name => kn.ties?.[KEYED]?.[name]);
+  const pairWords = pairNames.map(name => {
+    const tie = kn.ties?.[name];
+    return tie && Array.from({ length: SPAN }, (_, v) => tieWords(aliveOf(tie.subarray(v * SPAN, (v + 1) * SPAN))));
+  });
+  const locals = [];
+  const tied = FLAT.some(s => kn.ties?.[s]) || keyedTies.some(Boolean);
+  const profiles = byFlatMasks(kn.dom, kn.ties, (words, k) => {
+    const rows = keyedTies.map(t => t?.at[k] ? t.tables[t.at[k]] : null);
+    return { words: words || domains, keyed: rows.some(Boolean) ? rows : null, byRoom: new Map() };
+  });
+  const at = k => {
+    const p = profiles(k);
+    const room = BUDGET - KEY_SUM[k];
+    let id = room;
+    for (const i of totalDims) id = id * SPAN + keyFields[i][k];
+    let local = p.byRoom.get(id);
+    if (!local) {
+      local = { id: locals.length, room, words: p.words, key: k, keyed: p.keyed, fits: new Map() };
+      p.byRoom.set(id, local);
+      locals.push(local);
+    }
+    return local;
+  };
+  return { domains, at, locals, pairWords, keyedTies, tied };
+}
+
 function groupKeys(kn, incoming, outgoing, hasOrders, maxClasses, starWork = null, arms = null, withCross = false, rowDomains) {
   // Only a focal key needs a separate row profile for each neighbor.
   const rowsAt = arms ? null : readRows(incoming, withCross, rowDomains);
@@ -496,8 +528,7 @@ function groupKeys(kn, incoming, outgoing, hasOrders, maxClasses, starWork = nul
   const keyed = keyFields.map((_, i) => i).filter(i => fieldsUsed.has(fields[i + 3]));
   const keyedInFlatFits = keyedFitFields(outgoing);
   const totalDims = keyed.filter(i => keyedInFlatFits.has(fields[i + 3]));
-  const keyedTies = pairNames.map(n => kn.ties?.[KEYED]?.[n] || null);
-  const hasKeyedTies = keyedTies.some(Boolean);
+  const { domains, at, pairWords, keyedTies } = localDomains(kn, totalDims);
   const locallyTied = FLAT.map((s, i) => !!kn.ties?.[s]
     || flatPairs.some((p, j) => p.includes(i) && (kn.ties?.[pairNames[j]] || keyedTies[j])));
   const flatUsed = FLAT.map((s, i) => fieldsUsed.has(s) || locallyTied[i] || (i === 2 && hasOrders));
@@ -505,35 +536,10 @@ function groupKeys(kn, incoming, outgoing, hasOrders, maxClasses, starWork = nul
   const tieToKey = incoming.length > 0 || hasArmRows || keyed.length > 0 || usesPairs;
   const keyTies = locallyTied.map((local, i) => local || (tieToKey && flatUsed[i]));
   const pairTies = flatPairs.map(([a, b]) => flatUsed[a] && flatUsed[b]);
-  const pairWords = pairNames.map(name => {
-    const tie = kn.ties?.[name];
-    return tie && Array.from({ length: SPAN }, (_, v) => tieWords(aliveOf(tie.subarray(v * SPAN, (v + 1) * SPAN))));
-  });
-  const domains = flatDomainsOf(kn);
-  const flatTies = FLAT.map(s => kn.ties?.[s]);
-  const hasKeyTies = flatTies.some(Boolean);
-  const locals = new Map();
   const groups = new Map();
   for (let k = kn.keys.indexOf(1); k >= 0; k = kn.keys.indexOf(1, k + 1)) {
     if (starWork && !spendStar(starWork, 'keys')) return null;
-    const room = BUDGET - KEY_SUM[k];
-    let localKey = room;
-    const words = hasKeyTies ? domains.map((word, i) => {
-      const tie = flatTies[i >> 1];
-      return tie ? (word & tie[2 * k + (i & 1)]) >>> 0 : word;
-    }) : domains;
-    if (hasKeyTies) localKey += `|${words}`;
-    if (hasKeyedTies) localKey += `|K${keyedTies[0]?.at[k] || 0},${keyedTies[1]?.at[k] || 0},${keyedTies[2]?.at[k] || 0}`;
-    for (const i of totalDims) localKey += `|${keyFields[i][k]}`;
-    let local = locals.get(localKey);
-    if (!local) {
-      const localKeyed = hasKeyedTies ? keyedTies.map(t => (t && t.at[k] ? t.tables[t.at[k]] : null)) : null;
-      local = {
-        id: locals.size, room, words, key: k, fits: new Map(),
-        ...(localKeyed && (localKeyed[0] || localKeyed[1] || localKeyed[2]) ? { keyed: localKeyed } : {}),
-      };
-      locals.set(localKey, local);
-    }
+    const local = at(k);
     const rows = armRowsAt ? (hasArmRows ? armRowsAt.map(read => read && read(k)) : armRowsAt) : rowsAt(k);
     let signature = local.id;
     if (hasArmRows) {
@@ -3074,8 +3080,14 @@ function teamInterface(flat) {
     }
   }
   const decode = code => flat.map((_, i) => Math.floor(code / SPAN ** (flat.length - i - 1)) % SPAN);
-  const visit = (node, local, accept) => {
+  const visit = (node, local, accept, onlyInterface = false) => {
     const fit = flatChoices(local, openRow, node.domains);
+    // An unread attack that pays only into an upper budget can always
+    // take its minimum. Counts and final expansion still need every value.
+    if (onlyInterface && simpleFlats(node, fit)) {
+      if (!aStep && fit.atks.length > 1) fit.atks.length = 1;
+      if (!bStep && fit.spas.length > 1) fit.spas.length = 1;
+    }
     // Each scan is one local table (at most SPAN squared pairs). Its
     // caller charges setup or projection work, independent of pair search.
     const work = { flatPairs: 0, maxFlatPairs: SPAN * SPAN };
@@ -3211,86 +3223,49 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
   // 2. Group alive keys for each node into exact equivalence classes G_i.
   for (const node of nodes) {
     const { kn, incoming, ifKeyIdx } = node;
-    const flatTies = FLAT.map(s => kn.ties?.[s] || null);
-    const hasKeyTies = flatTies.some(Boolean);
-    const keyedTies = pairNames.map(n => kn.ties?.[KEYED]?.[n] || null);
-    const hasKeyedTies = keyedTies.some(Boolean);
-    const pairWords = pairNames.map(n => {
-      const t = kn.ties?.[n];
-      return t ? Array.from({ length: SPAN }, (_, v) => tieWords(aliveOf(t.subarray(v * SPAN, (v + 1) * SPAN)))) : null;
+    const { domains, at, locals, pairWords, tied } = localDomains(kn);
+
+    // Two receiver keys can share a bucket when each attacker
+    // sees the same rows and the interface reads the same key values.
+    // Use the pair reader's profiles, including the intersection with
+    // the attacker's live domain for simple rows. Cross rows must stay
+    // distinct even if their unary parts agree.
+    const readers = incoming.map(e => {
+      const cross = e.links.some(j => j.crossRows?.length);
+      return readRows(e.links, cross, cross ? null : flatDomainsOf(usable.get(e.attacker)));
     });
-    const domains = flatDomainsOf(kn);
+    if (node.ownSelf.length) readers.push(readRows(node.ownSelf, true));
 
-    // Assign object IDs to incoming link row objects for exact key grouping.
-    const objIds = new WeakMap();
-    let nextObjId = 1;
-    const oid = obj => {
-      if (!obj) return 0;
-      let v = objIds.get(obj);
-      if (v === undefined) objIds.set(obj, v = nextObjId++);
-      return v;
-    };
-    const inLinks = incoming.flatMap(e => e.links);
-
-    const locals = new Map();
-    const fineGroups = new Map();
     const buckets = new Map();
-    // Each key's signatures read every incoming link's rows once.
-    const keyCost = 1 + inLinks.length + ifKeyIdx.length;
+    // Each key reads every incoming link. Remember one row ID per edge.
+    const rows = new Array(readers.length);
+    const keyCost = 1 + incoming.reduce((n, e) => n + e.links.length, 0) + node.ownSelf.length + ifKeyIdx.length;
     for (let k = kn.keys.indexOf(1); k >= 0; k = kn.keys.indexOf(1, k + 1)) {
       const room = BUDGET - KEY_SUM[k];
       if (room < 0) continue;
       if ((setupWork.left -= keyCost) < 0) return capComponent('setup work');
-      const words = hasKeyTies ? domains.map((w, j) => {
-        const tie = flatTies[j >> 1];
-        return tie ? (w & tie[2 * k + (j & 1)]) >>> 0 : w;
-      }) : domains;
-      const ktIds = hasKeyedTies ? [keyedTies[0]?.at[k] || 0, keyedTies[1]?.at[k] || 0, keyedTies[2]?.at[k] || 0] : null;
-      let localSig = `${room}`;
-      if (hasKeyTies) localSig += `|${words}`;
-      if (hasKeyedTies) localSig += `|K${ktIds[0]},${ktIds[1]},${ktIds[2]}`;
-      let local = locals.get(localSig);
-      if (!local) {
-        const lk = hasKeyedTies ? keyedTies.map((t, j) => (ktIds[j] ? t.tables[ktIds[j]] : null)) : null;
-        local = {
-          id: locals.size, room, words, key: k,
-          keyed: lk && (lk[0] || lk[1] || lk[2]) ? lk : null,
-        };
-        locals.set(localSig, local);
-      }
-      let extSig = '';
+      const local = at(k);
+      for (let i = 0; i < readers.length; i++) rows[i] = readers[i](k).id;
+      let extSig = rows.length === 1 ? rows[0] : rows.join(',');
       for (const ki of ifKeyIdx) extSig += `/${keyFields[ki][k]}`;
-      for (const j of inLinks) {
-        const row = j.byKey.get(k);
-        extSig += `/${oid(row)}`;
-        if (!row) continue;
-        for (const [, totals] of j.minimumTotals || []) extSig += `,${totals.get(k) || 0}`;
-        for (const { byKey } of j.pairRows || []) extSig += `,${oid(byKey.get(k))}`;
-        for (const { byKey } of j.crossRows || []) extSig += `,${oid(byKey.get(k))}`;
-      }
-      if (node.ownSelf.length) extSig += `|S${k}`;
       let bucket = buckets.get(extSig);
       if (!bucket) {
-        bucket = { id: buckets.size, rep: k, localIdSet: new Set(), maxRoom: -1, minRoom: Infinity, maxRoomLocalId: -1 };
+        bucket = { id: buckets.size, rep: k, rows: rows.slice(), byLocal: new Map(), minRoom: Infinity, widest: local };
         buckets.set(extSig, bucket);
       }
-      bucket.localIdSet.add(local.id);
-      if (room > bucket.maxRoom) { bucket.maxRoom = room; bucket.maxRoomLocalId = local.id; }
+      let keys = bucket.byLocal.get(local);
+      if (!keys) bucket.byLocal.set(local, keys = []);
+      keys.push(k);
+      if (room > bucket.widest.room) bucket.widest = local;
       if (room < bucket.minRoom) bucket.minRoom = room;
-      const gSig = `${local.id}|${bucket.id}`;
-      let g = fineGroups.get(gSig);
-      if (!g) {
-        g = { id: fineGroups.size, bucketId: bucket.id, keys: [], rep: k, local, room };
-        fineGroups.set(gSig, g);
-      }
-      g.keys.push(k);
     }
-    node.locals = [...locals.values()];
-    node.fineGroups = [...fineGroups.values()];
-    node.groups = [...buckets.values()].map(b => ({
-      id: b.id, rep: b.rep, minRoom: b.minRoom,
-      localIds: (!kn.spent && !hasKeyTies && !hasKeyedTies) ? [b.maxRoomLocalId] : [...b.localIdSet],
-    }));
+    node.locals = locals;
+    node.groups = [...buckets.values()];
+    for (const g of node.groups) {
+      // If only room distinguishes keys, any tuple fits somewhere in
+      // the bucket exactly when it fits the roomiest key.
+      g.localIds = !kn.spent && !tied ? [g.widest.id] : Array.from(g.byLocal.keys(), l => l.id);
+    }
     node.nG = node.groups.length;
     node.Wg = (node.nG + 31) >>> 5;
     node.pairWords = pairWords;
@@ -3318,7 +3293,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
           else for (const speed of wordValues(lo, hi)) counts[base * SPAN + speed]++;
         }
         return !ifFlatIdx.length && !counts;
-      });
+      }, !counts);
       localCan.push(can);
       if (counts) node.localCount.push(counts);
     }
@@ -3355,7 +3330,6 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
     }
 
     const tuples = [];
-    const selfView = ownSelf.length ? new Map() : null;
     for (const [kvSig, { kv, groups: gList, can }] of groupsByKeyVals) {
       for (const fIdx of index.codes(can)) {
         const fv = index.decode(fIdx);
@@ -3372,12 +3346,9 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
             if (index.has(localCan[lids[li]], fIdx)) { ok = true; break; }
           }
           if (!ok) continue;
-          if (ownSelf.length) {
-            statVals.hp = KEY_HP[g.rep];
-            statVals.def = KEY_DEF[g.rep];
-            statVals.spd = KEY_SPD[g.rep];
-            selfView.set(node.id, statVals);
-            if (!linksAllow(ownSelf, selfView)) continue;
+          if (ownSelf.length && ownSelf.some(j => !rowAllows(j, g.rep, statVals, statVals))) {
+            node.selfCut = true;
+            continue;
           }
           ownMask[g.id >>> 5] |= 1 << (g.id & 31);
           any = true;
@@ -3389,7 +3360,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
     }
     node.tuples = tuples;
     if (!splitRecipients(node, setupWork)) return capComponent('recipient groups');
-    node.bucketKvSig = node.groups.map(g => ifKeyIdx.map(ki => keyFields[ki][g.rep]).join(','));
+    if (opts.measure) node.bucketKvSig = node.groups.map(g => ifKeyIdx.map(ki => keyFields[ki][g.rep]).join(','));
     if (!tuples.length) return { cuts: 0, moved: new Set(), capped: false, report };
   }
 
@@ -3413,29 +3384,12 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
       ...(j.pairRows || []).flatMap(({ a, b }) => [a, b]),
       ...(j.crossRows || []).filter(r => r.other >= 0 && !r.otherOnDefender).map(r => fields[r.other]),
     ]))];
-    // Group bGroups by their row tuple for this edge so we evaluate each unique row profile once!
-    const eObjIds = new WeakMap();
-    let eNextOid = 1;
-    const eOid = obj => {
-      if (!obj) return 0;
-      let v = eObjIds.get(obj);
-      if (v === undefined) eObjIds.set(obj, v = eNextOid++);
-      return v;
-    };
+    const column = bNode.incoming.indexOf(rawEdge);
     const bRowProfiles = new Map();
-    if ((setupWork.left -= bGroups.length * (1 + rawEdge.links.length)) < 0) return capComponent('edge work');
+    if ((setupWork.left -= bGroups.length * (1 + crossFields.size)) < 0) return capComponent('edge work');
     for (let gi = 0; gi < bGroups.length; gi++) {
       const k = bGroups[gi].rep;
-      let rSig = '';
-      for (let li = 0; li < rawEdge.links.length; li++) {
-        const j = rawEdge.links[li];
-        const row = j.byKey.get(k);
-        rSig += `/${eOid(row)}`;
-        if (!row) continue;
-        for (const [, totals] of j.minimumTotals || []) rSig += `,${totals.get(k) || 0}`;
-        for (const { byKey } of j.pairRows || []) rSig += `,${eOid(byKey.get(k))}`;
-        for (const { byKey } of j.crossRows || []) rSig += `,${eOid(byKey.get(k))}`;
-      }
+      let rSig = bGroups[gi].rows[column];
       const sv = bGroups[gi].sv;
       if (sv) for (const field of crossFields) rSig += '|' + sv[field];
       let prof = bRowProfiles.get(rSig);
@@ -4334,11 +4288,9 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
         if (!list) tuplesByKv.set(u.kvSig, list = []);
         list.push(u);
       }
-      const children = (node.parents || node.groups).map(() => []);
-      for (const g of node.groups) children[g.parent ?? g.id].push(g.id);
-      for (const g of node.fineGroups) for (const d of children[g.bucketId]) {
-        const gKeyCount = g.keys.length;
-        const cntArr = node.localCount[g.local.id];
+      for (const { id: d, byLocal } of node.groups) for (const [local, keys] of byLocal) {
+        const gKeyCount = keys.length;
+        const cntArr = node.localCount[local.id];
         const dWord = d >>> 5;
         const dBit = 1 << (d & 31);
         const dAlive = (rootG[i][dWord] & dBit) !== 0;
@@ -4372,9 +4324,11 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
   for (let i = 0; i < m; i++) {
     const node = nodes[i];
     if (node.known) continue;
-    const { kn, fineGroups, interface: index, pairWords, domains, localCan } = node;
+    const { kn, interface: index, pairWords, domains, localCan } = node;
     // Quick check: did we actually prove ANY bucket dead, ANY class dead, or ANY (d, c) dead?
-    let anyDead = false;
+    // A self link may already have rejected a tuple while building the
+    // local table, even when each class and group survives separately.
+    let anyDead = !!node.selfCut;
     for (let d = 0; d < node.nG && !anyDead; d++) {
       if (!(rootG[i][d >>> 5] & (1 << (d & 31)))) anyDead = true;
     }
@@ -4419,21 +4373,20 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
       }
     }
 
-    for (let gi = 0; gi < fineGroups.length; gi++) {
-      const g = fineGroups[gi];
-      const bAllowed = liveFIdxByBucket[g.bucketId];
+    for (const bucket of (node.parents || node.groups)) for (const [local, keys] of bucket.byLocal) {
+      const bAllowed = liveFIdxByBucket[bucket.id];
       if (!bAllowed) {
-        endpointGroups.push({ keys: g.keys, local: g.local, support: null });
+        endpointGroups.push({ keys, local, support: null });
         continue;
       }
-      const can = localCan[g.local.id];
+      const can = localCan[local.id];
       const allowed = [];
       for (let k = 0; k < bAllowed.length; k++) if (index.has(can, bAllowed[k])) allowed.push(bAllowed[k]);
       if (!allowed.length) {
-        endpointGroups.push({ keys: g.keys, local: g.local, support: null });
+        endpointGroups.push({ keys, local, support: null });
         continue;
       }
-      const mKey = `${g.local.id}|${allowed.join(',')}`;
+      const mKey = `${local.id}|${allowed.join(',')}`;
       let own = expandMemo.get(mKey);
       if (!own) {
         own = new Uint32Array(projectionSize);
@@ -4445,7 +4398,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
             live[2 * Math.floor(code / SPAN) + (v >>> 5)] |= 1 << (v & 31);
           }
         }
-        projectionCost += index.visit(node, g.local, (a, b, lo, hi, base) => {
+        projectionCost += index.visit(node, local, (a, b, lo, hi, base) => {
           if (index.speed) {
             lo &= live[2 * base];
             hi &= live[2 * base + 1];
@@ -4456,7 +4409,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
       }
       projectionCost += projectionSize + allowed.length;
       for (let k = 0; k < projectionSize; k++) allSupport[k] |= own[k];
-      endpointGroups.push({ keys: g.keys, local: g.local, support: own });
+      endpointGroups.push({ keys, local, support: own });
     }
 
     const endpoint = {

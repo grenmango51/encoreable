@@ -513,13 +513,13 @@ export function intersectKnowledge(kn, keys, flat, ties = {}, natures = null, na
  * selects a relation on the three flat stats. Compile the relation once for
  * all keys that select it, answering for every budget at once. The cache
  * lives for just this query: domains and ties can change between queries.
+ * A null mask means every key uses the original domains unchanged.
  */
-function flatProfiles(dom, ties, compile) {
-  const rows = pairRows(pairsOf(ties));
-  const keyed = keyedOf(ties);
+export function byFlatMasks(dom, ties, compile) {
+  const keyed = Object.values(ties?.[KEYED] || {});
   const [a, b, c] = FLAT.map(s => ties?.[s]);
   if (!a && !b && !c && !keyed.length) {
-    const result = compile(FLAT.map(s => aliveOf(dom[s])), rows);
+    const result = compile(null, 0);
     return () => result;
   }
   // Within this call each low word is consistently signed (has a tie)
@@ -540,13 +540,21 @@ function flatProfiles(dom, ties, compile) {
       const sig = `${x}/${y}/${z}/${id}`;
       last = memo.get(sig);
       if (!last) {
-        const vals = [wordValues(al, ah), wordValues(bl, bh), wordValues(cl, ch)];
-        last = { x, y, z, id, result: compile(vals, keyedRows(rows, keyed, k)) };
+        last = { x, y, z, id, result: compile([al >>> 0, ah, bl >>> 0, bh, cl >>> 0, ch], k) };
         memo.set(sig, last);
       }
     }
     return last.result;
   };
+}
+
+function flatProfiles(dom, ties, compile) {
+  const rows = pairRows(pairsOf(ties));
+  const keyed = keyedOf(ties);
+  return byFlatMasks(dom, ties, (words, k) => {
+    const vals = words ? FLAT.map((_, i) => wordValues(words[2 * i], words[2 * i + 1])) : FLAT.map(s => aliveOf(dom[s]));
+    return compile(vals, keyedRows(rows, keyed, k));
+  });
 }
 
 // With no pairs and no requirement to spend every point, a value fits
