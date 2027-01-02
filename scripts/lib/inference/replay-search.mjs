@@ -7923,9 +7923,23 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const choices = historyChoices(model, read, start, history, {
         training, formatid, bodyIn, fixed: slot => options.sets[slot.s][slot.i].nature, free: slot => unread(slot, diff),
       });
-      const advanced = await fitHistory(history, start, choices, {
-        replace, training, reach, done, fit: (walk, sets) => testFit(model, walk, start, sets, 'rolls'),
-      });
+      // A roll that fits the recipient's recoveries can need a new
+      // attack. Refit the earlier target that change disturbed while
+      // keeping the attack and the recovered holder's spread.
+      const fit = async (walk, sets) => {
+        const trial = await testFit(model, walk, start, sets, 'rolls');
+        if (!trial || !end.step || !end.last?.hit || !behind(trial) || !readable(trial) || done()) return trial;
+        const d = difference(trial), earlier = await hitsOf(trial, d);
+        const hit = earlier.hits.find(h => h.key === `${d.turn}|${d.index}`);
+        const user = hit?.raises?.slot, target = hit?.target;
+        if (!user || !target || target.pinned || target === slot || sets[user.s][user.i] === start.sets[user.s][user.i]) return trial;
+        const [edit] = fitHits(model, earlier.hits, trial.sets, { training, only: target, fixed: () => true,
+          health: true, near: true, chains: earlier.chains, steps: 3800 });
+        if (!edit) return trial;
+        const both = await testFit(model, read, start, replace(sets, target, edit.patch), 'rolls');
+        return both && better(both.score, trial.score) ? both : trial;
+      };
+      const advanced = await fitHistory(history, start, choices, { replace, training, reach, done, fit });
       // A healing item may have fitted an earlier drain only because
       // both maxima were wrong. Refit the entire chain without it.
       if (advanced || done() || moreDonors || !end.step || !guessedHeal(slot, start.sets) ||
