@@ -4784,7 +4784,7 @@ async function inferClosed(options) {
         };
         // A holder is as wide as the widest of its groups. With events to spare after all that, this one is split
         // on for as long as its halves come out narrower: each group is also read with the item of the rebuild.
-        const halved = channel ? unfinished.map(t => ({ ...t, widest: Infinity })) : [];
+        const halved = [];
         const halve = ({ widest, ...task }) => {
           const classes = equipClasses.get(task.pid) || [], volume = byClassKnowledge(kn => spreadsLeft(kn));
           const most = Math.max(0, ...classes.map(c => volume(c.knowledge))), others = classes.filter(c => volume(c.knowledge) < most);
