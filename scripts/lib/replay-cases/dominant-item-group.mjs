@@ -8,8 +8,8 @@ export default async ({ played, bench, spare }) => {
   // No group keeps half the starting spreads, but one still accounts
   // for most of the union. Both Attack investments really do play.
   const rest = [...bench, spare];
-  // A quiet tail makes the full passes too costly to cover all
-  // items on a smaller budget. The first turn still gives a bound.
+  // A quiet tail makes each reading dearer. A small budget still
+  // has to cover all items and give the same bound.
   for (const quiet of [false, true]) {
     const play = (item, atk) => played('gen9championsbssregmd', [
       [{ species: 'Clefable', ability: 'Magic Guard', item: 'Sitrus Berry', nature: 'Bold',
@@ -31,6 +31,5 @@ export default async ({ played, bench, spare }) => {
         containsSpread(c.knowledge, evs, nature)));
     }
     assert(p.spreads < p.from / 3, String(p.spreads));
-    if (quiet) assert(result.census.counts['closed item group prefixes shortened'] > 0);
   }
 };

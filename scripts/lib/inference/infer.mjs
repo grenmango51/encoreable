@@ -4745,6 +4745,7 @@ async function inferClosed(options) {
           hidden: { ...prunedHiddenOf(sets, pid, items.length === 1), ...(items.length * abilities.length > 1 ? { [pid]: { items, abilities } } : {}) },
           focusSet: focusSetFor(pid), beforeTurn: h.beforeTurn, ...QUICK_READ,
         });
+        if (h.beforeTurn < Infinity) count('closed item classes read through the last active turn');
         count(`closed item classes read${held.length ? ' with the rebuild\'s own' : ''}, ${empty ? 'emptied' : whole ? 'whole' : 'stopped short'}`);
         if (empty) for (const c of own) drop(h, c);
         else if (focusKn) {
@@ -4760,13 +4761,14 @@ async function inferClosed(options) {
         const { s, i, stage } = h, usual = toID(bestSets[s][i].ability), [item] = itemsOf(h, own), { abilities } = own.find(c => c.items.includes(item));
         const change = { item, ability: abilities.find(x => toID(x) === usual) ?? abilities[0] };
         const sets = withItemClause(cloneTeamsWithBoxes(stage.sets, (cs, ci) => (cs === s && ci === i ? change : {})), s, i), patches = diffPatches(sets, stage.sets);
-        const before = spreadsLeft(own[0].knowledge);
+        const before = spreadsLeft(own[0].knowledge), first = !h.begun;
+        h.begun = true;
         if ((h.own || itemsOf(h, own).length === 1) && await readOn(h, own, sets, patches.length ? patchInputLogTeams(stage.log, formatid, patches) : stage.log)) return;
         // Where the log stops too soon to tell anything, it does so for the next classes too.
         if (spreadsLeft(own[0].knowledge) >= before) h.own = false;
         // Where not even the plainest item plays as the rebuild's did, the spreads were fitted to that one. Those of a play with
         // the plain item suit the others too, and they are read there.
-        if (!h.steps && within()) {
+        if (first && within()) {
           const play = await playback.playedWith?.(`p${s + 1}`, i, change, HOLDER_PLAY);
           count(`closed holders ${play ? 'played' : 'not played'} with another item`);
           if (play) {
