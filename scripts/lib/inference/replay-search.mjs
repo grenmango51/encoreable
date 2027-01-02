@@ -3049,22 +3049,23 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const [want, got] = [expected, actual].map(line => String(line).split('|'));
     return failedOnlyIn(got, want) && unsaid(turn, want[4]);
   };
+  const stoppedActor = line => line?.startsWith('|cant|') || line?.startsWith('|-damage|') &&
+    tagsOf(line).from === 'confusion' ? line.split('|')[2] : undefined;
   // A Pokemon that could not move, hit itself or fainted first never shows what it
   // chose, and when it would have moved can depend on that: walk every choice of such
   // a turn where its place in the order is wrong, or was right only under
   // another choice than the first. A move printed without its target hides that too.
   const unshown = (base) => {
     const d = base?.built.report.diffs?.[0];
-    const still = d && turns[d.turn]?.filter(l => l.startsWith('|cant|') || l.startsWith('|-damage|') &&
-      tagsOf(l).from === 'confusion').map(l => l.split('|')[2]);
+    const still = d && turns[d.turn]?.map(stoppedActor).filter(Boolean);
     if (!still) return false;
     const lines = [d.expected, d.actual].map(String);
     const ordered = lines.every(opensMoveAct);
     const [want, got] = lines.map(l => l.split('|'));
     const silent = ordered && !turns[d.turn].some(l => opensMoveAct(l) && l.split('|')[2] === got[2]);
     // What a move that never came would have used up ends right there (Charge).
-    const [, stopped, idle] = String(turns[d.turn][d.index - 1]).split('|');
-    if (stopped === 'cant' && [want, got].some(p => p[1]?.startsWith('-') && p[2] === idle)) return true;
+    const idle = stoppedActor(turns[d.turn][d.index - 1]);
+    if (idle && [want, got].some(p => p[1]?.startsWith('-') && p[2] === idle)) return true;
     if (want[1] === 'move' && [1, 2, 3].every(i => want[i] === got[i]) && (!want[4] || missedChoice(d))) return true;
     // A choice can still be queued after its user fainted.
     if (failedOnlyIn(got, want) && turns[d.turn].slice(0, d.index).some(l => l.startsWith('|faint|'))) return true;
@@ -4154,7 +4155,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const hidden = l[1] === 'cant' && (!l[4] || replaced(l[2], l[4])) ||
           (stopped || i === 0 && l[1] === '-activate') && unsaid(d.turn, l[2]) ||
           replacedMove(plan, l);
-        if (hidden && await tryPriority(base, actors[i], i, l)) return true;
+        if (!hidden) continue;
+        // A stopped move that used up a condition can already be on the set.
+        // Try its Speed before replacing it with a faster guess.
+        if (i === 0) {
+          const at = d.index + (stoppedActor(d.expected) ? 0 : 1), turn = turns[d.turn];
+          const end = turn[at + 1]?.split('|');
+          if (stoppedActor(turn[at]) === l[2] && end?.[1] === '-end' && end[2] === l[2] &&
+              validator.dex.conditions.get(end[3]?.replace(/^move: /, '')).onMoveAborted) continue;
+        }
+        if (await tryPriority(base, actors[i], i, l)) return true;
       }
       return false;
     };
@@ -5165,8 +5175,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // The choice of one that could not move can still use something up (Charge). Its item can
     // leave the guess no choice that does what the log shows, so it takes an attack that does.
     const tryIdle = async () => {
-      const { dex } = validator, [, stopped, idle] = String(turns[diff.turn]?.[diff.index - 1]).split('|');
-      const ended = stopped === 'cant' && [want, got].find(p => p[1] === '-end' && p[2] === idle);
+      const { dex } = validator, idle = stoppedActor(turns[diff.turn]?.[diff.index - 1]);
+      const ended = idle && [want, got].find(p => p[1] === '-end' && p[2] === idle);
       const aborted = ended && dex.conditions.get(String(ended[3]).replace(/^move: /, '')).onMoveAborted;
       const slot = aborted && slots.find(x => x.side === identSide(idle) && x.name === identName(idle));
       const set = slot && best.sets[slot.s][slot.i], guessed = set?.boxes?.standIns || [];
@@ -5668,8 +5678,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const reacts = from => from?.startsWith('item: ') && validator.dex.items.get(from.slice(6)).onDamagingHit;
     // A missing item announcement can follow a hit already matched
     // without that item. Keep the item while fitting the hit again.
-    const fitItem = async (slot, item, base = best) => {
-      const trial = item && !done() && await test(replace(base.sets, slot, { item }), base);
+    const fitItem = async (slot, item, base = best, sets = base.sets) => {
+      const trial = item != null && !done() && await test(replace(sets, slot, { item }), base);
       if (!trial) return false;
       if (better(trial.score, next.score)) next = trial;
       if (!further() && readable(trial)) await solveHits(trial);
@@ -8848,8 +8858,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       // A refusal to lose an item may be silent with an empty slot.
       if (want[1] === '-activate' && want[3]?.startsWith('ability: ') &&
-          validator.dex.abilities.get(want[3].slice(9)).onTakeItem &&
-          await occupy(best, shownBy(want[2]))) break experiments;
+          validator.dex.abilities.get(want[3].slice(9)).onTakeItem) {
+        const holder = shownBy(want[2]);
+        if (await occupy(best, holder)) break experiments;
+        // An attacker with an item of its own may never try to take this one.
+        for (const [, , who] of hitsBeforeEffect()) {
+          const by = shownBy(who);
+          if (!holder || !by || by.pinned || !by.items.length) continue;
+          const set = best.sets[holder.s][holder.i];
+          if (!set.item && (holder.pinned || !holder.items.length)) continue;
+          const sets = set.item ? best.sets : replace(best.sets, holder, { item: plainItem(set) });
+          if (await fitItem(by, '', best, sets)) break experiments;
+        }
+      }
       // A silent transfer can leave an item unavailable for a later
       // removal or exchange. An unexpected transfer can also take
       // away an item suggested by a later effect. Try occupying the
