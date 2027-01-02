@@ -1643,7 +1643,11 @@ function choiceFor(side, plan, state, notes) {
       // Failed choices can look alike but leave different PP. Prefer a
       // foe without a deduction handler over a guess from a later use.
       const guess = action.landsOn && !action.aimed && !side.battle.dex.moves.get(action.moveid).flags.charge;
-      const extra = suffix => side.foe.active[Number(suffix) - 1]?.getAbility().onDeductPP;
+      // Who stands there by then can come in on this turn.
+      const extra = suffix => {
+        const sent = plan.switches[side.foe.id][Number(suffix) - 1];
+        return (sent ? side.foe.pokemon.find(p => p.name === sent.name) : side.foe.active[Number(suffix) - 1])?.getAbility().onDeductPP;
+      };
       const unseen = (!action.target || guess) && options.length > 1, dear = unseen && options.find(s => Number(s) > 0 && extra(s));
       if (dear && extra(options[0])) {
         const free = options.findIndex(s => Number(s) > 0 && !extra(s));
@@ -3795,7 +3799,9 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, sub
 
     if (diff) {
       const describe = (diff, lines) => {
-        if (state.unspent) diff.unspent = state.unspent;
+        // An Encore that ends too late here, like a move still offered where the replay shows a Struggle, has PP left.
+        const ran = /^\|-end\|(p[12])[a-d]: (.+)\|Encore$/.exec(diff.expected || '');
+        if (state.unspent || ran) diff.unspent = [...state.unspent || [], ...ran ? [`${ran[1]}: ${ran[2]}`] : []];
         if (state.disabled && !diff.refused) diff.refused = state.disabled.map(p => `${p.side.id}:${slotOf(p.side, p)}`);
         const [, kind, who, hp] = String(diff.actual || '').split('|');
         const over = kind === '-damage' && hp === '0 fnt' && excess.findLast(x => x.who === who);
@@ -4308,7 +4314,7 @@ async function reconstructOnce({
     run = await playThrough({ ...common, why: 'after clearing a turn', subs });
   }
 
-  // Those of one that struggles here in the replay and was still offered a move in the trial, the latest first.
+  // Those of one that has no PP left here in the replay and had some in the trial, the latest first.
   const spentMore = ({ badTurn, diffs: [d] }, cheap) => cheap.filter(use => use.turn < badTurn && d?.unspent?.includes(use.of)).reverse();
   // No snapshot says what was picked before it.
   const choose = to => { if (to !== picks) { common.picks = picks = to; common.snaps = new Map(); } };
@@ -4317,8 +4323,7 @@ async function reconstructOnce({
   let stop = null;
   for (let t = run.badTurn, last = -1; t !== null; last = t, t = run.badTurn) {
     if (Date.now() >= deadline) { stop = 'deadline'; break; }
-    // As many of its targets as it takes were the other one.
-    const before = picks;
+    // As many of its targets as it takes were the other one. Where that is not all of it, a die of this turn can be the rest.
     let fits = null;
     for (const { turn, pick } of spentMore(run, run.cheap)) {
       const was = picks;
@@ -4326,9 +4331,9 @@ async function reconstructOnce({
       const next = await playThrough({ ...common, why: 'after more PP was spent', subs });
       if (next.badTurn !== null && next.badTurn < t) choose(was);
       else if (next.badTurn !== t || !spentMore(next, run.cheap).length) { fits = next; break; }
+      else run = { ...next, cheap: run.cheap };
     }
     if (fits) { run = fits; t = -1; continue; }
-    choose(before);
     // The search of a turn plays it as the whole game does. Where the game still fails on it, it would again.
     if (t <= last) { stop = run.diffs[0]?.index === -1 ? run.diffs[0].cap || 'refused' : 'stuck'; break; }
     onProgress(`turn ${t}: settling draws - observed ${run.diffs[0]?.expected ?? '(nothing)'}`);

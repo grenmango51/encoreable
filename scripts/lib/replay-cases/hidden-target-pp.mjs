@@ -23,4 +23,13 @@ export default async ({ played, searchReplay }) => {
   assert.equal(spent.observed.filter(l => /^\|move\|p1a: Kingambit\|Struggle\|/.test(l)).length, 2);
   const again = await searchReplay({ ...spent, known: [true, true], maxTrials: 1 });
   assert(again.built.report.complete, JSON.stringify(again.built.report.diffs[0]));
+  // So was one that ran out while an Encore held its user to it, which then ends before its time. Who takes the Pressure
+  // along can come in on the turn itself, and the last of its PP goes on the turn that shows it.
+  const encored = played('gen9doublesou', [
+    [{ species: 'Raging Bolt', ability: 'Protosynthesis', moves: ['Thunderclap', 'Calm Mind'] }, { species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }],
+    [{ species: 'Dondozo', ability: 'Unaware', moves: ['Curse'] }, { species: 'Whimsicott', ability: 'Prankster', moves: ['Cotton Guard', 'Encore'] }, { species: 'Kyurem', ability: 'Pressure', moves: ['Dragon Dance'] }],
+  ], ['team 12', 'team 123'], [['move 1 1, move 1', 'switch 3, move 1'], ...Array(2).fill(['move 1 1, move 1', 'move 1, move 1']), ['move 1 1, move 1', 'move 1, move 2 1']], 0);
+  assert(encored.observed.includes('|-end|p1a: Raging Bolt|Encore'), encored.observed.join('\n'));
+  const { built: ended } = await searchReplay({ ...encored, known: [true, true], maxTrials: 1 });
+  assert(ended.report.complete, JSON.stringify(ended.report.diffs[0]));
 };
