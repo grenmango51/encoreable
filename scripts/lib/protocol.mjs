@@ -571,21 +571,24 @@ function unmaskBySheet(out, side, sheet, disguises, forced) {
   if (!users.length) return;
   const single = users.length === 1 ? users[0] : null;
   const byName = new Map(sheet.members.map(m => [m.name, m]));
-  const stays = new Map();
+  const stays = new Map(), fainted = new Set();
   const close = (slot, end) => {
     const stay = stays.get(slot);
     stays.delete(slot);
     if (!stay || stay.spoiled || !stay.proved && !stay.as && !stay.item) return;
-    // With several users, try one whose trial set covers the whole stay.
+    // With several users, try one that is left and whose trial set covers the whole stay.
     // This is a choice for playback only. No preview sheet settles it.
-    const actor = single || users.find(user => (!stay.as || user.name === stay.as) && (!stay.item || user.item === stay.item) &&
-      stay.moves.every(move => user.moves.has(move)));
+    const could = users.filter(user => (!stay.as || user.name === stay.as) && (!stay.item || user.item === stay.item) &&
+      (stay.as || user.name !== stay.name && !stay.gone?.has(user.name)));
+    const actor = single || could.find(user => stay.moves.every(move => user.moves.has(move))) || (stay.forced ? could[0] : undefined);
     if (!actor) return;
     rename(out, stay, slot, actor.name, end);
     if (disguises[side] && !disguises[side].includes(stay.name)) disguises[side].push(stay.name);
   };
   for (let i = 0; i < out.length; i++) {
     const parts = String(out[i]).split('|');
+    // A benched teammate healed after fainting is available again.
+    if (fainted.size && parts[1] === '-heal' && parts[2]?.startsWith(side + ': ')) fainted.delete(parts[2].slice(4));
     const m = /^(p[1-4][a-d]): (.+)$/.exec(parts[2] || '');
     if (!m || !m[1].startsWith(side)) continue;
     const [, slot, name] = m;
@@ -604,14 +607,19 @@ function unmaskBySheet(out, side, sheet, disguises, forced) {
         moves: single ? null : [],
         // A playback trial can name which user to try at this entrance.
         as: !single && forced?.get?.(i),
-        proved: single && (forced?.has(i) || sheet.exact && max && !could(shown, max) && could(single, max)),
+        gone: !single && fainted.size ? new Set(fainted) : null, forced: forced?.has(i),
+        proved: forced?.has(i) || single && sheet.exact && max && !could(shown, max) && could(single, max),
       });
       continue;
     }
     if (kind === 'swap') { swapStays(stays, slot, parts[3], i); continue; }
     const stay = stays.get(slot);
+    if (kind === 'faint') {
+      if (name === stay?.name) close(slot, i + 1);
+      if (!single) fainted.add(String(out[i]).split('|')[2].slice(5));
+      continue;
+    }
     if (!stay || name !== stay.name) continue;
-    if (kind === 'faint') { close(slot, i + 1); continue; }
     // A trial item can name a different actor even on a silent stay.
     // Preview sheets do not carry trial items.
     if (!single && !stay.as && kind === '-item' && parts.length === 4) {

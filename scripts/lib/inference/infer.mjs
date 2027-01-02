@@ -159,23 +159,23 @@ function linesForForced(baseSets, known, lines, formatid, forcedAts) {
   for (const [s, team] of baseSets.entries()) {
     if (known?.[s] || !team.some(x => x?.boxes)) continue;
     const side = `p${s + 1}`;
-    const disguiser = team.find(m => setsIllusion(dex, m.ability));
-    if (!disguiser) continue;
-    const pokeLine = lines.find((l) => {
-      const p = l.split('|');
-      return p[1] === 'poke' && p[2] === side && baseOf(p[3].split(',')[0]) === baseOf(disguiser.species);
-    });
-    const listed = pokeLine ? pokeLine.split('|')[3] : `${disguiser.species}, L${disguiser.level || 50}${disguiser.gender ? `, ${disguiser.gender}` : ''}`;
-    // A preview does not say who is shiny. Where its disguise broke later, the log does.
-    const details = disguiser.shiny && !listed.includes(', shiny') ? `${listed}, shiny` : listed;
-    // The moves it showed can name it at other switch-ins than the forced ones too.
-    for (const [at, line] of patched.entries()) {
-      if (line === lines[at]) continue;
-      const p = String(line).split('|');
-      if ((p[1] === 'switch' || p[1] === 'drag') && String(p[2] || '').startsWith(side) && identName(p[2]) === (disguiser.name || disguiser.species) &&
-          p[3] === String(lines[at]).split('|')[3]) {
-        p[3] = details;
-        patched[at] = p.join('|');
+    for (const disguiser of team.filter(m => setsIllusion(dex, m.ability))) {
+      const pokeLine = lines.find((l) => {
+        const p = l.split('|');
+        return p[1] === 'poke' && p[2] === side && baseOf(p[3].split(',')[0]) === baseOf(disguiser.species);
+      });
+      const listed = pokeLine ? pokeLine.split('|')[3] : `${disguiser.species}, L${disguiser.level || 50}${disguiser.gender ? `, ${disguiser.gender}` : ''}`;
+      // A preview does not say who is shiny. Where its disguise broke later, the log does.
+      const details = disguiser.shiny && !listed.includes(', shiny') ? `${listed}, shiny` : listed;
+      // The moves it showed can name it at other switch-ins than the forced ones too.
+      for (const [at, line] of patched.entries()) {
+        if (line === lines[at]) continue;
+        const p = String(line).split('|');
+        if ((p[1] === 'switch' || p[1] === 'drag') && String(p[2] || '').startsWith(side) && identName(p[2]) === (disguiser.name || disguiser.species) &&
+            p[3] === String(lines[at]).split('|')[3]) {
+          p[3] = details;
+          patched[at] = p.join('|');
+        }
       }
     }
   }
@@ -228,7 +228,13 @@ function disguisedStays({ formatid, sets, known, observed, channel }, lines) {
   const own = !known.some(Boolean) ? [] :
     unsettledDisguises(formatid, sets.map(team => Teams.pack(team)), channel, observed, guessed);
   return [...own.filter(stay => !guessed.includes(stay.side)), ...guessed.flatMap((side) => {
-    const sheets = illusionSheetsFromLog(lines, formatid, side);
+    const sheets = illusionSheetsFromLog(lines, formatid, side, true, true);
+    // Any of several users can have been it, each as if it were the only one.
+    const { members } = sheets[side] || { members: [] }, users = members.filter(m => m.illusion);
+    if (users.length > 1) {
+      const stays = users.flatMap(user => unsettledStays(lines, { [side]: { ...sheets[side], members: members.map(m => ({ ...m, illusion: m === user })) } }));
+      return [...new Map(stays.map(stay => [stay.at, stay])).values()].sort((a, b) => a.at - b.at);
+    }
     const shown = unmaskIllusion(lines).lines, seen = unmaskIllusion(lines, sheets).lines;
     const proved = illusionStays(shown, sheets).filter(({ at }) => seen[at] !== shown[at]).map(({ at, turn }) =>
       ({ at, turn, side, slot: lines[at].split('|')[2].slice(0, 3), name: identName(lines[at].split('|')[2]), proved: true }));
