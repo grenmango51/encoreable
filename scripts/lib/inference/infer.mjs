@@ -3691,6 +3691,8 @@ const stage2Question = (best, least = 1) => {
 };
 // How many teams a class of equipment may take to play the whole battle.
 const CLASS_PLAY = { maxTrials: 6, maxProbes: 64 };
+// How many items one reading takes at once: every hit is asked under each.
+const ITEMS_AT_ONCE = 24;
 // A Stage 2B read: one evidence pass, its hits read over the natures left
 // open, none read again a nature at a time. Reading each class so leaves
 // more narrowed for the events than reading fewer classes to the end.
@@ -4712,296 +4714,148 @@ async function inferClosed(options) {
     }
     count('closed 2B team settle events', eventsNow() - tfEv);
 
-    // With no usage cut, hundreds of items can survive. An unread
-    // class leaves the whole spread domain open. Ask the same question
-    // over groups instead, keeping the other hidden slots open. Only
-    // intersect after a complete cover, including every ability.
+    // With no usage cut, hundreds of items can survive. A holder keeps what any of its classes leaves, and a class nothing was
+    // read for leaves every spread. So the next class to work on is the one that adds most to its holder, among all of them.
+    // It is read with an item of its own in place of the rebuild's: on the rebuild itself that one would be among the
+    // alternatives too, and where it takes part in a hit it leaves a class more than its own items do. One odd item does the
+    // same to all it is read with. So a class that still adds something after its read is cut in half, down to single items,
+    // and about those the simulator is asked again: the budget can have ended before them, and the teammates can hold less by now.
     if (expandedFormat(formatid) && (!channel || known?.[channel - 1])) {
-      const open = fielded.filter(({ s, i }) => {
+      const groupEvents = eventsNow(), groupStart = readingEvents();
+      const until = Math.min(options.eventDeadline ?? Infinity, groupStart + (channel ? 2_500_000 : 400_000) * budgetScale);
+      const within = () => Date.now() < deadline && readingEvents() < until;
+      const full = refBase.wantTurns.length - 1;
+      const holders = fielded.filter(({ s, i }) => {
         const id = `p${s + 1}:${i}`;
         // With neither side known, only finish partial covers.
         if (!channel && !(equipClasses.get(id)?.length > 1)) return false;
         return finalHidden[id]?.items?.length > 8 && !stage2bComplete.has(id);
-      }).sort((a, b) => {
-        const spA = spreadsLeft(prunedBaseKn.get(`p${a.s + 1}:${a.i}`));
-        const spB = spreadsLeft(prunedBaseKn.get(`p${b.s + 1}:${b.i}`));
-        const fullA = spA === spreadsLeft(blank.get(`p${a.s + 1}:${a.i}`)) ? 0 : 1;
-        const fullB = spB === spreadsLeft(blank.get(`p${b.s + 1}:${b.i}`)) ? 0 : 1;
-        return fullA - fullB || spB - spA;
+      }).map(({ s, i }) => {
+        const pid = `p${s + 1}:${i}`, last = refBase.moveInfoByPid.get(pid)?.lastTurn ?? Infinity, seen = [];
+        // Classes that leave the same are one until something tells them apart.
+        for (const c of equipClasses.get(pid) || []) {
+          const prior = seen.find(kn => sameClassKnowledge(kn, c.knowledge));
+          if (prior) c.knowledge = prior;
+          else seen.push(c.knowledge);
+        }
+        return {
+          s, i, pid, had: spreadsLeft(prunedBaseKn.get(pid)), beforeTurn: last + 1 < full ? last + 1 : Infinity,
+          todo: new Set(equipClasses.get(pid) || []), sum: null, asked: new Set(), read: new Set(), stage: { sets: bestSets, log: refBase.rawInput },
+        };
       });
-      const groupEvents = eventsNow(), groupStart = readingEvents();
-      const until = Math.min(options.eventDeadline ?? Infinity, groupStart + (channel ? 2_500_000 : 400_000) * budgetScale);
-      const withinGroups = () => Date.now() < deadline && readingEvents() < until;
-      if (open.length && withinGroups()) {
-        // Find stateful items the dry alternatives couldn't read. Missing
-        // a hint can cost a cut, never a candidate.
-        const scout = prunedHiddenOf(bestSets);
-        if (channel) {
-          for (const { s, i } of open) scout[`p${s + 1}:${i}`].statefulItems = new Set();
-          await settleClosedFocus({
-            inputLog: best.built.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
-            focusId: null, hidden: scout, cache: cacheFor(best.built.inputLog), simCache, disguiseCandidates, deadline, eventDeadline: until, ...QUICK_READ,
-          });
-        }
-        // Keep the item lists, abilities and orders of each class separate.
-        for (const { s, i } of open) {
-          const seen = [];
-          for (const c of equipClasses.get(`p${s + 1}:${i}`) || []) {
-            const prior = seen.find(kn => sameClassKnowledge(kn, c.knowledge));
-            if (prior) c.knowledge = prior;
-            else seen.push(c.knowledge);
-          }
-        }
-        // The classes of these items, each cut off from the other items it has.
-        const classesOf = (pid, names) => {
-          const covered = new Set(names), classes = equipClasses.get(pid) || [];
-          for (const c of [...classes]) {
-            const items = c.items.filter(name => covered.has(name));
-            if (!items.length || items.length === c.items.length) continue;
-            classes.push({ ...c, items: c.items.filter(name => !covered.has(name)) });
-            c.items = items;
-          }
-          return classes.filter(c => covered.has(c.items[0]));
-        };
-        const full = refBase.wantTurns.length - 1;
-        const scoutCost = readingEvents() - groupStart;
-        const unfinished = open.map(({ s, i }) => {
-          const pid = `p${s + 1}:${i}`;
-          return { s, i, pid, abilities: scout[pid].abilities };
+      const itemsOf = own => [...new Set(own.flatMap(c => c.items))].sort((a, b) => itemHooks(a) - itemHooks(b));
+      const drop = (h, c) => {
+        h.todo.delete(c);
+        equipClasses.set(h.pid, equipClasses.get(h.pid).filter(x => x !== c));
+      };
+      // The classes of these items, each cut off from the other items it has.
+      const cut = (h, own, names) => own.flatMap((c) => {
+        const items = c.items.filter(name => names.includes(name));
+        h.read.delete(c);
+        if (!items.length || items.length === c.items.length) return items.length ? [c] : [];
+        const part = { ...c, items };
+        c.items = c.items.filter(name => !items.includes(name));
+        h.todo.add(part);
+        equipClasses.get(h.pid).push(part);
+        return [part];
+      });
+      const addsMost = (h) => {
+        if (h.next) return h.next;
+        const adds = byClassKnowledge((kn) => {
+          if (!h.sum) return spreadsLeft(kn);
+          const both = cloneOneKn(h.sum);
+          uniteKnowledge(both, kn);
+          return spreadsLeft(both) - spreadsLeft(h.sum);
         });
-        const unfinishedOf = [...unfinished];
-        const agenda = channel ? unfinished.map(t => {
-          const { items, statefulItems } = scout[t.pid];
-          return { ...t, groups: groupedItems(dex, items, statefulItems) };
-        }) : [];
-        const split = pool => [0, 1].map(parity => ({ pool: pool.filter((_, n) => n % 2 === parity) }));
-        const refine = [], extra = [];
-        // Keep the classes already narrower than half the holder's
-        // spreads. Ask about each remaining item with every ability,
-        // reading individual natures only after the faster passes.
-        const finish = ({ s, i, pid, abilities }, natures = false) => {
-          const cutoff = spreadsLeft(prunedBaseKn.get(pid)) / (channel ? 2 : 1);
-          const classes = equipClasses.get(pid) || [];
-          const volume = byClassKnowledge(kn => spreadsLeft(kn));
-          const broad = classes.filter(c => volume(c.knowledge) >= cutoff);
-          const items = new Set(broad.flatMap(c => c.items));
-          if (!items.size || items.size > (natures ? MAX_EQUIP_CLASSES : 2)) return;
-          if (natures && broad.length === classes.length) return;
-          let union;
-          for (const c of classes) if (!broad.includes(c)) {
-            if (!union) union = cloneOneKn(c.knowledge);
-            else uniteKnowledge(union, c.knowledge);
-          }
-          // A fixed item can disturb the order before the first hit.
-          // In a spectator view keep the rebuilt order and ask the
-          // simulator about all remaining items together on each hit.
-          const groups = channel ? [...items].map(item => ({ item })) : [{ pool: [...items] }];
-          return { s, i, pid, abilities, groups, union, natures };
-        };
-        targets: while (withinGroups() && (agenda.length || refine.length || extra.length || unfinished.length)) {
-          // A holder can enter and leave without taking or dealing a
-          // hit. Finish the covers with damage evidence first, including
-          // any groups that need another split.
-          const hit = agenda.findIndex(t => best.hitPartners?.get(t.pid)?.length);
-          const task = agenda.length ? agenda.splice(Math.max(0, hit), 1)[0] : refine.shift() || extra.shift() || finish(unfinished.shift(), !!channel);
-          if (!task) continue;
-          const { s, i, pid, abilities, groups } = task;
-          const base = prunedBaseKn.get(pid);
-          const before = spreadsLeft(base);
-          // A verified prefix can suffice for a single holder. Stop
-          // after its last active turn in the rebuild, even if a later
-          // interaction might narrow its spread further.
-          const last = refBase.moveInfoByPid.get(pid)?.lastTurn ?? Infinity;
-          const end = last + 1 < full ? last + 1 : Infinity;
-          const started = groups.length;
-          let cost = scoutCost, turnsRead = full;
-          let union = task.union;
-          const next = task.next ??= { s, i, pid, abilities, groups: [], retry: true, union: task.union && cloneOneKn(task.union) };
-          while (groups.length) {
-            const { item, pool } = groups.shift();
-            if (!withinGroups()) break targets;
-            let inputLog = best.built.inputLog;
-            let hidden;
-            if (pool) {
-              const values = [...new Set([bestSets[s][i].item || '', ...pool])];
-              hidden = { ...finalHidden, [pid]: { items: values, abilities } };
-            } else {
-              const changed = cloneTeamsWithBoxes(bestSets, (cs, ci) => cs === s && ci === i ? { item } : {});
-              const candSets = withItemClause(changed, s, i);
-              const patches = diffPatches(candSets);
-              if (patches.length) inputLog = patchInputLogTeams(refBase.rawInput, formatid, patches);
-              hidden = prunedHiddenOf(candSets, pid, true);
-              if (abilities) hidden[pid] = { abilities };
-            }
-            // A long battle can exhaust the allowance before the last
-            // group. Starting with the scout, share the remaining events
-            // between the groups at the observed cost per turn.
-            const began = readingEvents();
-            const share = (until - began) / (groups.length + 1);
-            const stop = cost ? Math.max(2, Math.floor(share * turnsRead / cost)) : Infinity;
-            const beforeTurn = stop < Math.min(end, full) ? stop : end;
-            if (beforeTurn < end) count('closed item group prefixes shortened');
-            else if (beforeTurn < Infinity) count('closed item groups read through the last active turn');
-            const read = await settleClosedFocus({
-              inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn, focusId: pid,
-              hidden, cache: cacheFor(inputLog), simCache, disguiseCandidates, deadline, eventDeadline: until, focusSet: focusSetFor(pid), beforeTurn, ...QUICK_READ, naturePasses: !!task.natures,
-            });
-            cost += readingEvents() - began;
-            turnsRead += Math.min(beforeTurn, full);
-            // The limit stops the next group. A final group that
-            // crossed it can still finish the cover on this pass.
-            // As in the single-class pass, a completed empty prefix
-            // under a fixed item supplies no spreads to the union.
-            if (read.empty && !pool) continue;
-            if (read.empty || !read.focusKn) continue targets;
-            const left = spreadsLeft(read.focusKn);
-            if (left >= before) {
-              // A large product of hidden callbacks can leave a hit
-              // unread. If even after splitting the remaining work has
-              // halved, try to finish it now. Otherwise let the other
-              // holders go first. Only the entire cover can narrow.
-              if (pool?.length > 1) {
-                count('closed item groups split');
-                groups.unshift(...split(pool));
-                task.union = union;
-                if (task.retry) refine.unshift(task);
-                else if (groups.length * 2 <= started) agenda.unshift(task);
-                else agenda.push(task);
-              }
-              continue targets;
-            }
-            // The whole slot needs a complete cover. A subset of a
-            // class can already keep this group's bound, since the read
-            // left all its abilities open. Leave the other items alone.
-            const narrow = byClassKnowledge(kn => clampTo(read.focusKn, kn));
-            for (const c of classesOf(pid, pool || [item])) c.knowledge = narrow(c.knowledge);
-            if (!union) union = cloneOneKn(read.focusKn);
-            else uniteKnowledge(union, read.focusKn);
-            // Split all pools keeping half the input or more. If none
-            // does, remember the widest one in case it still accounts
-            // for most of the surviving spreads.
-            if (pool?.length > 1 && left * 2 >= before && next.left * 2 >= before) {
-              next.groups.push(...split(pool));
-              continue;
-            }
-            let keep = read.focusKn;
-            if (pool?.length > 1 && left > (next.left ?? 0)) {
-              keep = next.widest;
-              next.widest = read.focusKn;
-              next.left = left;
-              next.groups = split(pool);
-            }
-            if (keep && !next.union) next.union = keep;
-            else if (keep) uniteKnowledge(next.union, keep);
-          }
-          if (!union) continue;
-          tighten(union);
-          const bound = clampTo(union, base), remaining = spreadsLeft(bound);
-          if (remaining >= before) {
-            // A split can leave one or two items accounting for most
-            // of the uncertainty. Read those with fixed items, keeping
-            // every other class in the cover, including unread ones.
-            if (task.retry && next.left * 2 >= before && withinGroups()) {
-              const last = finish(task);
-              if (last) extra.push(last);
-            }
-            continue;
-          }
-          prunedBaseKn.set(pid, bound);
-          const narrow = byClassKnowledge(kn => clampTo(kn, bound));
-          for (const c of equipClasses.get(pid) || []) c.knowledge = narrow(c.knowledge);
-          count('closed grouped item reads narrowed');
-          if (next.left * 2 >= remaining && next.union) {
-            delete next.widest;
-            // Spend spare reads only after the broad covers finish.
-            (task.retry || next.left * 2 < before ? extra : refine).push(next);
+        let first = null;
+        for (const c of h.todo) {
+          if (!adds(c.knowledge)) h.todo.delete(c);
+          else if (!first || adds(c.knowledge) > adds(first.knowledge)) first = c;
+        }
+        return h.next = { own: [...h.todo].filter(c => c.knowledge === first.knowledge), share: first ? adds(first.knowledge) / h.had : 0 };
+      };
+      const readOn = async (h, own, sets, log, held = []) => {
+        const { s, i, pid } = h, items = [...new Set([...held, ...itemsOf(own)])], abilities = [...new Set(own.flatMap(c => c.abilities))];
+        const { empty, focusKn, whole } = await settleClosedFocus({
+          inputLog: log, observed: lines, channel, baseKnowledge: prunedBaseKn, focusId: pid, cache: cacheFor(log), simCache, disguiseCandidates, deadline, eventDeadline: until,
+          hidden: { ...prunedHiddenOf(sets, pid, items.length === 1), ...(items.length * abilities.length > 1 ? { [pid]: { items, abilities } } : {}) },
+          focusSet: focusSetFor(pid), beforeTurn: h.beforeTurn, ...QUICK_READ,
+        });
+        count(`closed item classes read${held.length ? ' with the rebuild\'s own' : ''}, ${empty ? 'emptied' : whole ? 'whole' : 'stopped short'}`);
+        if (empty) for (const c of own) drop(h, c);
+        else if (focusKn) {
+          const narrow = byClassKnowledge(kn => clampTo(focusKn, kn));
+          for (const c of own) c.knowledge = narrow(c.knowledge);
+        }
+        return empty || whole;
+      };
+      const readWithOwn = async (h, own) => {
+        const { s, i, stage } = h, usual = toID(bestSets[s][i].ability), [item] = itemsOf(own), { abilities } = own.find(c => c.items.includes(item));
+        const change = { item, ability: abilities.find(x => toID(x) === usual) ?? abilities[0] };
+        const sets = withItemClause(cloneTeamsWithBoxes(stage.sets, (cs, ci) => (cs === s && ci === i ? change : {})), s, i), patches = diffPatches(sets, stage.sets);
+        if (await readOn(h, own, sets, patches.length ? patchInputLogTeams(stage.log, formatid, patches) : stage.log)) return;
+        // The spreads do not suit this item. Those of a play that has it suit others like it too, and the next classes are read there.
+        if (!h.played && within()) {
+          h.played = true;
+          const play = await playback.playedWith?.(`p${s + 1}`, i, change, CLASS_PLAY);
+          count(`closed holders ${play ? 'played' : 'not played'} with another item`);
+          if (play) {
+            h.stage = { sets: cloneTeamsWithBoxes(bestSets, (cs, ci) => { const { item, ability } = play.sets[cs][ci]; return { item, ability }; }), log: play.built.inputLog };
+            if (await readOn(h, own, h.stage.sets, h.stage.log)) return;
           }
         }
-        // A holder keeps what any of its classes leaves, so only one that leaves what the others do not is worth more work, the
-        // one that adds most first. The simulator is asked about its items again: the budget can have ended before them, and the
-        // teammates can hold less by now. Then it is read with one of its own items in place of the rebuild's. Each group above
-        // was read with that one among its items, and where it takes part in a hit it leaves a group more than they do. A log that
-        // stops short there has spreads that do not suit the item, and the class is read on a play that has others.
-        for (const { s, i, pid } of channel ? unfinishedOf : []) {
-          const had = spreadsLeft(prunedBaseKn.get(pid)), last = refBase.moveInfoByPid.get(pid)?.lastTurn ?? Infinity;
-          const beforeTurn = last + 1 < full ? last + 1 : Infinity, asked = new Set(), replaced = new Set();
-          const gone = new Set(), out = c => { gone.add(c); todo.delete(c); };
-          const todo = new Set(equipClasses.get(pid) || []);
-          let sum = null;
-          const readOn = async (own, sets, inputLog) => {
-            const items = [...new Set(own.flatMap(c => c.items))], abilities = [...new Set(own.flatMap(c => c.abilities))];
-            const read = await settleClosedFocus({
-              inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn, focusId: pid, cache: cacheFor(inputLog), simCache, disguiseCandidates, deadline, eventDeadline: until,
-              hidden: { ...prunedHiddenOf(sets, pid, items.length === 1), ...(items.length * abilities.length > 1 ? { [pid]: { items, abilities } } : {}) },
-              focusSet: focusSetFor(pid), beforeTurn, ...QUICK_READ,
-            });
-            if (read.empty) own.forEach(out);
-            else if (read.focusKn) {
-              const narrow = byClassKnowledge(kn => clampTo(read.focusKn, kn));
-              for (const c of own) c.knowledge = narrow(c.knowledge);
-            }
-            return read.empty || read.whole;
-          };
-          while (todo.size && withinGroups()) {
-            const most = byClassKnowledge((kn) => {
-              if (!sum) return spreadsLeft(kn);
-              const both = cloneOneKn(sum);
-              uniteKnowledge(both, kn);
-              return spreadsLeft(both) - spreadsLeft(sum);
-            });
-            for (const c of todo) if (!most(c.knowledge)) todo.delete(c);
-            if (!todo.size) break;
-            const first = [...todo].reduce((a, b) => (most(b.knowledge) > most(a.knowledge) ? b : a)), own = [...todo].filter(c => c.knowledge === first.knowledge);
-            const fresh = [...new Set(own.flatMap(c => c.items))].filter(item => !asked.has(item));
-            if (fresh.length) {
-              for (const item of fresh) asked.add(item);
-              const from = eventsNow();
-              ask(s, i, fresh, Math.max(0, until - readingEvents()) / 2);
-              count('closed items asked about again events', eventsNow() - from);
-              const left = new Set(survivingItems.get(pid)), refuted = refutedPairs.get(pid);
-              for (const c of own) {
-                c.items = c.items.filter(item => left.has(item) && !c.abilities.every(ability => refuted?.has(`${toID(item)}|${toID(ability)}`)));
-                if (!c.items.length) out(c);
-              }
-              continue;
-            }
-            const plain = own.flatMap(c => c.items.map(item => ({ item, ability: c.abilities.find(x => toID(x) === toID(bestSets[s][i].ability)) ?? c.abilities[0], hooks: itemHooks(item) }))).reduce((a, b) => (b.hooks < a.hooks ? b : a));
-            if (!replaced.has(first)) {
-              for (const c of own) replaced.add(c);
-              const { item, ability } = plain;
-              const sets = withItemClause(cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { item, ability } : {})), s, i), patches = diffPatches(sets);
-              const whole = await readOn(own, sets, patches.length ? patchInputLogTeams(refBase.rawInput, formatid, patches) : best.built.inputLog);
-              count(`closed classes read with an item of their own${whole ? '' : ', stopped short'}`);
-              if (!whole) continue;
-            } else {
-              const play = await playback.playedWith?.(`p${s + 1}`, i, { item: plain.item, ability: plain.ability }, CLASS_PLAY);
-              count(`closed classes ${play ? 'played' : 'not played'} with an item of their own`);
-              if (play) await readOn(own, cloneTeamsWithBoxes(bestSets, (cs, ci) => { const { item, ability } = play.sets[cs][ci]; return { item, ability }; }), play.built.inputLog);
-            }
-            for (const c of own) {
-              if (!todo.delete(c)) continue;
-              if (!sum) sum = cloneOneKn(c.knowledge);
-              else uniteKnowledge(sum, c.knowledge);
-            }
+        if (within()) await readOn(h, own, bestSets, refBase.rawInput, [bestSets[s][i].item || '']);
+      };
+      while (within()) {
+        const h = holders.reduce((a, b) => (a && addsMost(a).share >= addsMost(b).share ? a : b), null);
+        if (!h || !addsMost(h).share) break;
+        let { own } = h.next;
+        h.next = null;
+        const items = itemsOf(own);
+        // What one plain item leaves is the least the holder can keep. It can be all there is.
+        const size = !h.read.size && !h.sum ? 1 : own.every(c => h.read.has(c)) ? Math.ceil(items.length / 2) : ITEMS_AT_ONCE;
+        if (size < items.length) own = cut(h, own, items.slice(0, size));
+        if (size === 1 || items.length === 1) {
+          const [item] = itemsOf(own);
+          if (!h.asked.has(item)) {
+            h.asked.add(item);
+            const from = eventsNow();
+            ask(h.s, h.i, [item], (until - readingEvents()) / 4);
+            count('closed items asked about again events', eventsNow() - from);
+            const refuted = refutedPairs.get(h.pid), left = survivingItems.get(h.pid).includes(item);
+            for (const c of own) if (!left || c.abilities.every(ability => refuted?.has(`${toID(item)}|${toID(ability)}`))) drop(h, c);
+            own = own.filter(c => h.todo.has(c));
+            if (!own.length) continue;
           }
-          const classes = (equipClasses.get(pid) || []).filter(c => !gone.has(c));
-          if (!classes.length) continue;
-          equipClasses.set(pid, classes);
-          const held = new Set(classes.flatMap(c => c.items));
-          survivingItems.set(pid, survivingItems.get(pid).filter(item => held.has(item)));
-          const union = cloneOneKn(classes[0].knowledge);
-          for (const c of classes.slice(1)) uniteKnowledge(union, c.knowledge);
-          tighten(union);
-          const bound = clampTo(union, prunedBaseKn.get(pid));
-          if (spreadsLeft(bound) >= had) continue;
-          prunedBaseKn.set(pid, bound);
-          const narrow = byClassKnowledge(kn => clampTo(kn, bound));
-          for (const c of classes) c.knowledge = narrow(c.knowledge);
-          count('closed holders narrowed class by class');
         }
-        if (channel) applyItemCuts();
-        count('closed grouped item reads events', eventsNow() - groupEvents);
+        await readWithOwn(h, own);
+        const single = itemsOf(own).length === 1;
+        for (const c of own) {
+          if (!h.todo.has(c)) continue;
+          h.read.add(c);
+          if (!single) continue;
+          h.todo.delete(c);
+          if (!h.sum) h.sum = cloneOneKn(c.knowledge);
+          else uniteKnowledge(h.sum, c.knowledge);
+        }
       }
+      for (const { pid, had } of holders) {
+        const classes = equipClasses.get(pid) || [];
+        if (!classes.length) continue;
+        const held = new Set(classes.flatMap(c => c.items));
+        survivingItems.set(pid, survivingItems.get(pid).filter(item => held.has(item)));
+        const union = cloneOneKn(classes[0].knowledge);
+        for (const c of classes.slice(1)) uniteKnowledge(union, c.knowledge);
+        tighten(union);
+        const bound = clampTo(union, prunedBaseKn.get(pid));
+        if (spreadsLeft(bound) >= had) continue;
+        prunedBaseKn.set(pid, bound);
+        const narrow = byClassKnowledge(kn => clampTo(kn, bound));
+        for (const c of classes) c.knowledge = narrow(c.knowledge);
+        count('closed holders narrowed class by class');
+      }
+      if (channel) applyItemCuts();
+      count('closed grouped item reads events', eventsNow() - groupEvents);
     }
 
     // Keep the ordinary equipment search and its budgets intact.
