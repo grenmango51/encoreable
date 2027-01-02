@@ -4125,6 +4125,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               const initial = !done() && await test(sets, base);
               if (initial && better(initial.score, next.score)) next = initial;
               if (further()) return true;
+              // After a Speed boost, even zero investment can leave
+              // the stopped actor ahead. Try its lowest IV as well.
+              if (training.evs && (!initial || level(initial.score, base.score))) {
+                const ivs = { ...set.ivs, spe: training.ivsOf(set, 'spe')[0] };
+                const slower = !done() && await test(replace(sets, first, { ivs }), base);
+                if (slower && better(slower.score, next.score)) { next = slower; return true; }
+              }
               if (initial && Number.isFinite(initial.score[2])) {
                 for (const { slot, stat } of (await inspectStats(initial)).hints) {
                   if (slot !== by || stat === 'spe') continue;
@@ -7387,6 +7394,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             // still put the wrong move first at the same line.
             await ranked(model, step, 1);
             if (further()) return true;
+            // The silent entrant can expose an order that needs
+            // another actor to give up its guessed Speed item.
+            if (ability) for (const rival of actorsOf(other)) {
+              if (rival?.items.length && validator.dex.items.get(trial.sets[rival.s][rival.i].item).onModifySpe &&
+                  await tryRival(model, { ...step, rival })) return true;
+            }
             // Taking off a guessed item can expose a wrong order at the
             // very same line. Try the empty slot with the right Speed
             // before a different item locks its holder into this move.
