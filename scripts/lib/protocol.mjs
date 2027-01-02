@@ -290,6 +290,9 @@ export function beatUpOff(names, strengths, lines, side, scale = () => 1, screen
   const weigh = () => {
     const hits = use?.hits || [];
     use = null;
+    // If some hits leave the display unchanged and the others
+    // cost just one point, rounding can make the stronger hit look weaker.
+    if (hits.some(x => !x.lost) && hits.every(x => x.lost <= 1)) return;
     const offOf = hits => {
       const sum = by => hits.reduce((total, hit) => total + by(hit), 0), scale = sum(x => x.lost * x.by) / sum(x => x.by ** 2);
       return hits.length > 1 ? sum(x => (x.lost - scale * x.by) ** 2 / ((0.05 * scale * x.by) ** 2 + x.exact ** 2)) : 0;
