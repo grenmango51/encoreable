@@ -3539,7 +3539,7 @@ function hearClosedEquipment({ formatid, built, bestSets, observed, channel, kno
     }
     if (globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG) for (const [k, why] of heard.why) if (k.startsWith(`${pid}|`)) globalThis.process.stderr.write(`[heard] ${k} ${setOf(pid).species}: ${heard.out.has(k) ? 'out' : 'kept'}, ${why}\n`);
   }
-  return { base, alike: heard.alike, refutedPairs: heard.pairs, refutedCount: heard.out.size };
+  return { base, alike: heard.alike, whole: heard.whole, refutedPairs: heard.pairs, refutedCount: heard.out.size };
 }
 
 function propagateClosedItemClause(sets, known, survivingItems, itemClause) {
@@ -4064,7 +4064,7 @@ async function inferClosed(options) {
     propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
 
     options.onProgress?.('closed sheet: trying each unseen item and ability');
-    const { base: refBase, alike, refutedPairs, refutedCount } = hearClosedEquipment({
+    const { base: refBase, alike, whole, refutedPairs, refutedCount } = hearClosedEquipment({
       formatid, dex, built: built, bestSets, observed, channel, known, fielded, survivingItems, survivingAbilities, itemClause, deadline,
       eventCap: stage2aEventCap,
       eventCapMax: stage2aEventCapMax,
@@ -4292,6 +4292,96 @@ async function inferClosed(options) {
     // initial budget.
     const classReads = partitions.reduce((n, p) => n + (!p.trivial && p.rawClasses.length > 1
       ? p.rawClasses.filter(c => !c.unread).length : 0), 0);
+    function applyItemCuts() {
+      // Re-apply Item Clause across teammates' equipment classes after Stage 2B,
+      // then hold every class to its slot's final item list: the propagation
+      // above may already have narrowed a list whose classes were published.
+      if (propagateClosedItemClause(bestSets, known, survivingItems, itemClause)) stage2bChanged = true;
+      for (const [pid, classes] of equipClasses) {
+        if (!survivingItems.has(pid)) continue;
+        const allowedI = new Set(survivingItems.get(pid).map(toID));
+        const kept = classes.map(c => ({ ...c, items: c.items.filter(it => allowedI.has(toID(it))) })).filter(c => c.items.length);
+        if (!kept.length || kept.reduce((n, c) => n + c.items.length, 0) === classes.reduce((n, c) => n + c.items.length, 0)) continue;
+        stage2bChanged = true;
+        if (kept.length < classes.length) {
+          const unionKn = cloneOneKn(kept[0].knowledge);
+          for (let k = 1; k < kept.length; k++) uniteKnowledge(unionKn, kept[k].knowledge);
+          tighten(unionKn);
+          if (isEmptiedKn(unionKn)) continue;
+          const bkn = prunedBaseKn.get(pid);
+          if (intersectKnowledge(bkn, unionKn.keys, unionKn.dom, unionKn.ties, unionKn.natures)) {
+            tighten(bkn);
+            for (const c of kept) c.knowledge = clampTo(c.knowledge, bkn);
+          }
+        }
+        equipClasses.set(pid, kept);
+      }
+    }
+    // ---- each class read by itself
+    // The rebuild is read once under every class alone, its holder's list cut down to it. All reads are of the one
+    // battle and share its rows. A Pokemon keeps what any of its classes leaves, and a teammate's narrower list is a
+    // reason to read a class again.
+    const readClasses = async () => {
+      // One stands for its class: what the rebuild holds, or the one with the least to say.
+      const plainest = (kind, ids, held) => ids.find(x => toID(x) === toID(held)) ?? [...ids].sort((a, b) => hooksOf(kind, a) - hooksOf(kind, b))[0];
+      const hooksOf = (kind, id) => (id ? Object.keys(dex[kind].get(id)).filter(k => /^on[A-Z]/.test(k)).length : 0);
+      const open = partitions.filter(p => !p.trivial && p.rawClasses.length > 1);
+      for (const p of partitions) {
+        equipClasses.set(p.pid, open.includes(p) ? p.rawClasses.map(({ items, abilities }) => ({ items, abilities, as: { items: [plainest('items', items, p.baseItem)], abilities: [plainest('abilities', abilities, p.baseAbil)] }, knowledge: cloneOneKn(prunedBaseKn.get(p.pid)) }))
+          : [{ items: [...p.items], abilities: [...p.abilities], knowledge: cloneOneKn(prunedBaseKn.get(p.pid)), ...(best.orders?.length ? { orders: best.orders } : {}) }]);
+      }
+      // An ability that shows nothing is given to its holder in the rebuild, which leaves only the item to ask about.
+      const logs = new Map();
+      const logWith = (s, i, ability) => {
+        if (toID(ability) === toID(bestSets[s][i].ability)) return best.built.inputLog;
+        const key = `${s}|${i}|${toID(ability)}`;
+        if (!logs.has(key)) { logs.set(key, whole([[s, i, { ability }]])); count(`closed abilities ${logs.get(key) ? 'that play the whole replay' : 'that play otherwise'}`); }
+        return logs.get(key) ?? best.built.inputLog;
+      };
+      const asked = new Map();
+      for (let again = true, pass = 0; again && pass < 3; pass++) {
+        again = false;
+        for (const { pid, items, abilities } of open) {
+          const classes = equipClasses.get(pid), before = spreadsLeft(prunedBaseKn.get(pid)), from = eventsNow(), gone = new Set();
+          for (const c of classes) {
+            if (process.env.ONLYC && !process.env.ONLYC.split(',').includes(toID(c.as.items[0]) + '+' + toID(c.as.abilities[0]))) continue;
+            if (!withinStage2()) { count('closed classes kept unread at the budget'); continue; }
+            const teams = c.items.length === 1 ? cloneTeamsWithBoxes(bestSets, (cs, ci) => (`p${cs + 1}:${ci}` === pid ? { item: c.items[0] } : {})) : bestSets;
+            const hidden = { ...prunedHiddenOf(teams, pid, c.items.length === 1), [pid]: c.as }, sig = hiddenSig(hidden);
+            if (asked.get(c) === sig) continue;
+            const inputLog = logWith(Number(pid[1]) - 1, Number(pid.split(':')[1]), c.as.abilities[0]);
+            const read = await settleClosedFocus({
+              inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn, focusId: pid, hidden,
+              cache: cacheFor(inputLog), simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline, focusSet: focusSetFor(pid), ...QUICK_READ,
+            });
+            count(`closed classes read${pass ? ' again' : ''}, ${read.empty ? 'emptied' : spreadsLeft(read.focusKn) < before ? 'narrower' : 'as wide'}`);
+            asked.set(c, sig);
+            if (process.env.ONLYC) process.stderr.write(`[cen] ${JSON.stringify(takeCensus().counts)}\n`);
+            if (globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG) globalThis.process.stderr.write(`[class] ${pid} ${c.as.items[0] || 'nothing'} (${c.items.length}) ${c.as.abilities[0]} (${c.abilities.length}): ${read.empty ? 'emptied' : spreadsLeft(read.focusKn)} of ${before}\n`);
+            if (read.empty) { gone.add(c); continue; }
+            c.knowledge = clampTo(read.focusKn, c.knowledge);
+            if (read.orders?.length) c.orders = read.orders;
+          }
+          count(`closed classes read${pass ? ' again' : ''} events`, eventsNow() - from);
+          const left = classes.filter(c => !gone.has(c));
+          if (!left.length) { count('closed holders no class of theirs can be'); continue; }
+          const union = cloneOneKn(left[0].knowledge);
+          for (const c of left.slice(1)) uniteKnowledge(union, c.knowledge);
+          tighten(union);
+          const bound = clampTo(union, prunedBaseKn.get(pid));
+          prunedBaseKn.set(pid, bound);
+          for (const c of left) c.knowledge = clampTo(c.knowledge, bound);
+          equipClasses.set(pid, left);
+          if (gone.size) {
+            survivingItems.set(pid, items.filter(x => left.some(c => c.items.includes(x))));
+            survivingAbilities.set(pid, abilities.filter(x => left.some(c => c.abilities.includes(x))));
+          }
+          if (gone.size || spreadsLeft(bound) < before) { stage2bChanged = true; again = true; }
+        }
+        applyItemCuts();
+      }
+    };
+    if (process.env.NEW2B) await readClasses(); else {
     let classReadsDone = 0;
     let classReadEvents = 0;
     // The first reading and this class search each get a share of
@@ -4594,31 +4684,6 @@ async function inferClosed(options) {
       }
     }
 
-    function applyItemCuts() {
-      // Re-apply Item Clause across teammates' equipment classes after Stage 2B,
-      // then hold every class to its slot's final item list: the propagation
-      // above may already have narrowed a list whose classes were published.
-      if (propagateClosedItemClause(bestSets, known, survivingItems, itemClause)) stage2bChanged = true;
-      for (const [pid, classes] of equipClasses) {
-        if (!survivingItems.has(pid)) continue;
-        const allowedI = new Set(survivingItems.get(pid).map(toID));
-        const kept = classes.map(c => ({ ...c, items: c.items.filter(it => allowedI.has(toID(it))) })).filter(c => c.items.length);
-        if (!kept.length || kept.reduce((n, c) => n + c.items.length, 0) === classes.reduce((n, c) => n + c.items.length, 0)) continue;
-        stage2bChanged = true;
-        if (kept.length < classes.length) {
-          const unionKn = cloneOneKn(kept[0].knowledge);
-          for (let k = 1; k < kept.length; k++) uniteKnowledge(unionKn, kept[k].knowledge);
-          tighten(unionKn);
-          if (isEmptiedKn(unionKn)) continue;
-          const bkn = prunedBaseKn.get(pid);
-          if (intersectKnowledge(bkn, unionKn.keys, unionKn.dom, unionKn.ties, unionKn.natures)) {
-            tighten(bkn);
-            for (const c of kept) c.knowledge = clampTo(c.knowledge, bkn);
-          }
-        }
-        equipClasses.set(pid, kept);
-      }
-    }
     applyItemCuts();
 
     // A class read before a teammate's item was ruled out read its hits and
@@ -4662,6 +4727,7 @@ async function inferClosed(options) {
       }
     }
     for (const classes of equipClasses.values()) for (const c of classes) { delete c.reread; delete c.wide; }
+    }
 
     // Propagate newly narrowed speeds across teammates under the final pruned hidden set!
     // It serves the whole team, so it has work of its own, whatever single classes took.
@@ -4705,7 +4771,7 @@ async function inferClosed(options) {
     // class leaves the whole spread domain open. Ask the same question
     // over groups instead, keeping the other hidden slots open. Only
     // intersect after a complete cover, including every ability.
-    if (expandedFormat(formatid) && (!channel || known?.[channel - 1])) {
+    if (!process.env.NEW2B && expandedFormat(formatid) && (!channel || known?.[channel - 1])) {
       const open = fielded.filter(({ s, i }) => {
         const id = `p${s + 1}:${i}`;
         // With neither side known, only finish partial covers.

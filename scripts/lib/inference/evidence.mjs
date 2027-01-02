@@ -5715,11 +5715,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const h = hidden?.[rec.id];
     if (!h) continue;
     const p = rec.pokemon;
-    if (h.items?.length > 1) {
-      hiddenSlots.push({ rec, kind: 'item', ids: [...new Set(h.items.map(x => toID(x)))], setRaw: p.set.item, setId: toID(p.set.item) });
-    }
-    if (h.abilities?.length > 1) {
-      hiddenSlots.push({ rec, kind: 'ability', ids: [...new Set(h.abilities.map(x => toID(x)))], setRaw: p.set.ability, setId: toID(p.set.ability), bySpecies: new Map() });
+    // A list can leave out what the rebuild holds: the battle is then read under the others alone.
+    for (const [kind, list] of [['item', h.items], ['ability', h.abilities]]) {
+      const ids = [...new Set((list || []).map(x => toID(x)))], setId = toID(p.set[kind]);
+      if (!ids.length || ids.length === 1 && ids[0] === setId) continue;
+      hiddenSlots.push({ rec, kind, ids, setRaw: p.set[kind], setId, without: ids.includes(setId) ? null : setId, ...kind === 'ability' && { bySpecies: new Map() } });
     }
   }
   // The slots that can bear on a run right now: an active Pokemon's, while it
@@ -5757,7 +5757,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (filtered === undefined) {
         const now = new Set(Object.values(sp.abilities || {}).map(a => toID(a)));
         const ids = slot.ids.filter(a => now.has(a));
-        filtered = ids.length > 1 ? { rec: slot.rec, kind: 'ability', ids } : null;
+        filtered = ids.length > 1 || ids.length && slot.without ? { rec: slot.rec, kind: 'ability', ids, without: slot.without } : null;
         slot.bySpecies.set(sp, filtered);
       }
       if (filtered) out.push(filtered);
@@ -5777,7 +5777,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             for (let j = 0; j < slot.ids.length; j++) ids.add(slot.ids[j]);
           }
         }
-        if (ids.size > 1) out.push({ rec: byPokemon.get(p) || { pokemon: p, id: `${side.id}: ${p.name}` }, kind: 'ability', ids: [...ids] });
+        const without = ids.size && !ids.has(pAbil) ? pAbil : null;
+        if (ids.size > 1 || without) out.push({ rec: byPokemon.get(p) || { pokemon: p, id: `${side.id}: ${p.name}` }, kind: 'ability', ids: [...ids], without });
       }
     }
     return out;
@@ -6625,7 +6626,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // Count items, not callback visits. The same item can be inert
     // for several abilities but active for the last one.
     const discounts = checkTypes && slots.map(s => s.kind === 'item' ? new Set() : null);
-    let priced = 0;
+    let priced = 0, replaces = false;
     const seen = new Set();
     hiddenSafe++;
     try {
@@ -6671,6 +6672,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             if (combo[k] !== '') continue;
             const names = dedupItems && slots[k].kind === 'item' ? looked.get(slots[k].rec.pokemon) : null;
             const wildItem = Boolean(names?.has('#item:*'));
+            if (slots[k].without && bearing(slots[k], slots[k].without, looked, forPrepared)) replaces = true;
             for (const id of slots[k].ids) {
               if (!id || rel[k].has(id)) continue;
               const b = bearing(slots[k], id, looked, forPrepared, types, discounts?.[k]);
@@ -6713,7 +6715,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     } finally {
       hiddenSafe--;
     }
-    if (rel.every(r => !r.size)) return null;
+    // What the rebuild holds can bear on the run where none of these does.
+    if (rel.every(r => !r.size) && !replaces) return null;
     const choices = slots.map((sl, k) => [...(sl.ids.some(id => !rel[k].has(id) && !dedupSkipped?.[k].has(id)) ? [''] : []), ...rel[k]]);
     const combos = product(choices);
     if (!combos) return false;
@@ -6754,7 +6757,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             ids.push(id);
           }
         }
-        if (ids.length) bear.push({ slot, ids: ['', ...ids] });
+        const held = slot.without && bearing(slot, slot.without, seen);
+        if (held === 2) blocked = true;
+        if (ids.length || held) bear.push({ slot, ids: ['', ...ids] });
       }
       if (!bear.length) return;
       const combos = product(bear.map(b => b.ids));
@@ -9677,6 +9682,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (!rolling) return random.call(this, from, to);
         if (batch && reading === 'preparation') throw UNRESOLVED_DRY;
         const die = expectedDice[draw++];
+        // Equipment can make a critical hit likelier. Whether it was one is what the log shows.
+        if (die?.chance && reading === null && !branch && !batch && die.from > 1 && from > 1 && to === undefined) return original.crit ? 0 : from - 1;
         if (!die || die.from !== (from ?? -1) || die.to !== (to ?? -1)) throw UNRESOLVED_DRY;
         return die.value;
       }));

@@ -52,7 +52,7 @@ const otherFaces = (d) => {
  *   visible(log), alike(a, b), swap(want, got, turn)   how lines are seen and compared
  *   patch(input, patches), witnesses(battle, mon, shown, hurt), base(pid, field), choices, known, quickClaw
  */
-function play(ctx, { patches = [], from = null, fork = null, parent = null, live, toTurn = Infinity, keep = false, glance = false }) {
+function play(ctx, { patches = [], from = null, fork = null, parent = null, live, toTurn = Infinity, keep = false, glance = false, plain = false }) {
   const stream = new BattleStream({ keepAlive: true }), refusals = [];
   stream.pushMessage = (type, data) => { if (/\|error\|\[(?:Unavailable|Invalid) choice\]/.test(String(data))) refusals.push(String(data)); };
   const input = patches.length && !from ? ctx.patch(ctx.input, patches) : ctx.input;
@@ -420,14 +420,15 @@ function play(ctx, { patches = [], from = null, fork = null, parent = null, live
       }
       const before = refusals.length;
       stream._write(input[ci]);
-      if (!from && input[ci].startsWith('>start')) {
+      if (!from && !plain && input[ci].startsWith('>start')) {
         hook();
         const { start } = battle;
         battle.start = function (...args) { attach(); return start.apply(this, args); };
       }
-      if (refusals.length > before) { refused = battle.turn; break; }
+      if (refusals.length > before) { refused = stream.battle.turn; break; }
     }
   } catch (e) { failed = e; }
+  battle ??= stream.battle;
   if (failed || !battle) { count(`hearing plays that failed: ${failed?.message.slice(0, 80)}`); return { failed: failed || true, settled, dice, snaps, patches }; }
   tick();
   const log = battle.log.slice(), lines = ctx.visible(log);
@@ -495,6 +496,7 @@ function ending(ctx, w, since, tie = false) {
  *   pairs   Map(pid -> Set(`item|ability`)), an item that goes beside one ability and stays beside another
  *   root    the play of the rebuild
  *   alike   (pid, field, id) -> the same text for values that did the same wherever they were heard
+ *   whole   (patches) -> the input log with them, where it plays the whole replay, or null
  */
 export function hearEquipment(ctx, lists, { within = () => true } = {}) {
   const out = new Map(), pairs = new Map(), why = new Map(), started = eventsNow(), live = lists;
@@ -510,7 +512,12 @@ export function hearEquipment(ctx, lists, { within = () => true } = {}) {
       return `${trail(x.w, pid, field, id)}${home ? `>${home.no}${trail(home, pid, field, id)}` : ''}`;
     }).join(' / ');
   };
-  const give = () => { note('events', eventsNow() - started); return { out, pairs, root, why, alike }; };
+  /** The input log with `patches` in it, if it plays the whole replay just so, numbers and all. */
+  const whole = (patches) => {
+    const w = play(ctx, { patches, live: new Map(), plain: true });
+    return !w.failed && w.refused === null && w.at === ctx.lines.length && w.lines.length === w.at ? ctx.patch(ctx.input, patches) : null;
+  };
+  const give = () => { note('events', eventsNow() - started); return { out, pairs, root, why, alike, whole }; };
   if (root.failed || root.at < ctx.trusted) { note('the rebuild played otherwise'); return give(); }
 
   // ---- the other faces of a world's dice
