@@ -103,6 +103,11 @@ const BATTLES = [
   { why: 'An item that starts by itself is no answer to the Terrain before it', formatid: 'gen9doublesou', choices: [['move 1, move 1', 'move 1, move 1']],
     teams: [[{ species: 'Iron Boulder', ability: 'Quark Drive', item: 'Booster Energy', moves: ['Swords Dance'] }, { species: 'Indeedee-F', ability: 'Psychic Surge', item: 'Psychic Seed', moves: ['Calm Mind'] }],
       [{ species: 'Umbreon', ability: 'Inner Focus', moves: ['Calm Mind'] }, { species: 'Milotic', ability: 'Marvel Scale', moves: ['Recover'] }]] },
+  { why: 'What halves a burn halves one that would have taken all there was', formatid: 'gen9ou', seeds: ['7,2,3,4'], choices: [['move 1', 'move 1'], ...Array(3).fill(['move 2', 'move 1'])],
+    teams: [[{ species: 'Dusknoir', ability: 'Pressure', moves: ['Will-O-Wisp', 'Night Shade'] }], [{ species: 'Sinistcha', ability: 'Heatproof', evs: { hp: 252 }, moves: ['Calm Mind'] }]] },
+  { why: 'One that held on at 1 HP has that, also where the recoil knocks the other out', formatid: 'gen9ou', choices: [['move 1', 'move 1'], ['move 2', 'move 1'], ['', 'switch 2'], ['move 1', 'move 1']],
+    teams: [[{ species: 'Blissey', ability: 'Natural Cure', item: 'Leftovers', evs: { def: 252 }, moves: ['Seismic Toss', 'Endure'] }],
+      [{ species: 'Staraptor', ability: 'Intimidate', evs: { atk: 252 }, moves: ['Brave Bird'] }, { species: 'Umbreon', ability: 'Inner Focus', moves: ['Swift'] }]] },
 ];
 
 export default async ({ played, bench, heldTo, refused }) => {

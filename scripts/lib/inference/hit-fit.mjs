@@ -2479,7 +2479,14 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
           const add = (hp, roll) => next.add(state % rollsAt + (hp - was) * place + roll * rollsAt);
           // With the HP of its user followed too, the power is known, and it has to do for a knockout.
           const power = lender >= 0 && Math.floor(state / 4096 ** lender) % 4096, each = power ? aloneAt(part, power, wholes[lender]) : all;
-          if (!span || span[1] < 1 || lasts && last) { if (!(span?.[1] < 1 && power && was) || each.some(some => Math.max(...some) >= was)) add(lasts ? was : 0, left); continue; }
+          const had = rest && Math.floor(state / rest) % 4096, same = from && Math.floor(state / from) % 4096;
+          if (!span || span[1] < 1 || lasts && last) {
+            if (span?.[1] < 1 && power && was && !each.some(some => Math.max(...some) >= was)) continue;
+            // It went by what the other had before that hit, which is left with what the hit left it from here on.
+            if (had && span && was && Math.max(...ofRest.sharesOf(had)) < was) continue;
+            next.add(state % rollsAt + ((lasts ? was : 0) - was) * place - (had ? (had - whose.last) * rest : 0) + left * rollsAt);
+            continue;
+          }
           const shows = hp => hp >= span[0] && hp <= span[1];
           if (pair) {
             const there = 4096 ** other.k, prior = Math.floor(state / there) % 4096;
@@ -2490,7 +2497,6 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
             if (shows(a) && within(b, pair)) next.add(state + (a - was) * place + (b - prior) * there);
             continue;
           }
-          const had = rest && Math.floor(state / rest) % 4096, same = from && Math.floor(state / from) % 4096;
           if (same) { if (shows(same)) add(same, left); } else if (was && had) {
             for (const some of ofRest.sharesOf(had)) { const hp = gain ? Math.min(whole, was + some) : was - some; if (shows(hp)) next.add(state + (hp - was) * place - (had - whose.last) * rest + (left - given) * rollsAt); }
           } else if (was && portion) { const hp = was + portion(was); if (shows(hp)) add(hp, left); }
