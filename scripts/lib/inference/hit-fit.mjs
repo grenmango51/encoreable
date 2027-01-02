@@ -554,7 +554,13 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           if (stat === 'spe' && current?.used?.basePowerCallback) {
             (current.pace ??= new Map()).set(this, { slot: modelOf(mon).slot, stat, value: this.storedStats[stat], speed: value, species: this.species.name });
           }
-          if (!current && b.activeMove) read = { move: b.activeMove, of: this, stat, value };
+          // A later effect can rewrite the stat or end a transformation
+          // before we read the log. Capture the input with its owner now.
+          if (!current && b.activeMove) {
+            const owner = modelOf(mon).slot;
+            const raises = owner && { slot: owner, stat, value: this.storedStats[stat], species: this.species.name };
+            read = { move: b.activeMove, value, raises };
+          }
           if (!current && b.event && b.effect?.id) {
             const key = `${b.log.length} ${b.event.id} ${b.effect.id}`;
             if (!compared.has(key)) compared.set(key, { turn: b.turn, at: b.log.length, event: b.event.id, read: [] });
@@ -1087,9 +1093,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     // HP it meets. Of one whose set is known it is a number that nothing changes.
     for (const line of lines) {
       const { turn, index, last, own, who, max, healed: { by, amount, raised } = {} } = line;
-      const was = by && last && behind(last.own), is = by && behind(own), slot = by && modelOf(by.of).slot;
+      const was = by && last && behind(last.own), is = by && behind(own);
       if (!was || !is) continue;
-      const raises = slot && { slot, stat: by.stat, value: by.of.storedStats[by.stat], species: by.of.species.name };
+      const { raises } = by;
       const gained = line.kind === '-heal', gives = raises && becomes(raises.value, by.value);
       const capped = gained ? FULL.test(tokenOf(line.line)) : !is[1];
       const between = changeRange(gained);
