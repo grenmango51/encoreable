@@ -3796,6 +3796,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, sub
           return [actor, ...blockers].map(p => `${p.side.id}:${slotOf(p.side, p)}`);
         });
         state.locked = waiting.some(side => side.choice.error && side.active[side.choice.actions.length]?.getLockedMove());
+        console.log('   REFUSED turn', k, waiting.map(side => `${side.id} ${written[side.id]} ${side.choice.error} ${JSON.stringify(side.active.map(x => x && [x.name, x.item, x.moveSlots.map(m => `${m.id}:${m.pp}${m.disabled ? '!' : ''}`).join()]))}`).join(' ; '));
         state.accepted = waiting.reduce((n, side) => n + side.choice.actions.length, 0);
         break;
       }

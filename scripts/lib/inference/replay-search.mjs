@@ -689,6 +689,7 @@ export async function searchReplay(options, { priorityPools = false, opening = f
 async function searchFrom(options, { teams, slots, training, valid, turns, visible, difference }, resume) {
   const { formatid, observed, channel, known, playerNames, sampleSeed, onProgress = () => {},
     maxProbes = 4000, deadline = Infinity, budgetScale = 1 } = options;
+  if (true) console.log('ORDER', order, resume ? 'resume' : '');
   const validator = TeamValidator.get(formatid);
   const clause = validator.ruleTable.has('itemclause') && validator.dex.formats.get('itemclause').onValidateTeam;
   const tried = new Set(), halves = {};
@@ -732,7 +733,8 @@ async function searchFrom(options, { teams, slots, training, valid, turns, visib
    */
   const play = async (sets, base, { hold = false, again = false } = {}) => {
     const packedTeams = sets.map(pack);
-    if (packedTeams.some(x => !x)) {
+    const dbg = msg => { if (true) { const was = (base?.sets ? base : best0)?.sets; const ch = []; if (was) sets.forEach((t, x) => t.forEach((m, y) => { const o = was[x][y]; for (const k of ['item', 'ability', 'nature', 'moves', 'evs', 'ivs']) if (JSON.stringify(m[k]) !== JSON.stringify(o?.[k])) ch.push(`p${x+1}.${m.species}.${k}=${JSON.stringify(m[k])}`); })); console.log('   test', retry || '', ch.join(' ').slice(0, 300), '=>', msg); } };
+    if (packedTeams.some(x => !x)) { dbg('ILLEGAL');
       if (!base) sets.forEach((team, s) => checkedTeam(formatid, team, `p${s + 1}`, { noStart: !known[s] }));
       return;
     }
