@@ -372,7 +372,7 @@ export async function turnsAgain(trial, turns, first, last, channel) {
     };
     try {
       const chosen = new Map(), aimed = new Map();
-      for (const { side, i, field, value, choice, patch, powered, nth, to, turn } of changes) {
+      for (const { side, i, field, value, choice, patch, powered, nth, to, turn, move } of changes) {
         if (field === 'die') left.get(value)[nth - (used.get(value) || 0)] = to;
         if (side === undefined || field === 'next') continue;
         const [mon] = [...party].find(([, pid]) => pid === `${side}:${i}`);
@@ -388,8 +388,8 @@ export async function turnsAgain(trial, turns, first, last, channel) {
           (picks[last] ??= {})[`1|${side}:${mon.position}`] = battle.toID(choice);
         }
         if (field === 'aim') {
-          aimed.set(`${turn ?? last}|${side}:${mon.position}`, value);
-          (picks[turn ?? last] ??= {})[`1|${side}:${mon.position}`] = ` ${value > 0 ? '+' : ''}${value}`;
+          aimed.set(`${turn ?? last}|${side}:${mon.position}`, { value, move });
+          (picks[turn ?? last] ??= {})[`1|${side}:${mon.position}`] = `${move ?? ''} ${value > 0 ? '+' : ''}${value}`;
         }
       }
       // What bars a choice is asked for before the first action.
@@ -405,7 +405,7 @@ export async function turnsAgain(trial, turns, first, last, channel) {
         // What could be chosen is asked before the trial's own choices, which stand in the place of the refused ones.
         if (begins && deciding) break;
         const aim = k => (battle.requestState === 'move' ? aimed.get(`${battle.turn}|${side}:${k}`) : undefined);
-        for (const [k, part] of parts.entries()) if (aim(k)) parts[k] = `${part.replace(/ [+-]?[12]$/, '')} ${aim(k)}`;
+        for (const [k, part] of parts.entries()) if (aim(k)) parts[k] = `${aim(k).move ? `move ${aim(k).move}` : part.replace(/ [+-]?[12]$/, '')} ${aim(k).value}`;
         const others = deciding ? [...parts.keys()].filter(k => chosen.has(`${side}:${k}`)) : [];
         // One with nothing left is offered a single move, whatever the trial had it choose.
         for (const [k, { moves = [] } = {}] of (battle[side].activeRequest?.active || []).entries()) if (moves.length === 1 && moves[0].id === 'struggle' && parts[k]?.startsWith('move ') && !others.includes(k)) parts[k] = 'move 1';
@@ -737,9 +737,12 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
   if (onlyOrder) first = [];
   // A move that failed can have been aimed at anyone, and so can one that was chosen on an earlier turn.
   const [, foe, place] = /^\|move\|[^|]*\|[^|]*\|(p[12])([ab]): /.exec(line) || [], shown = foe && (foe === side ? -1 : 1) * (1 + (place === 'b'));
-  const failed = /^\|move\|[^|]*\|[^|]*\|\|/.test(line), released = again.first < again.last && start.line?.startsWith(line.split('|', 4).join('|')) &&
-    (/\[from\] ?lockedmove/.test(line) || shown && start.line.split('|')[4] !== line.split('|')[4]);
-  const aims = actor && (failed || released) ? [1, 2, -1, -2].sort((a, b) => (b === shown) - (a === shown)).map(value => ({ step: 0, changes: [{ ...actor, field: 'aim', value, ...released && { turn: again.first } }] })) : [];
+  const failed = /^\|move\|[^|]*\|[^|]*\|\|/.test(line), goesOn = /\[from\] ?lockedmove/.test(line);
+  const released = again.first < again.last && start.line?.startsWith(line.split('|', 4).join('|')) && (goesOn || shown && start.line.split('|')[4] !== line.split('|')[4]);
+  // That can have been another move, of which nothing shows but where it was aimed (Encore).
+  const instead = actor && released && !goesOn ? again.now(side, actor.i).moveSlots.map(x => x.id).filter(id => id !== Dex.toID(line.split('|')[3])) : [];
+  const aims = actor && (failed || released) ? [undefined, ...instead].flatMap(move => [1, 2, -1, -2].sort((a, b) => (b === shown) - (a === shown))
+    .map(value => ({ step: 0, changes: [{ ...actor, field: 'aim', value, ...released && { turn: again.first, move } }] }))) : [];
   // A percentage that a move rolls shows one thing below its chance and nothing above it. Another effect can tell several apart (Effect Spore).
   const percents = key => { const [move, , effect] = key.split('|').slice(-3); return effect && effect !== move ? Array.from({ length: 20 }, (_, k) => 5 * k) : [0, 99]; };
   const dice = again.dice.filter(die => die.turn === again.last && (/\|(?:chance|sample)\|/.test(die.key) || die.key.includes('|random|100||'))).slice(-10)
