@@ -1371,7 +1371,15 @@ function breaksHealth(line, rec, byIdent) {
   if (change[1] === 'replace') return true;
   const who = line.split('|')[2];
   const actor = byIdent.get(`${identSide(who)}:${identName(who)}`);
-  return !actor || actor === rec;
+  if (actor !== rec) return !actor;
+  // The player's exact display survives an announced change when
+  // Showdown gives every intervening forme the same maximum.
+  if (rec.kn.known && rec.exact && (change[1] === 'detailschange' || change[1] === '-formechange')) {
+    const p = rec.pokemon, forme = p.battle.dex.species.get(line.split('|')[3]?.split(',')[0]);
+    if (forme.exists && !p.transformed && p.maxhp === p.baseMaxhp && [rec.startSpecies, forme].every(s =>
+      s && !s.maxHP && p.battle.statModify(s.baseStats, p.set, 'hp') === p.maxhp)) return false;
+  }
+  return true;
 }
 
 // Stop at changes that can replace the holder or its maximum.
@@ -2076,8 +2084,8 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
     const target = byPokemon.get(hit.target);
     const faint = hit.target.hp <= hit.real;
     if (tainted() || !(faint ? knockouts : remaining)) return;
-    // A changed target needs its own fresh HP display. priorHealth
-    // stops at the last change. For an unknown recipient, keep the
+    // A changed target needs either an exact unchanged HP display
+    // or a fresh one. For an unknown recipient, keep the
     // original indices only with a one-to-one map of maxima.
     const changed = !unchanged(target);
     if (changed) {
@@ -2663,13 +2671,12 @@ function readTraining(context) {
   const spaces = new Map();
   const currentForme = rec => !rec.pokemon.transformed && (rec.pokemon.species === rec.startSpecies ||
     changes.get(rec)?.findLast(e => e.at < battle.log.length)?.forme === rec.pokemon.species);
-  // The two HP displays must both follow any forme announcement.
+  // An unknown maximum needs two displays after the forme announcement.
   // Reuse the initial keys only if every possible maximum stayed the same.
   const stableHP = rec => {
     const p = rec.pokemon;
     if (!currentForme(rec) || p.baseMaxhp !== p.maxhp) return;
-    // priorHealth stops at a forme change. The known side needs
-    // only its current maximum, with no initial inputs to project.
+    // The known side has no initial HP inputs to project.
     if (rec.kn.known) return { values: [p.maxhp] };
     const space = spaceOf(rec, 'hp');
     if (p.species === rec.startSpecies || currentMaxima(rec, space)?.every((max, i) => max === space.values[i])) return space;
