@@ -4007,8 +4007,7 @@ async function inferClosed(options) {
     const stage2aEventCap = STAGE2_SCALE * Math.min(1_000_000, Math.max(300_000, Math.floor(stage2aPrior * 0.15)));
     // A doubles replay can reach this point without any reading. Let
     // callback counts size its probes up to the VGC player allowance.
-    const stage2aEventCapMax = STAGE2_SCALE * Math.max(1_000_000, Math.floor(stage2aPrior * 0.5),
-      readFirst ? 0 : STAGE2_LEAST / 2);
+    const stage2aEventCapMax = STAGE2_SCALE * Infinity;
 
     const survivingItems = new Map();
     const survivingAbilities = new Map();
