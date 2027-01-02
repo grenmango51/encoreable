@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { beatUpOff } from '../protocol.mjs';
 import { reconstruct } from '../reconstruct.mjs';
 
 const { Teams } = createRequire(import.meta.url)('pokemon-showdown');
@@ -8,6 +9,12 @@ const { Teams } = createRequire(import.meta.url)('pokemon-showdown');
 // opening hit can leave no roll for the next one after the heal.
 // Keep the fielded sets fixed and replay with the guessed bench.
 export default async ({ played, readOff }) => {
+  // What halves the first hit alone does not make it any weaker than half.
+  const told = ['|gen|9', '|switch|p1a: Cinccino|Cinccino|100/100', '|switch|p2a: Weavile|Weavile|100/100', '|move|p2a: Weavile|Beat Up|p1a: Cinccino',
+    ...['80/100', '50/100', '21/100', '0 fnt'].map(hp => `|-damage|p1a: Cinccino|${hp}`)];
+  const off = (...party) => beatUpOff(party.map(([name]) => name), party.map(([, strength]) => strength), told, 'p2');
+  assert(off(['Weavile', 17], ['Kartana', 23], ['Hoopa', 21], ['Banette', 16]) < off(['Weavile', 17], ['Blacephalon', 17], ['Banette', 16], ['Kartana', 23]));
+
   const same = played('gen3ou', [
     [{ species: 'Dugtrio', ability: 'Arena Trap', moves: ['Beat Up'] },
       { species: 'Heracross', ability: 'Swarm', moves: ['Protect'] },

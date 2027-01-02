@@ -1257,6 +1257,8 @@ function benchOrders(known, chosen) {
   };
 }
 
+const orderName = x => `${[...x.chosen, '', ...x.back, '', ...x.ends]}`;
+
 // The orders a side's bench can stand in, the likeliest first.
 function previewOrders(bench, team, leads, sideId, state, beatUps) {
   const duplicate = new Set(bench).size < bench.length;
@@ -1314,7 +1316,7 @@ function previewOrders(bench, team, leads, sideId, state, beatUps) {
   const hits = options.length > 1 && partyHits && beatUps();
   if (hits) {
     const { strengths, scale, screen } = hits;
-    const off = new Map(options.map(opt => {
+    const off = hits.off = new Map(options.map(opt => {
       const order = [...front, ...opt.back, ...opt.ends];
       return [opt, beatUpOff(order.map(at => bench[at]), order.map(at => strengths[at]), state.unmaskedLines, sideId, scale, screen)];
     }));
@@ -1337,7 +1339,10 @@ function previewOrders(bench, team, leads, sideId, state, beatUps) {
     }
     options.splice(0, options.length, ...fits, ...rest);
   }
-  return { options, front, weighed: Boolean(hits) };
+  // The hits only say about which order it was, so the next ones stay at hand: one of those that all the hits say the same of.
+  const said = new Set();
+  const next = hits ? options.filter(opt => !said.has(hits.off.get(opt)) && said.add(hits.off.get(opt))).slice(0, 12) : [];
+  return { options, front, next: [`${state.guard}|${sideId}`, next.map(orderName)] };
 }
 
 // When two teammates have the same nickname, prefer the details
@@ -1366,7 +1371,7 @@ function choiceFor(side, plan, state, notes) {
   if (request.teamPreview) {
     const bench = request.side.pokemon.map(p => identName(p.ident));
     // The same in every play of a trial.
-    const { options, front, weighed } = state.orders[sideId] ||= previewOrders(bench, request.side.pokemon, side.active.length, sideId, state, () => {
+    const { options, front } = state.orders[sideId] ||= previewOrders(bench, request.side.pokemon, side.active.length, sideId, state, () => {
       const { battle } = side, attack = battle.dex.moves.get('Beat Up'), { basePowerCallback } = attack;
       const strengths = side.pokemon.map(mon => basePowerCallback?.call(battle, mon, mon, { allies: [mon] }));
       // The simulator can read a different Attack or Defence on a
@@ -1416,10 +1421,7 @@ function choiceFor(side, plan, state, notes) {
       };
       return { strengths, scale, screen };
     });
-    const nameOf = x => `${[...x.chosen, '', ...x.back, '', ...x.ends]}`;
-    // The hits of a Beat Up only say about which order it was, so the next ones stay at hand.
-    if (weighed) state.orders[sideId].next = [`${state.guard}|${sideId}`, options.slice(0, 12).map(nameOf)];
-    const { back, chosen, ends } = options.length > 1 ? state.pick(options, nameOf, true, sideId) : options.at(0);
+    const { back, chosen, ends } = options.length > 1 ? state.pick(options, orderName, true, sideId) : options.at(0);
     if (state.sizes[sideId] < bench.length) {
       for (const i of chosen) notes.push(`${sideId} brought a Pokemon that never appeared - assumed ${bench[i]}`);
     }
