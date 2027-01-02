@@ -4391,10 +4391,13 @@ async function inferClosed(options) {
     // as all of them: one that takes a third of what is left stops there, and
     // starts again when every class has been read.
     const contradicted = [];
+    let forSweeps = (stage2EventDeadline - readingEvents()) / 3;
     const sweep = ({ entry, dbg2, cls, refuted }, within) => {
-      const from = eventsNow(), probe = refuted(within);
+      const from = eventsNow(), began = readingEvents(), probe = refuted(within);
+      forSweeps -= readingEvents() - began;
       count(`closed 2B class probes, ${probe ? 'refuted' : 'kept'} events`, eventsNow() - from);
       entry.events += eventsNow() - from;
+      process._rawDebug('[S]', cls.repItem || '(none)', cls.repAbil, 'sweep', eventsNow() - from, probe ? 'REFUTED' : 'kept', within() ? '' : 'STOPPED', 'left', stage2EventDeadline - readingEvents());
       if (!probe) return false;
       count('closed equipment class refuted by simulator');
       dbg2?.(cls, `refuted by its probe (${JSON.stringify(probe.expected)} -> ${JSON.stringify(probe.actual)})`);
@@ -4441,6 +4444,7 @@ async function inferClosed(options) {
         // Check if swapLog already reproduces observed verbatim (0 rebuilds needed!).
         let complete = !patches.length, swept = null;
         // Read with the stage's budget left: a class past it is kept unread.
+        process._rawDebug('[C]', pid, cls.repItem || '(none)', cls.repAbil, cls.items.length, 'left', stage2EventDeadline - readingEvents(), withinStage2() ? '' : 'UNREAD');
         const probeEv = eventsNow();
         if (!complete && withinStage2()) {
           // Its members play as its representative: a contradiction that
@@ -4466,7 +4470,7 @@ async function inferClosed(options) {
         count(`closed 2B class probes, ${complete ? 'replayed whole' : 'kept'} events`, eventsNow() - probeEv);
         entry.events += eventsNow() - probeEv;
         if (swept) {
-          const until = readingEvents() + (stage2EventDeadline - readingEvents()) / 3, within = () => withinStage2() && readingEvents() < until;
+          const until = readingEvents() + forSweeps, within = () => withinStage2() && readingEvents() < until;
           if (sweep(swept, within)) continue;
           if (within()) swept = null;
         }
