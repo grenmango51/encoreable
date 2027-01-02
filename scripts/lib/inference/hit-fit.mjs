@@ -119,6 +119,19 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
   const hits = [], owners = new Map(), copied = new Map(), compared = new Map(), healed = new Map(), reversedDrains = new Set(), speeds = new Map(), sorted = [], portions = new Map(), weighed = [], tasted = new Map();
   // Whose set the stats of one are made from: its own, or that of the one it turned into.
   const modelOf = mon => mon.transformed && copied.get(mon) || { slot: owners.get(mon), set: mon.set };
+  // A stat that a move made of those of two (Guard Split): whose they were, and what its own callback makes of others.
+  const mixed = new Map(), mixOf = ({ onHit }, both, had, k, stat) => {
+    const reads = both.map((mon, i) => {
+      const { slot, set } = modelOf(mon), value = had[i][stat], own = set && mon.battle.spreadModify(mon.species.baseStats, set)[stat] === value;
+      return { slot: own ? slot : null, stat, value, species: mon.species.name };
+    });
+    const gives = values => {
+      const two = reads.map(({ value }, i) => ({ storedStats: { ...had[i], [stat]: values[i] ?? value } }));
+      onHit.call({ add() {} }, ...two);
+      return two[k].storedStats[stat];
+    };
+    try { return { reads, gives, value: gives([]) }; } catch { return null; }
+  };
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
   const choices = new Map(), entered = [], rested = new Map();
@@ -325,6 +338,11 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const { singleEvent } = b;
       b.singleEvent = function (event, effect, state, target, source, ...rest) {
         const ask = () => singleEvent.call(this, event, effect, state, target, source, ...rest);
+        if (event === 'Hit' && effect?.onHit && target?.storedStats && source?.storedStats && target !== source) {
+          const both = [target, source], had = both.map(mon => ({ ...mon.storedStats })), gives = ask();
+          both.forEach((mon, k) => { for (const stat in had[k]) if (mon.storedStats[stat] !== had[k][stat]) mixed.set(mon, { ...mixed.get(mon), [stat]: mixOf(effect, both, had, k, stat) }); });
+          return gives;
+        }
         // An earlier Try can refuse the move before TryImmunity
         // gets to compare those same HPs. It names the user first.
         const early = event === 'Try' && effect?.onTry && effect.onTryImmunity;
@@ -549,8 +567,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
             const stored = this.storedStats[stat], { slot, set } = modelOf(mon), its = b.spreadModify(this.species.baseStats, set);
             // It can be another stat of its own (Power Trick).
             if (its[stat] !== stored) stat = STAT_IDS.find(s => s !== 'hp' && its[s] === stored) || stat;
-            const owner = stored === its[stat] ? slot : null;
-            asker.reads.push({ slot: owner, written: owner === null ? slot : undefined, stat, value: stored, species: this.species.name,
+            const owner = stored === its[stat] ? slot : null, mix = owner === null && mixed.get(this)?.[stat];
+            asker.reads.push({ slot: owner, written: owner === null ? slot : undefined, ...mix?.value === stored && { mix }, stat, value: stored, species: this.species.name,
               made: [{ value, made: value, apply: x => x }] });
           }
           return value;
@@ -1384,7 +1402,13 @@ function raisedStep(raised, max, by, exact, near) {
 
 // A power that goes by the Speeds of the two (Gyro Ball): which they are, and how many times this power the
 // move's own callback gives at others.
-function pacedBy({ pace, used, source, target }) {
+// Or a stat made of those of two: `gives` says which of the hit's, and what it is at others.
+function pacedBy({ pace, used, source, target, reads: asked }) {
+  const mixes = [0, 1].filter(k => asked?.[k]?.mix);
+  if (!pace && mixes.length) {
+    const gives = values => mixes.map((k, n) => [k, asked[k].mix.gives(values.slice(2 * n, 2 * n + 2))]);
+    return { reads: mixes.flatMap(k => asked[k].mix.reads), gives, times: values => gives(values).reduce((all, [k, value]) => all * (value / asked[k].value) ** (k ? -1 : 1), 1) };
+  }
   if (!pace) return null;
   const reads = [source, target].map(mon => pace.get(mon)), speeds = reads.map(read => read && becomes(read.value, read.speed));
   const at = values => used.basePowerCallback.call({ debug() {} }, ...speeds.map((by, k) => ({ getStat: () => by(values[k] ?? reads[k].value) })));
@@ -1724,11 +1748,16 @@ export function rollsFor(model, { lines, covers = [], richer = [] }, dice, sets,
     if (!stats.has(key)) stats.set(key, model.statModify(species.get(read.species || set.species).baseStats, { ...set, ivs: ivs(set) }, stat));
     return stats.get(key);
   };
+  const statsOf = hit => {
+    const at = [0, 1].map(k => now(hit.reads[k])), paced = pacedBy(hit), values = paced?.reads.map(read => read && now(read));
+    for (const [k, value] of paced?.gives?.(values) || []) at[k] = value;
+    return { at, scale: paced && !paced.gives ? paced.times(values) : 1 };
+  };
   const dealt = new Map(), amounts = hit => {
     if (!dealt.has(hit)) {
       // A hit so weak that its roll leaves nothing deals the least there is, whatever the die.
       const [raises, against] = hit.reads, of = hit.flex || hit.raw && hit.roll ? rollsOf(hit) : (hit.rolled === 0 || !raises && !against && !hit.roll) && (() => hit.faces || [hit.amount]);
-      const at = [raises, against].map(now), paced = pacedBy(hit), scale = paced ? paced.times(paced.reads.map(read => read && now(read))) : 1;
+      const { at, scale } = statsOf(hit);
       dealt.set(hit, of && of(at[0] / at[1] * (against?.value ?? 1) / (raises?.value ?? 1) * scale, [...at, scale]));
     }
     return dealt.get(hit);
@@ -1758,8 +1787,8 @@ export function rollsFor(model, { lines, covers = [], richer = [] }, dice, sets,
     if (line.transfer) return [null, () => line.transfer(max(line.gift))];
     return step ? [null, () => stay.steps[step - 1](max(line))] : undefined;
   };
-  const flex = ({ reads: [raises, against], flex, exactly }, face, hp) => {
-    const at = [raises, against].map(now), by = flex.times(hp, max(flex)), times = at[0] / at[1] * (against?.value ?? 1) / (raises?.value ?? 1);
+  const flex = (hit, face, hp) => {
+    const { reads: [raises, against], flex, exactly } = hit, { at } = statsOf(hit), by = flex.times(hp, max(flex)), times = at[0] / at[1] * (against?.value ?? 1) / (raises?.value ?? 1);
     return -exactly(times * by, at, by)[face];
   };
   return fittingRolls(lines, dice, { max, change, flex, richer, stopped });
@@ -1893,10 +1922,12 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
       if (state) part.ends.push({ state, stat, sign, value: Math.log(value), table: tableOf(state, stat, species) });
     }
     // The Speeds its power goes by make no more or less of it in proportion.
-    const speeds = (hit.paced?.reads || []).map(read => { const state = read && stateOf(read.slot); return state && { state, stat: 'spe', sign: 0, value: Math.log(read.value), table: tableOf(state, 'spe', read.species) }; });
+    const speeds = (hit.paced?.reads || []).map(read => { const state = read && stateOf(read.slot), stat = read?.stat; return state && { state, stat, sign: 0, value: Math.log(read.value), table: tableOf(state, stat, read.species) }; });
     if (speeds.some(Boolean)) {
       part.ends.push(...speeds.filter(Boolean));
-      part.times = (at = ({ state, table }) => table(state.evs, state.nature)) => hit.paced.times(speeds.map(end => end && Math.round(Math.exp(at(end)))));
+      const valuesAt = (at = ({ state, table }) => table(state.evs, state.nature)) => speeds.map((end, k) => (end ? Math.round(Math.exp(at(end))) : hit.paced.reads[k]?.value));
+      part.times = at => hit.paced.times(valuesAt(at));
+      if (hit.paced.gives) part.gives = () => hit.paced.gives(valuesAt());
     }
     // Two whose sets are known leave nothing to fit there, but the HP goes on from what is left.
     if (!part.ends.length) { if (hit.exact?.amounts) between.push(Object.assign(part, { worn: [] })); continue; }
@@ -2077,7 +2108,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
       }
     }
     const times = part.times?.() ?? 1;
-    if (times !== 1) { force += Math.log(times); stats[2] = times; }
+    if (times !== 1) { force += Math.log(times); if (part.gives) for (const [k, value] of part.gives()) stats[k] = value; else stats[2] = times; }
     exact.rooms ??= new Map();
     if (!exact.rooms.has(whole)) exact.rooms.set(whole, exact.room(whole));
     return part.window = { exact, whole, worn, room: exact.rooms.get(whole), at: [Math.exp(force), stats, Math.abs(rest) < 1e-9 ? 1 : Math.exp(rest), whole, lent],
@@ -2623,7 +2654,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
         force[1] += reach[1];
       }
       if (part.times) {
-        const corners = [0, 1].flatMap(i => [0, 1].map(k => { let n = 0; return Math.log(part.times(end => reachOf(end)[[i, k][n++]])); }));
+        const corners = Array.from({ length: 2 ** part.hit.paced.reads.length }, (_, ways) => { let n = 0; return Math.log(part.times(end => reachOf(end)[ways >> n++ & 1])); });
         force[0] += Math.min(...corners);
         force[1] += Math.max(...corners);
       }
