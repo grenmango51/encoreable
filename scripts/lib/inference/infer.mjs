@@ -4432,6 +4432,7 @@ async function inferClosed(options) {
         // Check if swapLog already reproduces observed verbatim (0 rebuilds needed!).
         let complete = !patches.length, swept = null;
         // Read with the stage's budget left: a class past it is kept unread.
+        process._rawDebug('[C]', pid, cls.repItem || '(none)', cls.repAbil, cls.items.length, 'left', stage2EventDeadline - readingEvents(), withinStage2() ? '' : 'UNREAD');
         const probeEv = eventsNow();
         if (!complete && withinStage2()) {
           // Its members play as its representative: a contradiction that
@@ -4448,12 +4449,14 @@ async function inferClosed(options) {
           const top = guardedClosedCandidate(formatid, dex, refBase, bestSets, channel, known, s, i, field, val, rest, { unswept: true });
           complete = top.divIdx >= refBase.visLines.length && !top.contradicted;
           if (top.contradicted && (!rest.length || top.ours)) {
-            swept = { entry, surviving, dbg2, cls, refuted: () => {
+            swept = { entry, surviving, dbg2, cls, refuted: () => { const f0 = eventsNow(); const res = (() => {
               const probe = guardedClosedCandidate(formatid, dex, refBase, bestSets, channel, known, s, i, field, val, rest, { top });
               return probe.contradicted && withinStage2() && prove(s, i, field, val, probe, rest, withinStage2).refuted && probe;
-            } };
+            })(); process._rawDebug('[S]', pid, cls.repItem || '(none)', cls.repAbil, 'sweep', eventsNow() - f0, res ? 'REFUTED' : 'kept', 'left', stage2EventDeadline - readingEvents()); return res; } };
           }
         }
+        if (swept && withinStage2() && swept.refuted()) { entry.events += eventsNow() - probeEv; continue; }
+        swept = null;
         count(`closed 2B class probes, ${complete ? 'replayed whole' : 'kept'} events`, eventsNow() - probeEv);
         entry.events += eventsNow() - probeEv;
         // `pre.focusKn` was freshly cloned from `prunedBaseKn` and tightened
