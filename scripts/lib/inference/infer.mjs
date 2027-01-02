@@ -3692,32 +3692,15 @@ const stage2Question = (best, least = 1) => {
 // How many teams a class of equipment may take to play the whole battle.
 const CLASS_PLAY = { maxTrials: 6, maxProbes: 64 };
 // A play with other spreads for a holder whose item changed: one that comes off does so soon.
-const HOLDER_PLAY = { maxTrials: 2, maxProbes: 24 };
-// How many items one reading takes at once, by their handlers: every hit is asked under each item that has one for it.
+const HOLDER_PLAY = { maxTrials: 2, maxProbes: 12 };
+// How many items one reading takes at once, by the handlers of those Showdown asked for one: a hit is asked under each of them.
 const HANDLERS_AT_ONCE = 24;
+// The steps the loop over a team's equipment gets, at what they cost on average there, between these two amounts of work.
+const LOOP_STEPS = 96, LOOP_LEAST = 2_500_000, LOOP_MOST = 6_000_000;
 // A Stage 2B read: one evidence pass, its hits read over the natures left
 // open, none read again a nature at a time. Reading each class so leaves
 // more narrowed for the events than reading fewer classes to the end.
 const QUICK_READ = { maxPasses: 1, naturePasses: false };
-
-function groupedItems(dex, items, separate) {
-  const groups = [];
-  // Spread similar callbacks across groups so that the product
-  // of relevant alternatives is likelier to fit for each hit.
-  const signature = item => Object.keys(dex.items.get(item)).filter(k => k.startsWith('on')).sort().join();
-  const rest = [];
-  for (const item of items) {
-    if (separate.has(toID(item))) groups.push({ item });
-    else rest.push({ item, key: signature(item) });
-  }
-  rest.sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
-  // The number of groups only orders the work. Each prepared hit
-  // still checks its entire product of relevant answers or declines.
-  const pools = Array.from({ length: Math.min(7, rest.length) }, () => []);
-  for (const [k, { item }] of rest.entries()) pools[k % pools.length].push(item);
-  for (const pool of pools) groups.push({ pool });
-  return groups;
-}
 
 // Two equipment classes may leave exactly the same spread tables. Check
 // the individual natures too: equal unions can hide different restrictions.
@@ -4694,7 +4677,8 @@ async function inferClosed(options) {
     // and about those the simulator is asked again: the budget can have ended before them, and the teammates can hold less by now.
     if (expandedFormat(formatid) && (!channel || known?.[channel - 1])) {
       const groupEvents = eventsNow(), groupStart = readingEvents();
-      const until = Math.min(options.eventDeadline ?? Infinity, groupStart + (channel ? 4_000_000 : 400_000) * budgetScale);
+      const allowance = work => Math.min(options.eventDeadline ?? Infinity, groupStart + work * budgetScale);
+      let steps = 0, until = allowance(channel ? LOOP_LEAST : 400_000);
       const within = () => Date.now() < deadline && readingEvents() < until;
       const full = refBase.wantTurns.length - 1;
       const holders = fielded.filter(({ s, i }) => {
@@ -4704,6 +4688,11 @@ async function inferClosed(options) {
         return survivingItems.get(id)?.length > 8 && !stage2bComplete.has(id);
       }).map(({ s, i }) => {
         const pid = `p${s + 1}:${i}`, last = refBase.moveInfoByPid.get(pid)?.lastTurn ?? Infinity, seen = [];
+        const looked = refBase.lookedByPid.get(pid), weights = new Map();
+        const weigh = (item) => {
+          if (!weights.has(item)) weights.set(item, item && effectMatchesLooked(dex, 'item', item, looked) ? itemHooks(item) : 0);
+          return weights.get(item);
+        };
         // Classes that leave the same are one until something tells them apart.
         for (const c of equipClasses.get(pid) || []) {
           const prior = seen.find(kn => sameClassKnowledge(kn, c.knowledge));
@@ -4712,10 +4701,11 @@ async function inferClosed(options) {
         }
         return {
           s, i, pid, had: spreadsLeft(prunedBaseKn.get(pid)), beforeTurn: last + 1 < full ? last + 1 : Infinity,
-          todo: new Set(equipClasses.get(pid) || []), sum: null, asked: new Set(), read: new Set(), stage: { sets: bestSets, log: refBase.rawInput }, own: true, steps: 0, spent: 0,
+          todo: new Set(equipClasses.get(pid) || []), sum: null, asked: new Set(), read: new Set(), stage: { sets: bestSets, log: refBase.rawInput }, own: true, steps: 0, spent: 0, weigh,
         };
       });
-      const itemsOf = own => [...new Set(own.flatMap(c => c.items))].sort((a, b) => itemHooks(a) - itemHooks(b));
+      // The plainest first.
+      const itemsOf = (h, own) => [...new Set(own.flatMap(c => c.items))].sort((a, b) => h.weigh(a) - h.weigh(b) || itemHooks(a) - itemHooks(b));
       const drop = (h, c) => {
         h.todo.delete(c);
         equipClasses.set(h.pid, equipClasses.get(h.pid).filter(x => x !== c));
@@ -4747,7 +4737,7 @@ async function inferClosed(options) {
         return h.next = { own: [...h.todo].filter(c => c.knowledge === first.knowledge), share: first ? adds(first.knowledge) / h.had : 0 };
       };
       const readOn = async (h, own, sets, log, held = []) => {
-        const { s, i, pid } = h, items = [...new Set([...held, ...itemsOf(own)])], abilities = [...new Set(own.flatMap(c => c.abilities))];
+        const { s, i, pid } = h, items = [...new Set([...held, ...itemsOf(h, own)])], abilities = [...new Set(own.flatMap(c => c.abilities))];
         const { empty, focusKn, whole, orders } = await settleClosedFocus({
           inputLog: log, observed: lines, channel, baseKnowledge: prunedBaseKn, focusId: pid, cache: cacheFor(log), simCache, disguiseCandidates, deadline, eventDeadline: until,
           hidden: { ...prunedHiddenOf(sets, pid, items.length === 1), ...(items.length * abilities.length > 1 ? { [pid]: { items, abilities } } : {}) },
@@ -4765,16 +4755,16 @@ async function inferClosed(options) {
         return empty || whole;
       };
       const readWithOwn = async (h, own) => {
-        const { s, i, stage } = h, usual = toID(bestSets[s][i].ability), [item] = itemsOf(own), { abilities } = own.find(c => c.items.includes(item));
+        const { s, i, stage } = h, usual = toID(bestSets[s][i].ability), [item] = itemsOf(h, own), { abilities } = own.find(c => c.items.includes(item));
         const change = { item, ability: abilities.find(x => toID(x) === usual) ?? abilities[0] };
         const sets = withItemClause(cloneTeamsWithBoxes(stage.sets, (cs, ci) => (cs === s && ci === i ? change : {})), s, i), patches = diffPatches(sets, stage.sets);
         const before = spreadsLeft(own[0].knowledge);
-        if ((h.own || itemsOf(own).length === 1) && await readOn(h, own, sets, patches.length ? patchInputLogTeams(stage.log, formatid, patches) : stage.log)) return;
+        if ((h.own || itemsOf(h, own).length === 1) && await readOn(h, own, sets, patches.length ? patchInputLogTeams(stage.log, formatid, patches) : stage.log)) return;
         // Where the log stops too soon to tell anything, it does so for the next classes too.
         if (spreadsLeft(own[0].knowledge) >= before) h.own = false;
-        // The spreads do not suit this item. Those of a play that has it suit others like it too, and the next classes are read there.
-        if (!h.played && within()) {
-          h.played = true;
+        // Where not even the plainest item plays as the rebuild's did, the spreads were fitted to that one. Those of a play with
+        // the plain item suit the others too, and they are read there.
+        if (!h.steps && within()) {
           const play = await playback.playedWith?.(`p${s + 1}`, i, change, HOLDER_PLAY);
           count(`closed holders ${play ? 'played' : 'not played'} with another item`);
           if (play) {
@@ -4788,14 +4778,14 @@ async function inferClosed(options) {
       const step = async (h) => {
         let { own } = h.next;
         h.next = null;
-        const items = itemsOf(own);
+        const items = itemsOf(h, own);
         // What one plain item leaves is the least the holder can keep. It can be all there is.
         let handlers = 0;
         const size = !h.asked.size ? 1 : own.every(c => h.read.has(c)) ? Math.ceil(items.length / 2)
-          : Math.max(1, items.filter(item => (handlers += itemHooks(item)) <= HANDLERS_AT_ONCE).length);
+          : Math.max(1, items.filter(item => (handlers += h.weigh(item)) <= HANDLERS_AT_ONCE).length);
         if (size < items.length) own = cut(h, own, items.slice(0, size));
         if (size === 1 || items.length === 1) {
-          const [item] = itemsOf(own);
+          const [item] = itemsOf(h, own);
           if (!h.asked.has(item)) {
             h.asked.add(item);
             const from = eventsNow();
@@ -4808,7 +4798,7 @@ async function inferClosed(options) {
           }
         }
         await readWithOwn(h, own);
-        const single = itemsOf(own).length === 1;
+        const single = itemsOf(h, own).length === 1;
         for (const c of own) {
           if (!h.todo.has(c)) continue;
           h.read.add(c);
@@ -4827,6 +4817,7 @@ async function inferClosed(options) {
         await step(h);
         h.steps++;
         h.spent += readingEvents() - from;
+        if (channel) until = allowance(Math.min(LOOP_MOST, Math.max(LOOP_LEAST, (readingEvents() - groupStart) / ++steps * LOOP_STEPS)));
       }
       for (const { pid, had } of holders) {
         const classes = equipClasses.get(pid) || [];
