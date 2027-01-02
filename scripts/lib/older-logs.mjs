@@ -5,7 +5,7 @@
  * anything the older log does not tell.
  */
 import { createRequire } from 'module';
-import { CALLED_BACK as INTERCEPTED, HANDED_ON, dancedAlong, inTodaysWords } from './protocol.mjs';
+import { CALLED_BACK as INTERCEPTED, HANDED_ON, dancedAlong, inTodaysWords, roomActivity } from './protocol.mjs';
 
 const { Battle, Dex, Pokemon, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
@@ -117,7 +117,8 @@ function prepared(lines) {
 // to 2026.
 const ALLIES = /^\|-activate\|(p[1-4])[a-d]: [^|]*\|(?:move: )?Skill Swap\|\|\|\[of\] \1[a-d]: /;
 const SWAP_HINT = '|-hint|Skill Swap does not announce the abilities of the Pokémon when used between allies.';
-const INHERITED = /^\|-activate\|((p[1-4])[a-d]: [^|]*)\|ability: Wandering Spirit\|(Supreme Overlord|Pressure)\|/;
+const INHERITED = /^\|-activate\|((p[1-4])[a-d]: [^|]*)\|ability: Wandering Spirit\|([^|]+)\|/;
+const ONLY_ANNOUNCES = /^onStart\((\w+)\)\s*\{\s*this\.add\(["']-ability["'],\s*\1,\s*["']([^"']+)["']\);?\s*\}$/;
 const TOLD_AGAIN = /^\|-ability\|.*\|\[from\] ability: (Mummy|Lingering Aroma|Wandering Spirit)(?:\||$)/;
 function announced(lines) {
   let failedAt;
@@ -189,7 +190,10 @@ function announced(lines) {
     // its new ability. Restore only what the swap already tells us.
     const [, heir, side, gained] = INHERITED.exec(line) || [];
     if (heir && lines.slice(0, i).findLast(line => line.startsWith(`|-damage|${heir}|`))?.split('|')[3] === '0 fnt') {
-      if (gained === 'Pressure') return [line, `|-ability|${heir}|${gained}`];
+      if (ONLY_ANNOUNCES.exec(String(Dex.abilities.get(gained).onStart))?.[2] === gained) {
+        return [line, `|-ability|${heir}|${gained}`];
+      }
+      if (gained !== 'Supreme Overlord') return [line];
       const fallen = Math.min(5, lines.slice(0, i).filter(line => line.startsWith(`|faint|${side}`)).length);
       if (fallen) return [line, `|-activate|${heir}|ability: Supreme Overlord`, `|-start|${heir}|fallen${fallen}|[silent]`];
     }
@@ -281,19 +285,25 @@ function replaced(lines) {
     if (first < i) out.splice(first, 0, ...out.splice(i, 1));
     // Before 5ead2874e an earlier entrance could leave a copy pending.
     // On returning, the ability then spoke before the entry conditions.
+    // Logs still show the old order on 11 October, after the upstream fix.
     const entered = line => line?.startsWith(`|switch|${copier}|`) || line?.startsWith(`|drag|${copier}|`);
-    if (!entered(out[first - 1]) || !playedBefore(lines, Date.UTC(2025, 9, 7)) || !out.slice(0, first - 1).some(entered)) continue;
-    let end = from(out, i + 1, line => {
-      if (!HAS_HP.test(line) || line.split('|')[2] !== copier) return false;
-      const cause = line.split('|[from] ')[1]?.replace(/^move: /, '');
-      return cause && Dex.conditions.get(cause).onSwitchIn;
-    });
-    // An entry condition can announce itself and drop a stat.
-    const [, kind, who, source] = out[end]?.split('|') || [];
-    if (kind === '-activate' && who === copier && source?.startsWith('move: ') &&
-        Dex.conditions.get(source.slice(6)).onSwitchIn && out[end + 1]?.startsWith(`|-unboost|${copier}|`)) end += 2;
+    if (!entered(out[first - 1]) || !playedBefore(lines, Date.UTC(2025, 9, 12)) || !out.slice(0, first - 1).some(entered)) continue;
+    if (out[i + 1] === `|-ability|${copier}|${ability}|boost` && out[i + 2]?.startsWith(`|-boost|${copier}|`)) i += 2;
+    // A stat drop can precede another entry condition.
+    let end = i + 1;
+    while (out[end]?.split('|')[2] === copier) {
+      const line = out[end], source = line.split('|')[3];
+      if (HAS_HP.test(line)) {
+        const cause = line.split('|[from] ')[1]?.replace(/^move: /, '');
+        if (!cause || !Dex.conditions.get(cause).onSwitchIn) break;
+        end++;
+      } else if (line.startsWith('|-activate|') && source?.startsWith('move: ') &&
+          Dex.conditions.get(source.slice(6)).onSwitchIn && out[end + 1]?.startsWith(`|-unboost|${copier}|`)) end += 2;
+      else break;
+    }
     // A pending copy could announce its start twice. The original
     // holder may have announced its own entry between the two.
+    if (end > i + 1 && i === first + 1 && out[i] === `|-ability|${copier}|${ability}` && out[end] === out[i]) out.splice(end, 1);
     const start = `|-start|${copier}|ability: ${ability}`;
     if (first === i && out[end] === start && out[end + 1] === start) out.splice(end + 1, 1);
     if (i === first + 2 && out[first + 1] === `|-activate|${copier}|ability: ${ability}` &&
@@ -1513,7 +1523,7 @@ function afterSuppression(lines) {
     }
     const [, by, item] = usedOnBoost(out[at - 1]) || [];
     if (!item || !Dex.items.get(item).onAnySwitchIn || !out.slice(i, at).some(l => l.startsWith(`|-unboost|${by}|`))) continue;
-    const next = from(out, at + 1, l => /^\|(?:$|t:\||c:?\|)/.test(l));
+    const next = from(out, at + 1, l => /^\|(?:$|t:\|)/.test(l));
     if (!out[next]?.startsWith('|switch|' + by.slice(0, 3) + ': ')) continue;
     // The first entrant can announce its weather before the item
     // now, even if the old log printed it after the forced switch.
@@ -1547,7 +1557,7 @@ function hosted(lines) {
     // lead's item or change of forme. Finish the original entries
     // together, leaving the replacement's own effects with it.
     if (entered.size === 4) {
-      const next = from(out, end, l => /^\|(?:$|t:\||c:?\||inactive\|)/.test(l));
+      const next = from(out, end, l => /^\|(?:$|t:\|)/.test(l));
       const slot = /^\|switch\|(p[12][ab]): /.exec(out[next])?.[1];
       if (slot && out.slice(at, end).some(l => {
         const [, who, item] = usedOnBoost(l) || [];
@@ -2227,5 +2237,6 @@ function powered(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
+  lines = lines.filter(line => !roomActivity(line));
   return [tookOver, copiedAgain, trimmed, chasedOut, scattered, namedPlayers, named, bred, leftOpen, crowned, returned, spokenFirst, hazardFirst, tidied, takenWhole, masked, ended, caught, genderImmunity, prepared, powered, hosted, stirred, waited, afterSuppression, simultaneousBoost, balloonFirst, counted, balloonOnEntry, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, blockedDrain, refusedHeal, full, syrupOnce, fallen, missedAfterSwitch, gen3, takesFirst, bothProtected, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }

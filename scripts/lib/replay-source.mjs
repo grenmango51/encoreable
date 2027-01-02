@@ -128,6 +128,7 @@ function lengthened(dex, lines, unfinished, unextended) {
     const source = { hasItem: id => { pool.set(at, id); return false; }, hasAbility: () => false };
     effect.durationCallback.call({}, source, source, null);
   };
+  const ending = new Set(lines.flatMap((line, at) => (line === '|upkeep' ? [lines.lastIndexOf('|', at)] : [])));
   for (const [at, line] of lines.entries()) {
     const [, kind, first = '', second = ''] = line.split('|');
     if (kind === '-swapsideconditions') {
@@ -135,9 +136,10 @@ function lengthened(dex, lines, unfinished, unextended) {
       for (const [key] of sides) since.delete(key);
       for (const [key, from] of sides) since.set((key[1] === '1' ? 'p2' : 'p1') + key.slice(2), from);
     }
-    // By the time a delayed attack lands, Showdown has collected the
-    // residual handlers. An effect it starts first counts down next turn.
+    // Showdown collects the residual handlers at the last separator before upkeep.
+    // Effects started by those handlers first count down next turn.
     if (kind === 'upkeep') { turn++; residual = false; }
+    else if (kind === '' && line === '|') residual = ending.has(at);
     else if (kind === '-end' && delayedTarget(line, dex)) residual = true;
     if (!/^-(?:weather|(?:side|field)(?:start|end))$/.test(kind)) continue;
     const place = kind.startsWith('-side') ? first.slice(0, 2) : kind.slice(1, 6);
@@ -1941,7 +1943,8 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
   };
   // With several possible disguisers the single-user sheet cannot settle the
   // entrance. Offer the move to all of them. Only the replay can pick one.
-  const disguisers = expandedFormat(formatid) ? mons.filter(m => canHave(m, 'Illusion')) : [];
+  const masksInPreview = mons.filter(m => canHave(m, 'Illusion'));
+  const disguisers = expandedFormat(formatid) ? masksInPreview : [];
   const pools = disguisers.length > 1 && new Map(disguisers.map(mon =>
     [mon, replayMovePool(dex, formatid, dex.species.get(mon.species).id)]));
   const possibleHolders = pools && [...byName].filter(([, mon]) => pools.has(mon)).map(([name]) => side + ' ' + name);
@@ -2076,8 +2079,8 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
     const hp = sKey && /^(\d+)(?:\/(\d+))?(?: |$)/.exec({ switch: p[4], drag: p[4], replace: p[4], '-damage': p[3], '-heal': p[3], '-sethp': p[3] }[kind] || '');
     if (hp) {
       const [, now, max] = hp.map(Number), was = left.get(sKey);
-      // Nothing else gives one that left more than it had.
-      if (mends && ['switch', 'drag'].includes(kind) && was?.now && was.max === max && now > was.now && !unsettledByAt.has(idx) && !ambiguousStay.has(sKey)) {
+      // With several possible disguisers the two HP readings can belong to different Pokémon.
+      if (mends && masksInPreview.length < 2 && ['switch', 'drag'].includes(kind) && was?.now && was.max === max && now > was.now && !unsettledByAt.has(idx) && !ambiguousStay.has(sKey)) {
         nameAbility(abilityOf(sKey), mends.name);
       }
       left.set(sKey, { now, max });
