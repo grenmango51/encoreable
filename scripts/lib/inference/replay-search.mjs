@@ -5754,7 +5754,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const exchange = want[2] === got[2] && spares(set.ability, '') &&
         (possibleSecondary(want, d) || want[1] === 'cant' && want[3] === 'flinch');
       if (exchange || SPARING.some(event => validator.dex.items.get(set.item)[`on${event}`])) {
-        const choices = exchange ? slot.abilities.filter(a => a !== set.ability) : abilities;
+        // An item that granted immunity to an earlier loss can give
+        // way to an ability that prevents damage at a different event.
+        const immunity = validator.dex.items.get(set.item).onImmunity;
+        const choices = slot.abilities.filter(a => a !== set.ability &&
+          (exchange || abilities.includes(a) || immunity && validator.dex.abilities.get(a).onDamage));
         for (const item of items) for (const ability of choices) edits.push({ item, ability });
       }
       // A silent exchange or transformation can put a different
@@ -5802,7 +5806,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!level(solved.score, base.score) || difference(solved).actual === d.actual) continue;
         // The item that prevented the secondary can be taken on the
         // same hit. A Speed tie can put the recorded donor first.
-        if (sameRecipient(difference(solved)) && await tryOrder(solved, true)) return true;
+        const exposed = difference(solved);
+        if ((sameRecipient(exposed) || base === best && want[1] === 'cant' && actorsOf(exposed).length === 2) &&
+            await tryOrder(solved, true)) return true;
         // Sparing the drop can put the holder ahead of the move that
         // knocked it out. Keep that correction for the hidden choice,
         // unless the replay itself shows the effect later in the turn.
