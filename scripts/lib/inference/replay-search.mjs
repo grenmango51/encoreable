@@ -6902,8 +6902,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const name = diff.expected.split('|')[3]?.replace(/^move: /, '');
         const hit = turns[diff.turn].slice(diff.index + 1).find(l => l.startsWith('|move|'))?.split('|');
         const by = hit && hit[3] === name && validator.dex.moves.get(name).beforeTurnCallback && shownBy(hit[2]);
-        return by && !by.pinned && by.items.length && validator.dex.items.get(base.sets[by.s][by.i].item).isChoice &&
-          tryChange(by, { item: '' }, base);
+        return releaseLock(base, by);
       }
       // A choice can announce itself on the departing target before
       // its user is stopped. Try releasing the opposing user's lock.
@@ -6913,14 +6912,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const who = triggered ? turns[diff.turn].slice(diff.index + 1).find(line =>
         line.startsWith('|cant|') && identSide(line.split('|')[2]) !== identSide(got[2]))?.split('|')[2] : got[2];
       if (!who) return false;
-      const slot = actorsOf(diff)[1] || shownBy(who), set = slot && base.sets[slot.s][slot.i];
-      if (!set || slot.pinned || !slot.items.length || !validator.dex.items.get(set.item).isChoice) return false;
+      const slot = actorsOf(diff)[1] || shownBy(who);
       const before = [...turns.slice(0, diff.turn).flat(), ...turns[diff.turn].slice(0, diff.index)]
         .findLast(line => /^\|(?:move|switch|drag)\|/.test(line) && line.split('|')[2] === who);
       // A second move called while locked can fail in the trial.
       // Undo the lock and repair the order its item had maintained.
       const blocked = before?.startsWith('|move|') && failedOnlyIn(got, String(diff.expected).split('|'));
       if (!blocked && before?.split('|')[3] !== move) return false;
+      return releaseLock(base, slot, blocked);
+    };
+    const releaseLock = async (base, slot, blocked = false) => {
+      if (!slot || slot.pinned || !slot.items.length || !validator.dex.items.get(base.sets[slot.s][slot.i].item).isChoice) return false;
+      const diff = difference(base);
       const trial = !done() && await test(replace(base.sets, slot, { item: '' }), base);
       if (!trial) return false;
       if (better(trial.score, next.score)) next = trial;
