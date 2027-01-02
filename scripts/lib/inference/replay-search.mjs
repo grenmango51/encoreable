@@ -1321,7 +1321,9 @@ async function barredMoves(validator, trial, { s, i, items: free }, turn, moves)
     const { makeRequest } = b;
     b.makeRequest = function (...args) {
       const mon = !barred && this.turn === turn && this.getAllActive().find(x => x.set === this.sides[s].team[i]);
-      if (mon) barred = withEach(this, mon, names, () => {
+      // Keep the starting item in the proposed team. The first
+      // probe needs the item this Pokémon actually holds now.
+      if (mon) barred = withEach(this, mon, names.with(0, mon.item), () => {
         const { moveSlots } = mon;
         mon.moveSlots = moves.map(name => ({ ...dex.moves.get(name), move: name, pp: 1, ...moveSlots.find(x => x.id === toID(name)), disabled: false }));
         try {
@@ -3078,12 +3080,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
   };
   // A move refused at selection sees the moves held at the start
   // of the turn. One stopped in play can see a later transformation.
-  const copiedBy = (slot, turn, index) => {
+  const copiedBy = (side, name, turn, index) => {
     const before = turns.slice(0, turn).flat();
     if (index > 0) before.push(...turns[turn].slice(0, index));
-    const is = (who, x) => identSide(who) === x.side && identName(who) === x.name;
-    const [, kind, , into] = (before.findLast(line => /^\|(?:switch|drag|-transform)\|/.test(line) && is(line.split('|')[2], slot)) || '').split('|');
-    return kind === '-transform' && slots.find(x => is(into, x)) || slot;
+    const is = who => identSide(who) === side && identName(who) === name;
+    const [, kind, , into] = (before.findLast(line => /^\|(?:switch|drag|-transform)\|/.test(line) && is(line.split('|')[2])) || '').split('|');
+    return kind === '-transform' ? shownBy(into) : slots.find(x => x.side === side && x.name === name);
   };
   // The guessed moves that can get a choice refused: those beside the move it showed (Last
   // Resort), unless its item holds it to another one, and that same move guessed for a foe
@@ -3107,7 +3109,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const edits = [];
       for (const x of slots) {
         if (x.side === slot.side || !trial.sets[x.s][x.i].moves.some(m => validator.dex.moves.get(m).condition?.onFoeDisableMove)) continue;
-        const owner = copiedBy(x, turn, kind === 'cant' ? index : 0);
+        const owner = copiedBy(x.side, x.name, turn, kind === 'cant' ? index : 0);
         if (!owner || owner === slot || owner.pinned) continue;
         const set = trial.sets[owner.s][owner.i], guessed = set.boxes?.standIns || [];
         const moves = set.moves.filter(m => !guessed.includes(m) || !shown.includes(m));
@@ -5523,8 +5525,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         abilityOf(by).onStart.call({ dex, sample: list => list[0], add: (...line) => said.push(line) }, { types, getTypes: () => types, foes: () => foes });
         return said[0];
       };
-      const foes = [...standing(d, turns, slots).values()].filter(x => x && x.side !== side && !x.pinned &&
-        base.sets[x.s][x.i].boxes?.standIns?.length);
+      // A known foe can show a teammate's guessed moves after
+      // copying it, even after that teammate has fainted.
+      const owner = who => copiedBy(identSide(who), identName(who), d.turn, d.index);
+      const foes = [...new Set([...occupants(d, turns).values()].filter(who => who && identSide(who) !== side)
+        .map(owner))].filter(x => x && !x.pinned && base.sets[x.s][x.i].boxes?.standIns?.length);
       const required = x => base.sets[x.s][x.i].moves.filter(m => !base.sets[x.s][x.i].boxes.standIns.includes(m));
       const without = async spoken => {
         const [first, second] = foes.map(slot => ({ slot, patch: { moves: base.sets[slot.s][slot.i].moves.filter(m => required(slot).includes(m) || !spoken(m)) } }))
@@ -5543,7 +5548,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (named && got[2] === want[2] && tells(got) && await without(m => toID(String(told(named, m)?.[3])) !== named)) return true;
       if (base !== best) return false;
       for (const slot of foes) {
-        if (of && !(slot.side === identSide(of) && slot.name === identName(of))) continue;
+        if (of && slot !== owner(of)) continue;
         const set = best.sets[slot.s][slot.i], own = required(slot), others = set.moves.filter(m => !own.includes(m)).slice(0, 3 - own.length);
         const fits = [...replayMovePool(dex, formatid, dex.species.get(set.species).id)].map(id => dex.moves.get(id))
           .filter(move => !set.moves.includes(move.name) && told(move.name) && (!named || move.id === named));
@@ -6356,12 +6361,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (slots.some(({ s, i }) => best.sets[s][i].boxes?.zOptions?.length)) {
         const read = details || await hitsOf(best, diff);
         for (const { hit, slot: target, turn, index } of read.lines) {
-          if (!hit?.used?.isZ || target !== read.lines.at(-1).slot || turn === diff.turn) continue;
+          if (!hit?.used?.isZ || turn === diff.turn) continue;
+          const end = read.lines.at(-1);
+          // A knockout drain or recoil can be the first display to
+          // distinguish the donor's HP after an earlier powered hit.
+          const paid = target && target === donorOf(end)?.slot;
+          if (!paid && target !== end.slot) continue;
           const slot = read.hits.find(h => h.turn === turn && h.index === index)?.source;
           if (!slot || slot.pinned) continue;
           const set = best.sets[slot.s][slot.i], base = poweredChoice(best, slot, validator.dex);
           if (!base) continue;
-          for (const patch of alternateBases(set, m => set.moves.includes(m) && validator.dex.moves.get(m).category !== base.category)) {
+          for (const patch of alternateBases(set, m => (paid || set.moves.includes(m)) && validator.dex.moves.get(m).category !== base.category)) {
             const move = patch.moves[set.moves.indexOf(base.name)];
             if (!move) continue;
             const again = withEquipment(best, [slot], patch);
@@ -6821,7 +6831,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if ((shown ? !last.exists : want[1] !== 'cant') || !opensMoveAct(d.actual) || !set || slot.pinned ||
         !encored && turns[d.turn].slice(d.index).map(line => line.split('|')).some(p => p[2] === got[2] && (p[1] === 'move' || p[1] === 'cant' && p[4]))) return false;
       const required = set.moves.filter(m => !optional.includes(m)), kinds = new Map();
-      const place = (move, x = set) => placeOf(move, x);
+      // An exchange can raise the queued move's priority after
+      // the request. Ask with the ability it received as well.
+      const source = shownBy(copiedFrom(turns[d.turn].slice(0, d.index), null, got[2]));
+      const acting = source && source !== slot ? base.sets[source.s][source.i] : set;
+      const place = (move, x = acting) => placeOf(move, x);
       // A nominally slower choice can be disabled. Use the priorities
       // Showdown gave the moves available at this request.
       const actor = `${slot.side}:${identSlot(got[2])}`;
@@ -6860,9 +6874,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const [, kind, , move, to] = line.split('|');
         return kind === 'move' && to === got[2] && /\.queue\.willMove\(/.test(String(dex.moves.get(move).onTry));
       });
+      const raised = acting !== set && got[1] === 'move' ? place(dex.moves.get(got[3])) : -Infinity;
+      const earlier = Math.max(checked ? prio : lowest, raised);
       for (const id of replayMovePool(dex, formatid, dex.species.get(set.species).id)) {
         const move = dex.moves.get(id), key = `${place(move)} ${move.category === 'Status'}`;
-        if (place(move) < (checked ? prio : lowest) && place(move) <= latest && !kinds.has(key) && !set.moves.includes(move.name)) kinds.set(key, move);
+        if (place(move) < earlier && place(move) <= latest && !kinds.has(key) && !set.moves.includes(move.name)) kinds.set(key, move);
       }
       for (const move of [...kinds.values()].sort((a, b) => Math.abs(place(a)) - Math.abs(place(b)))) {
         const moves = [...required, ...optional.slice(0, 3 - required.length), move.name];

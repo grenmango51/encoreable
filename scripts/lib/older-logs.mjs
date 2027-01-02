@@ -291,11 +291,16 @@ function replaced(lines) {
     const [, kind, who, source] = out[end]?.split('|') || [];
     if (kind === '-activate' && who === copier && source?.startsWith('move: ') &&
         Dex.conditions.get(source.slice(6)).onSwitchIn && out[end + 1]?.startsWith(`|-unboost|${copier}|`)) end += 2;
-    // Some copies announced the activation and its silent start
-    // twice, with the entry effects between the identical pairs.
+    // A pending copy could announce its start twice. The original
+    // holder may have announced its own entry between the two.
+    const start = `|-start|${copier}|ability: ${ability}`;
+    if (first === i && out[end] === start && out[end + 1] === start) out.splice(end + 1, 1);
     if (i === first + 2 && out[first + 1] === `|-activate|${copier}|ability: ${ability}` &&
-        out[i].startsWith(`|-start|${copier}|`) && out[i].endsWith('|[silent]') &&
-        out[end] === out[first + 1] && out[end + 1] === out[i]) out.splice(end, 2);
+        out[i].startsWith(`|-start|${copier}|`) && out[i].endsWith('|[silent]')) {
+      const by = out[first].split('|[of] ')[1];
+      const repeat = from(out, end, line => line.startsWith('|-') && line.split('|')[2] === by);
+      if (out[repeat] === out[first + 1] && out[repeat + 1] === out[i]) out.splice(repeat, 2);
+    }
     if (end > i + 1) out.splice(first, 0, ...out.splice(i + 1, end - i - 1));
     i = end - 1;
   }
@@ -1515,7 +1520,8 @@ function hosted(lines) {
       // original holder's own announcement now waits. Before
       // 3a67660d9 the effect came just before the copy message.
       const copy = rank && COPIED.exec(out[i + 1]);
-      const copied = copy && copy[1] === who && out[i].includes(`|[from] ability: ${copy[2]}`);
+      const copied = copy && copy[1] === who && out[i].includes(`|[from] ability: ${copy[2]}`) ||
+        rank && out[i - 1].startsWith(`|-transform|${who}|`) && out[i].includes('|[from] ability: ');
       const into = ranks[onArrival || hurt || cured || copied ? 0 : rank];
       // If the heal now follows the ally's entry status, its HP
       // display carries that status too. An immediate cure cancels it.
