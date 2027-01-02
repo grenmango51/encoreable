@@ -9882,7 +9882,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           reading = 'Damage';
           try { return run(); } finally { reading = null; }
         };
-        result = readBranch({ branch, effect, assign, read, assignments, hasEvent, compareHealth, watchEvent, start, verifyTarget, reversed: test?.flip, shift });
+        result = readBranch({ branch, effect, assign, read, assignments, hasEvent, compareHealth, watchEvent, start, verifyTarget, reversed: test?.flip, uncertain: !!(test?.flip || test?.check), shift });
         throw end;
       }));
       try {
@@ -13070,6 +13070,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // intermediate callback uses spare branches and stat rows.
     let spare = null;
     let spendingSaved = false;
+    // Under one of the assignments this hit could have missed. Whether the rebuild's own die shows that miss tells
+    // nothing of the replay, so with either face the hit can go on from the allowance of such hits.
+    let mayMiss = false;
     let standing = null;
     if (!ev && !fixedDamage) {
       if (target.kn.known) {
@@ -13174,8 +13177,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       hit.draws[0].chance && hit.draws[0].chanceNum === 1 && hit.draws[1].i === hit.rollAt;
     const readImmunity = !ev && !fixedDamage && byPokemon.get(hit.source)?.kn.known && !hit.modifiedMove;
     const preparedHit = { ...hit, preparation: prep, fixedCrit, readImmunity, alignChance: !ev && !fixedDamage };
-    const replay = preparedReplay(preparedHit, ctx, ({ branch, effect, hasEvent, compareHealth, watchEvent, assign, immune, reversed, shift }) => {
+    const replay = preparedReplay(preparedHit, ctx, ({ branch, effect, hasEvent, compareHealth, watchEvent, assign, immune, reversed, uncertain, shift }) => {
       if (!verifying) {
+        mayMiss ||= uncertain && !ev;
         // A table that used to stop at the miss must not displace
         // a later hit or its independent link to the HP history.
         if (shift) {
@@ -13205,8 +13209,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // We retain raw hits as well as Damage outcomes. A raw roll
       // already covering every start needs no extra support.
       const probe = row => verifying || !witness || !row.some(witness);
+      const asked = hasEvent && new Set([...rows.values()].filter(probe).flat());
+      if (asked && mayMiss && !verifying && starts.length * asked.size > budget.probes) spare = budget = forMiss;
       const changed = hasEvent ? watchEvent(() =>
-        trainingDamageEvents(hit.source, hit.target, effect, starts, new Set([...rows.values()].filter(probe).flat()), verifying, budget, compareHealth)) : null;
+        trainingDamageEvents(hit.source, hit.target, effect, starts, asked, verifying, budget, compareHealth)) : null;
       if (hasEvent && !verifying && budget.reused > budget.probes) spare = forCached;
       for (const [value, row] of rows) {
         const all = new Set(row);

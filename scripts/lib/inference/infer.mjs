@@ -1161,6 +1161,7 @@ const dieOthers = d => {
  * replay, and the teammate values each run read, ruled out or not, join the
  * ones its proof tries;
  * past the cap, or on a run read no further, nothing is proved.
+ * `unswept` stops at the first run, and `top` goes on from it.
  */
 function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches = [], opts = {}) {
   const canCache = Boolean(base?.probeCache && candSets === base.sets
@@ -1212,9 +1213,11 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
     }
     return res;
   };
-  const top = guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches, opts);
+  const top = opts.top || guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches, opts);
   // A run inside another's sweep is covered by that sweep.
   if (!top.contradicted || opts.preForced || opts.sweptDice || opts.hpInject) return storeCache(top);
+  // What one run contradicts proves nothing yet: its dice are still to be swept, from this run (`top`).
+  if (opts.unswept) return top;
   const cap = hasWithin ? 512 : 64;
   const unproved = why => storeCache({ ...top, contradicted: false, why, otherLooked: new Map() });
   const actOf = r => (r.kind === 'choice' ? r.actRawChoice : r.actRawLine);
@@ -3585,6 +3588,7 @@ async function settleClosedFocus({
   let cutShort = false;
   const activeHidden = hidden && Object.keys(hidden).length ? hidden : null;
   let orders = [];
+  let whole = false;
   let anyMoved = false;
   let prevMovedNatures = null;
   for (let pass = 0; pass < maxPasses; pass++) {
@@ -3594,6 +3598,7 @@ async function settleClosedFocus({
       joints: false, hidden: activeHidden, natureHits: { project: focusId || true }, disguiseCandidates, focusSet, beforeTurn,
     });
     orders = basePass.orders || [];
+    whole = basePass.reach === null;
     let moved = false;
     for (const r of basePass.recs) {
       if (focusId && r.id !== focusId) continue;
@@ -3657,7 +3662,7 @@ async function settleClosedFocus({
     if (focusId && isEmptiedKn(kn.get(focusId))) break;
   }
   const focusKn = focusId ? kn.get(focusId) : null;
-  return { knowledge: kn, focusKn, orders, empty: focusId ? isEmptiedKn(focusKn) : false, moved: anyMoved, cutShort };
+  return { knowledge: kn, focusKn, orders, empty: focusId ? isEmptiedKn(focusKn) : false, moved: anyMoved, cutShort, whole };
 }
 
 // Every closed Stage 2 budget, times this.
@@ -3801,6 +3806,31 @@ async function inferClosed(options) {
       currentSets = cloneTeamsWithBoxes(own.sets);
     }
   }
+  const hookCount = effect => Object.entries(effect || {}).filter(([name, value]) => name.startsWith('on') && typeof value === 'function').length;
+  const itemHooks = value => {
+    const item = dex.items.get(value);
+    return hookCount(item) + hookCount(item.condition);
+  };
+  const rank = (set, field, candidates) => {
+    const shares = closedUsageShares(usage, dex, set, field);
+    const weight = value => shares?.[toID(value)] || 0;
+    // Penalize items with several simulator callbacks when choosing the initial scaffold.
+    const priority = ({ value, hooks }) => weight(value) / Math.max(1, hooks ** 2);
+    return candidates.map(value => ({ value, hooks: field === 'item' ? itemHooks(value) : 0 }))
+      .sort((a, b) => priority(b) - priority(a) || weight(b.value) - weight(a.value) || a.hooks - b.hooks)
+      .map(({ value }) => value);
+  };
+  // Everything is read on this play, and with the item it holds as one that is possible: one that takes part in the
+  // hits leaves the more open. So where the battle plays with the item most at hand that does the least, it is that one.
+  for (const { s, i } of playback.playedWith && playback.built.report.complete ? fielded : []) {
+    const set = currentSets[s][i], [plain] = set.boxes?.item === 'assumed' ? rank(set, 'item', available(s, i, 'item', currentSets)) : [];
+    if (plain === undefined || toID(plain) === toID(set.item)) continue;
+    const own = await playback.playedWith(`p${s + 1}`, i, { item: plain, ability: set.ability }, { ...CLASS_PLAY, maxTrials: 2 }, sets => rareIn(sets) <= rareIn(currentSets));
+    count(`closed rebuilds ${own ? 'moved to' : 'without'} a plainer item`);
+    if (!own) continue;
+    playback = { ...playback, ...own };
+    currentSets = cloneTeamsWithBoxes(own.sets);
+  }
   const beyond = new Set();
   const candidatesFor = (s, i, field, teams = currentSets) => available(s, i, field, teams, beyond.size
     ? value => beyond.has(`${s}:${i}:${field}`) || beyond.has(`${s}:${i}:${field}:${toID(value)}`) : null);
@@ -3845,20 +3875,6 @@ async function inferClosed(options) {
   };
 
   let exhausted = false;
-  const hookCount = effect => Object.entries(effect || {}).filter(([name, value]) => name.startsWith('on') && typeof value === 'function').length;
-  const itemHooks = value => {
-    const item = dex.items.get(value);
-    return hookCount(item) + hookCount(item.condition);
-  };
-  const rank = (set, field, candidates) => {
-    const shares = closedUsageShares(usage, dex, set, field);
-    const weight = value => shares?.[toID(value)] || 0;
-    // Penalize items with several simulator callbacks when choosing the initial scaffold.
-    const priority = ({ value, hooks }) => weight(value) / Math.max(1, hooks ** 2);
-    return candidates.map(value => ({ value, hooks: field === 'item' ? itemHooks(value) : 0 }))
-      .sort((a, b) => priority(b) - priority(a) || weight(b.value) - weight(a.value) || a.hooks - b.hooks)
-      .map(({ value }) => value);
-  };
   const select = (set, field, candidates) => {
     if (candidates.some(value => toID(value) === toID(set[field]))) return {};
     if (candidates.length) return { [field]: rank(set, field, candidates)[0] };
@@ -3898,10 +3914,13 @@ async function inferClosed(options) {
     // one's (an unbrought Annihilape's Choice Scarf, given to Politoed, sent
     // it to Dragapult's Focus Sash and Dragapult back to Life Orb), turning
     // the change into one already rebuilt.
+    // And whoever holds what it holds in the rebuild comes before one that got
+    // an item here (a bench the search left without): the log was played with it.
+    const played = ({ i }) => toID(team[i].item) === toID(currentSets[s][i].item);
     const kept = [...holders];
     const keep = team.slice();
     const clashing = [];
-    for (const slot of slots) {
+    for (const slot of [...slots.filter(played), ...slots.filter(slot => !played(slot))]) {
       const set = team[slot.i];
       if (itemClauseProblems(formatid, [...kept, set])?.length) clashing.push(slot);
       else kept.push(set);
@@ -4063,12 +4082,12 @@ async function inferClosed(options) {
       }
       return out;
     };
-    const diffPatches = (candSets) => {
+    const diffPatches = (candSets, from = bestSets) => {
       const out = [];
       for (let cs = 0; cs < candSets.length; cs++) {
         for (let ci = 0; ci < candSets[cs].length; ci++) {
           const a = candSets[cs][ci];
-          const b = bestSets[cs][ci];
+          const b = from[cs][ci];
           if (!a || !b) continue;
           const patch = {};
           if (toID(a.item) !== toID(b.item)) patch.item = a.item || '';
@@ -4377,6 +4396,10 @@ async function inferClosed(options) {
     // Each Pokemon's classes are read in turn with the others', its own
     // equipment's first: one with many classes does not spend the budget its
     // teammates' need.
+    // A Pokemon is as wide as its widest class, and one never read is as wide
+    // as before. So a class its first run contradicts has its dice swept only
+    // when every class has been read: one sweep can cost as much as all reads.
+    const contradicted = [];
     for (let round = 0; queued.some(q => round < q.classes.length); round++) {
       for (const { s, i, pid, baseItem, baseAbil, entry, surviving, dbg2, classes } of queued) {
         if (round >= classes.length) continue;
@@ -4416,7 +4439,7 @@ async function inferClosed(options) {
           continue;
         }
         // Check if swapLog already reproduces observed verbatim (0 rebuilds needed!).
-        let complete = !patches.length;
+        let complete = !patches.length, swept = null;
         // Read with the stage's budget left: a class past it is kept unread.
         const probeEv = eventsNow();
         if (!complete && withinStage2()) {
@@ -4430,15 +4453,14 @@ async function inferClosed(options) {
           const own = abilityOnly ? [] : (toID(cls.repAbil) !== toID(baseAbil) ? [[s, i, { ability: cls.repAbil }]] : []);
           const field = abilityOnly ? 'ability' : 'item';
           const val = abilityOnly ? cls.repAbil : cls.repItem;
-          const probe = guardedClosedCandidate(formatid, dex, refBase, bestSets, channel, known, s, i, field, val, [...others, ...own]);
-          complete = probe.divIdx >= refBase.visLines.length && !probe.contradicted;
-          if (probe.contradicted && withinStage2() && (!(own.length || others.length) || probe.ours)
-            && prove(s, i, field, val, probe, [...others, ...own], withinStage2).refuted) {
-            count('closed 2B class probes, refuted events', eventsNow() - probeEv);
-            entry.events += eventsNow() - probeEv;
-            count('closed equipment class refuted by simulator');
-            dbg2?.(cls, `refuted by its probe (${JSON.stringify(probe.expected)} -> ${JSON.stringify(probe.actual)})`);
-            continue;
+          const rest = [...others, ...own];
+          const top = guardedClosedCandidate(formatid, dex, refBase, bestSets, channel, known, s, i, field, val, rest, { unswept: true });
+          complete = top.divIdx >= refBase.visLines.length && !top.contradicted;
+          if (top.contradicted && (!rest.length || top.ours)) {
+            swept = { entry, surviving, dbg2, cls, refuted: () => {
+              const probe = guardedClosedCandidate(formatid, dex, refBase, bestSets, channel, known, s, i, field, val, rest, { top });
+              return probe.contradicted && withinStage2() && prove(s, i, field, val, probe, rest, withinStage2).refuted && probe;
+            } };
           }
         }
         count(`closed 2B class probes, ${complete ? 'replayed whole' : 'kept'} events`, eventsNow() - probeEv);
@@ -4467,49 +4489,85 @@ async function inferClosed(options) {
         // nothing, so the class keeps what its read left.
         dbg2?.(cls, `diverges, kept on its read (${spreadsLeft(classKn)} spreads)`);
         surviving.push({ items: cls.items, abilities: cls.abilities, knowledge: classKn, wide: isWide, stopped: cls });
+        if (swept) contradicted.push({ ...swept, kept: surviving.at(-1) });
       }
     }
+    for (const { entry, surviving, dbg2, cls, kept, refuted } of contradicted) {
+      if (!withinStage2()) break;
+      const from = eventsNow(), probe = refuted();
+      count(`closed 2B class probes, ${probe ? 'refuted' : 'kept'} events`, eventsNow() - from);
+      entry.events += eventsNow() - from;
+      if (!probe) continue;
+      surviving.splice(surviving.indexOf(kept), 1);
+      count('closed equipment class refuted by simulator');
+      dbg2?.(cls, `refuted by its probe (${JSON.stringify(probe.expected)} -> ${JSON.stringify(probe.actual)})`);
+    }
     // Another item can throw a die more or take other spreads. With those it can play the whole battle too,
-    // and be read to the end. What is left of a Pokemon is as wide as its widest class: where that one
-    // finds no play of its own, the others need none. First comes the Pokemon that can lose the largest
-    // share by it: the classes that replay as they are say how little can be left.
-    const sizeOf = c => spreadsLeft(c.knowledge), widestOf = classes => classes.reduce((a, b) => (sizeOf(b) > sizeOf(a) ? b : a));
-    const gainOf = ({ surviving }) => (surviving.length && widestOf(surviving).stopped
-      ? sizeOf(widestOf(surviving)) / Math.max(1, ...surviving.filter(c => !c.stopped).map(sizeOf)) : 0);
-    for (let open = queued; withinStage2();) {
-      open = open.filter(gainOf);
-      if (!open.length) break;
-      const next = open.reduce((a, b) => (gainOf(b) > gainOf(a) ? b : a)), { s, i, pid, entry, surviving, dbg2 } = next;
-      const widest = widestOf(surviving), cls = widest.stopped, from = eventsNow();
-      const own = await playback.playedWith?.(`p${s + 1}`, i, { item: cls.repItem, ability: cls.repAbil }, CLASS_PLAY);
-      count(`closed 2B classes ${own ? 'played in full' : 'not played in full'}`);
-      open = open.filter(q => q !== next);
-      if (!own) continue;
-      const candSets = cloneTeamsWithBoxes(bestSets, (cs, ci) => { const { item, ability } = own.sets[cs][ci]; return { item, ability }; });
-      const hidden = prunedHiddenOf(candSets, pid, cls.items.length === 1), { inputLog } = own.built;
+    // and be read to the end. What is left of a Pokemon is what any of its classes leaves: one that leaves
+    // nothing the others do not already needs no play. First comes the one that adds the largest share.
+    const sizeOf = c => spreadsLeft(c.knowledge), settled = c => !c.stopped || c.noPlay;
+    const addsMost = (q) => {
+      if (!q.sum) {
+        const [first, ...others] = q.surviving.filter(settled);
+        q.sum = first && cloneOneKn(first.knowledge);
+        for (const c of others) uniteKnowledge(q.sum, c.knowledge);
+      }
+      for (const c of q.surviving.filter(c => !settled(c)).sort((a, b) => sizeOf(b) - sizeOf(a))) {
+        if (!q.sum) return { c, gain: sizeOf(c) };
+        const sum = cloneOneKn(q.sum);
+        uniteKnowledge(sum, c.knowledge);
+        const gain = spreadsLeft(sum) / spreadsLeft(q.sum);
+        if (gain > 1) return { c, gain };
+        c.noPlay = true;
+      }
+      return null;
+    };
+    // A class read on another play than the rebuild: what either reading rules out is out, and with a play to the end it is done.
+    const readOn = async ({ s, i, pid, entry, surviving, dbg2 }, c, candSets, inputLog) => {
+      const { stopped: cls } = c, holdsOne = cls.items.length === 1, hidden = prunedHiddenOf(candSets, pid, holdsOne);
       const read = await settleClosedFocus({
         inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn, focusId: pid, hidden, cache: cacheFor(inputLog), simCache, disguiseCandidates,
         deadline, eventDeadline: stage2EventDeadline, focusSet: focusSetFor(pid), ...QUICK_READ,
       });
-      entry.events += eventsNow() - from;
-      if (!withinStage2()) break;
+      if (!withinStage2()) return;
       if (read.empty) {
-        surviving.splice(surviving.indexOf(widest), 1);
-        dbg2?.(cls, 'refuted on its own play');
-      } else {
-        delete widest.stopped;
-        if (!read.focusKn || isEmptiedKn(read.focusKn) || spreadsLeft(read.focusKn) > sizeOf(widest)) continue;
-        Object.assign(widest, {
-          knowledge: read.focusKn, wide: spreadsLeft(read.focusKn) >= entry.beforeSp, ...(read.orders?.length ? { orders: read.orders } : {}),
-          reread: { inputLog, candSets, holdsOne: cls.items.length === 1, hiddenKey: hiddenSig(hidden) },
-        });
-        dbg2?.(cls, `played in full (${sizeOf(widest)} spreads)`);
+        surviving.splice(surviving.indexOf(c), 1);
+        dbg2?.(cls, 'refuted on another play');
+        return;
       }
-      open.push(next);
+      if (read.focusKn && !isEmptiedKn(read.focusKn)) c.knowledge = clampTo(read.focusKn, c.knowledge);
+      c.wide = sizeOf(c) >= entry.beforeSp;
+      if (!read.whole) return;
+      delete c.stopped;
+      if (read.orders?.length) c.orders = read.orders;
+      c.reread = { inputLog, candSets, holdsOne, hiddenKey: hiddenSig(hidden) };
+      dbg2?.(cls, `played in full (${sizeOf(c)} spreads)`);
+    };
+    while (withinStage2()) {
+      const next = queued.map(q => ({ q, ...addsMost(q) })).filter(x => x.c).reduce((a, b) => (a && a.gain >= b.gain ? a : b), null);
+      if (!next) break;
+      const { q, c } = next, { s, i, entry, surviving } = q, from = eventsNow(), at = `p${s + 1}`;
+      const own = await playback.playedWith?.(at, i, { item: c.stopped.repItem, ability: c.stopped.repAbil }, CLASS_PLAY);
+      count(`closed 2B classes ${own ? 'played in full' : 'not played in full'}`);
+      q.sum = null;
+      if (own) {
+        const teams = cloneTeamsWithBoxes(bestSets, (cs, ci) => { const { item, ability } = own.sets[cs][ci]; return { item, ability }; });
+        await readOn(q, c, teams, own.built.inputLog);
+        // Others that the rebuild's dice stopped can play on these as they are.
+        for (const other of [...surviving]) {
+          if (settled(other) || other === c || !withinStage2()) continue;
+          const sets = withItemClause(cloneTeamsWithBoxes(teams, (cs, ci) => (cs === s && ci === i
+            ? { item: other.stopped.repItem, ability: other.stopped.repAbil } : {})), s, i);
+          const patches = diffPatches(sets, teams);
+          await readOn(q, other, sets, patches.length ? patchInputLogTeams(own.built.inputLog, formatid, patches) : own.built.inputLog);
+        }
+      }
+      if (c.stopped) c.noPlay = true;
+      entry.events += eventsNow() - from;
     }
     for (const { entry, surviving } of queued) {
       if (surviving.some(c => c.stopped)) entry.budgetHit = true;
-      for (const c of surviving) delete c.stopped;
+      for (const c of surviving) { delete c.stopped; delete c.noPlay; }
     }
 
     for (const entry of splitPokemon) {
@@ -4733,12 +4791,24 @@ async function inferClosed(options) {
           const groups = channel ? [...items].map(item => ({ item })) : [{ pool: [...items] }];
           return { s, i, pid, abilities, groups, union, natures };
         };
-        targets: while (withinGroups() && (agenda.length || refine.length || extra.length || unfinished.length)) {
+        // A holder is as wide as the widest of its groups. With events to spare after all that, this one is split
+        // on for as long as its halves come out narrower: each group is also read with the item of the rebuild.
+        const halved = channel ? unfinished.map(t => ({ ...t, widest: Infinity })) : [];
+        const halve = ({ widest, ...task }) => {
+          const classes = equipClasses.get(task.pid) || [], volume = byClassKnowledge(kn => spreadsLeft(kn));
+          const most = Math.max(0, ...classes.map(c => volume(c.knowledge))), others = classes.filter(c => volume(c.knowledge) < most);
+          const pool = [...new Set(classes.filter(c => !others.includes(c)).flatMap(c => c.items))];
+          if (most >= widest || pool.length < 2) return null;
+          const union = others.length ? cloneOneKn(others[0].knowledge) : undefined;
+          for (const c of others.slice(1)) uniteKnowledge(union, c.knowledge);
+          return { ...task, groups: split(pool), union, widest: most };
+        };
+        targets: while (withinGroups() && (agenda.length || refine.length || extra.length || unfinished.length || halved.length)) {
           // A holder can enter and leave without taking or dealing a
           // hit. Finish the covers with damage evidence first, including
           // any groups that need another split.
           const hit = agenda.findIndex(t => best.hitPartners?.get(t.pid)?.length);
-          const task = agenda.length ? agenda.splice(Math.max(0, hit), 1)[0] : refine.shift() || extra.shift() || finish(unfinished.shift(), !!channel);
+          const task = agenda.length ? agenda.splice(Math.max(0, hit), 1)[0] : refine.shift() || extra.shift() || (unfinished.length ? finish(unfinished.shift(), !!channel) : halve(halved.shift()));
           if (!task) continue;
           const { s, i, pid, abilities, groups } = task;
           const base = prunedBaseKn.get(pid);
@@ -4795,7 +4865,7 @@ async function inferClosed(options) {
               // unread. If even after splitting the remaining work has
               // halved, try to finish it now. Otherwise let the other
               // holders go first. Only the entire cover can narrow.
-              if (pool?.length > 1) {
+              if (pool?.length > 1 && !task.widest) {
                 count('closed item groups split');
                 groups.unshift(...split(pool));
                 task.union = union;
@@ -4839,13 +4909,18 @@ async function inferClosed(options) {
             else if (keep) uniteKnowledge(next.union, keep);
           }
           if (!union) continue;
+          if (task.widest) {
+            count('closed item groups split on');
+            halved.push(task);
+            delete next.union;
+          }
           tighten(union);
           const bound = clampTo(union, base), remaining = spreadsLeft(bound);
           if (remaining >= before) {
             // A split can leave one or two items accounting for most
             // of the uncertainty. Read those with fixed items, keeping
             // every other class in the cover, including unread ones.
-            if (task.retry && next.left * 2 >= before && withinGroups()) {
+            if (task.retry && !task.widest && next.left * 2 >= before && withinGroups()) {
               const last = finish(task);
               if (last) extra.push(last);
             }

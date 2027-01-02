@@ -2183,6 +2183,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
   };
   // One hit leaves the HP that the next one starts from. Each can fit by itself where no HP goes
   // through them all: follow every whole number there from line to line.
+  // What numbers followed before came to, which only this fit asks for again.
+  const before = [], followedBefore = () => before[before.push(new Map()) - 1];
   const rows = [...between, ...parts.filter(part => part.hit?.exact?.amounts)], known = new Map(rows.map(part => [part.hit.key, part]));
   // One line can bind two: what broke a Substitute, and whom that left with a recoil.
   const ownKey = (key, slot) => `${key} ${slot?.side}:${slot?.i}`, mine = new Map(rows.map(part => [ownKey(part.hit.key, part.hit.target), part]));
@@ -2194,7 +2196,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
       whole: state ? () => Math.round(Math.exp(tableOf(state, 'hp', body)(state.evs, state.nature))) : () => max };
     linked.push(chain);
     chain.ties = [];
-    chain.group = { chains: [chain], known: new Map() };
+    chain.group = { chains: [chain], known: followedBefore() };
   }
   // Two that a move left with the HP of both go on from what each had: they are followed together.
   // So are one that was knocked out and one that a share of all it had left went to or was taken from.
@@ -2445,7 +2447,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
     const either = chains.flatMap(({ told, state }) => [...told.map(line => line.part), ...state ? [{ ends: [{ state, stat: 'hp' }] }] : []]).filter(({ ends }) => ends.length);
     const some = pairs[0] || (links[0] || either[0] ? [links[0] || either[0], links[0] || either.at(-1)] : null), lenders = new Map(links.map(part => [part, chains.findIndex(lentBy(part))]));
     if (!some) continue;
-    const firsts = new Set(pairs.map(([part]) => part)), then = new Set(pairs.map(([, part]) => part)), known = new Map(), inputs = chains.flatMap(chain => chain.inputs);
+    const firsts = new Set(pairs.map(([part]) => part)), then = new Set(pairs.map(([, part]) => part)), known = followedBefore(), inputs = chains.flatMap(chain => chain.inputs);
     const asked = new Set(chains.flatMap(chain => chain.lines.filter(rested).map(line => line.with)));
     const lines = chains.flatMap((chain, k) => chain.lines.map((line, i) => ({ ...line, k, i, lasts: asked.has(line), rest: rested(line) && 4096 ** chains.indexOf(line.of), from: copies(line) && 4096 ** chains.indexOf(line.of) }))).sort((a, b) => a.at - b.at || a.k - b.k);
     const simple = ties.filter(tie => !tie.count && tie.chains.every(chain => chains.includes(chain)));
@@ -3171,6 +3173,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
     const least = Math.min(...[...by.values()].map(x => x.count));
     return [...by].filter(([, x]) => x.count === least).sort(([a], [b]) => a - b).map(([, x]) => x.patch);
   };
+  for (const numbers of before) numbers.clear();
   return Object.assign(patches(),
   // The fewest that any seed leaves, and whether this one was done almost as it began.
   { wrong: astray, unpaced, unfit, short, wholes, fewest: unfit && steps ? bottom : 0, still: at < 128 });
