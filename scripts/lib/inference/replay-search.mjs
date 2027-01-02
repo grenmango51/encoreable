@@ -3069,12 +3069,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
   };
   // A move refused at selection sees the moves held at the start
   // of the turn. One stopped in play can see a later transformation.
-  const copiedBy = (slot, turn, index) => {
+  const copiedBy = (side, name, turn, index) => {
     const before = turns.slice(0, turn).flat();
     if (index > 0) before.push(...turns[turn].slice(0, index));
-    const is = (who, x) => identSide(who) === x.side && identName(who) === x.name;
-    const [, kind, , into] = (before.findLast(line => /^\|(?:switch|drag|-transform)\|/.test(line) && is(line.split('|')[2], slot)) || '').split('|');
-    return kind === '-transform' && slots.find(x => is(into, x)) || slot;
+    const is = who => identSide(who) === side && identName(who) === name;
+    const [, kind, , into] = (before.findLast(line => /^\|(?:switch|drag|-transform)\|/.test(line) && is(line.split('|')[2])) || '').split('|');
+    return kind === '-transform' ? shownBy(into) : slots.find(x => x.side === side && x.name === name);
   };
   // The guessed moves that can get a choice refused: those beside the move it showed (Last
   // Resort), unless its item holds it to another one, and that same move guessed for a foe
@@ -3098,7 +3098,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const edits = [];
       for (const x of slots) {
         if (x.side === slot.side || !trial.sets[x.s][x.i].moves.some(m => validator.dex.moves.get(m).condition?.onFoeDisableMove)) continue;
-        const owner = copiedBy(x, turn, kind === 'cant' ? index : 0);
+        const owner = copiedBy(x.side, x.name, turn, kind === 'cant' ? index : 0);
         if (!owner || owner === slot || owner.pinned) continue;
         const set = trial.sets[owner.s][owner.i], guessed = set.boxes?.standIns || [];
         const moves = set.moves.filter(m => !guessed.includes(m) || !shown.includes(m));
@@ -5512,8 +5512,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         abilityOf(by).onStart.call({ dex, sample: list => list[0], add: (...line) => said.push(line) }, { types, getTypes: () => types, foes: () => foes });
         return said[0];
       };
-      const foes = [...standing(d, turns, slots).values()].filter(x => x && x.side !== side && !x.pinned &&
-        base.sets[x.s][x.i].boxes?.standIns?.length);
+      // A known foe can show a teammate's guessed moves after
+      // copying it, even after that teammate has fainted.
+      const owner = who => copiedBy(identSide(who), identName(who), d.turn, d.index);
+      const foes = [...new Set([...occupants(d, turns).values()].filter(who => who && identSide(who) !== side)
+        .map(owner))].filter(x => x && !x.pinned && base.sets[x.s][x.i].boxes?.standIns?.length);
       const required = x => base.sets[x.s][x.i].moves.filter(m => !base.sets[x.s][x.i].boxes.standIns.includes(m));
       const without = async spoken => {
         const [first, second] = foes.map(slot => ({ slot, patch: { moves: base.sets[slot.s][slot.i].moves.filter(m => required(slot).includes(m) || !spoken(m)) } }))
@@ -5532,7 +5535,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (named && got[2] === want[2] && tells(got) && await without(m => toID(String(told(named, m)?.[3])) !== named)) return true;
       if (base !== best) return false;
       for (const slot of foes) {
-        if (of && !(slot.side === identSide(of) && slot.name === identName(of))) continue;
+        if (of && slot !== owner(of)) continue;
         const set = best.sets[slot.s][slot.i], own = required(slot), others = set.moves.filter(m => !own.includes(m)).slice(0, 3 - own.length);
         const fits = [...replayMovePool(dex, formatid, dex.species.get(set.species).id)].map(id => dex.moves.get(id))
           .filter(move => !set.moves.includes(move.name) && told(move.name) && (!named || move.id === named));
