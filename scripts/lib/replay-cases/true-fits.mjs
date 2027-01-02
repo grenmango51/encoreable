@@ -118,6 +118,11 @@ const BATTLES = [
       [{ species: 'Kangaskhan', ability: 'Scrappy', item: 'Kangaskhanite', evs: { hp: 32, spe: 32 }, moves: ['Sunny Day'] }, { species: 'Snorlax', ability: 'Thick Fat', item: 'Leftovers', evs: { hp: 32 }, moves: ['Curse'] }]] },
   { why: 'Of two that become one another the line of each names both', formatid: 'gen9ou', choices: [['move 1', 'move 1']],
     teams: [[{ species: 'Ditto', ability: 'Imposter', item: 'Choice Scarf', moves: ['Transform'] }], [{ species: 'Ditto', ability: 'Imposter', item: 'Life Orb', moves: ['Transform'] }]] },
+  { why: 'An item that an ability gave away has shown nothing of its own', formatid: 'gen9doublesou', choices: [['move 1, move 1', 'move 1, move 1']],
+    teams: [[{ species: 'Incineroar', ability: 'Intimidate', moves: ['Bulk Up'] }, { species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }],
+      [{ species: 'Oranguru', ability: 'Symbiosis', item: 'Choice Scarf', evs: { spe: 252 }, moves: ['Calm Mind'] }, { species: 'Snorlax', ability: 'Thick Fat', item: 'White Herb', moves: ['Curse'] }]] },
+  { why: 'What one that is in love says before it moves is no answer to what comes before that', formatid: 'gen9nationaldex', seeds: ['1,2,3,4', '2,2,3,4', '3,2,3,4'], choices: [['move 1', 'move 1'], ['move 2', 'move 1'], ['move 2', 'move 1']],
+    teams: [[{ species: 'Grimmsnarl', ability: 'Prankster', item: 'Sitrus Berry', moves: ['Attract', 'Substitute'] }], [{ species: 'Blissey', ability: 'Natural Cure', evs: { spe: 252 }, moves: ['Seismic Toss'] }]] },
 ];
 
 export default async ({ played, bench, heldTo, refused }) => {

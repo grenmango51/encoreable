@@ -306,8 +306,9 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
     const causeOf = line => /\[from\] (?:[a-z]+: )?([^|]+)/.exec(line)?.[1];
     const caused = (line, by) => by && by.effect?.name !== causeOf(line) && list.some(y => y.effect && y.effect.name === causeOf(line) && line.includes(`${holderOf(y)}`));
     const about = (line, mon, by) => !caused(line, by) && (line.includes(`|${mon}`) || (outside(line) || others(line, by)) && line.includes(`|[of] ${mon}`));
-    // The status beside its HP is not what the line is about, and one name can end in another (Toxic Spikes).
-    const says = (line, name) => line.replace(/(\|\d+(?:\/\d+)?[a-z]?) [a-z]+(?=\||$)/, '$1').split(/\||: |\] |\[/).some(part => part.startsWith(name));
+    // The status beside its HP is not what the line is about, and one name can end in another (Toxic Spikes). Nor is what
+    // the effect it names did that with (the item that Symbiosis gives away).
+    const says = (line, name) => line.replace(/^(\|-activate\|[^|]*\|[^|]*)(?:\|[^[|][^|]*)+/, '$1').replace(/(\|\d+(?:\/\d+)?[a-z]?) [a-z]+(?=\||$)/, '$1').split(/\||: |\] |\[/).some(part => part.startsWith(name));
     // Where both it names have that effect, either can have done it to the other (Frisk). A status that is cured did not do that.
     const unsaid = (line, by) => by?.effect?.effectType === 'Status' && line.startsWith('|-curestatus|') ||
       by && by.effect?.name === causeOf(line) && [/^\|[^|]*\|([^|]*)/, /\|\[of\] ([^|]*)/].map(whose => whose.exec(line)?.[1]).every((name, i, two) => name !== two[1 - i] && list.some(y => y.effect === by.effect && `${holderOf(y)}` === name));
@@ -332,12 +333,17 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
       const answers = x => x?.name && (each ? x[`on${each}`] : x.onStart);
       // One that just came in has started nothing yet, which its own first lines are still to come from (Trace).
       const has = mon => [mon.getAbility?.(), mon.getItem?.(), ...Object.keys(mon.volatiles || {}).map(id => this.dex.conditions.get(id))];
-      const names = mon => (each === 'Update' && !mon.isStarted ? [] : has(mon).filter(answers).map(x => x.name));
+      const asked = mon => (each === 'Update' && !mon.isStarted ? [] : has(mon).filter(answers));
+      // What another of its handlers prints is no answer to this one (Attract, before a move).
+      const elsewhere = (x, line) => {
+        const text = on => String(x[on] ?? ''), adds = `.add("${line.split('|')[1]}"`;
+        return each && !text(`on${each}`).includes(adds) && Object.keys(x).some(on => /^on[A-Z]/.test(on) && typeof x[on] === 'function' && text(on).includes(adds));
+      };
       // A line about somebody else names whose it is behind that (Hospitality).
       // What something else did to it is no answer of its own (Frisk, which names its item).
       // Another forme is, though its line names only that (Disguise).
       const own = mon => {
-        const all = names(mon), at = lines.findIndex(line => [`|${mon}|`, `|[of] ${mon}|`].some(whose => `${line}|`.includes(whose)) && (all.some(name => line.includes(name) && (causeOf(line) ?? name) === name) || all.length && /^\|(?:detailschange|-formechange)\|/.test(line)));
+        const all = asked(mon), at = lines.findIndex(line => [`|${mon}|`, `|[of] ${mon}|`].some(whose => `${line}|`.includes(whose)) && (all.some(x => line.includes(x.name) && (causeOf(line) ?? x.name) === x.name && !elsewhere(x, line)) || all.length && /^\|(?:detailschange|-formechange)\|/.test(line)));
         // Once something else it has printed a line, which has no answer to this, this is over (a Booster Energy behind a Terrain).
         // Nor was there anything to answer yet where something else befell it first (a berry behind a recoil).
         const over = each && lines.slice(0, at).some(line => about(line, mon) && (each === 'Update' || has(mon).some(x => x?.name && !answers(x) && says(line, x.name))));
