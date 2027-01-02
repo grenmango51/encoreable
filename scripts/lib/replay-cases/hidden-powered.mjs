@@ -21,4 +21,13 @@ export default async ({ played, readOff, searchReplay }) => {
   const { built } = await searchReplay({ ...game, sets, known: [false, true], maxTrials: 40 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   assert(built.inputLog.some(l => l.endsWith(' zmove')));
+
+  // Every move here would act first. Only powered does one wait for its user's Speed, by which it was knocked out.
+  const late = played('gen9nationaldex', [
+    [{ species: 'Mimikyu', ability: 'Disguise', item: 'Ghostium Z', moves: ['Shadow Sneak'], ivs: { spd: 0, hp: 0 } }],
+    [{ species: 'Whimsicott', ability: 'Infiltrator', item: 'Life Orb', moves: ['Moonblast', 'Cotton Guard'], nature: 'Modest', evs: { spa: 252, spe: 252 } }],
+  ], ['team 1', 'team 1'], [['move 1', 'move 1'], ['move 1', 'move 1'], ['move 1 zmove', 'move 1']], 0);
+  assert(late.observed.some(l => l.startsWith('|win|')) && !late.observed.some(l => l.includes('|-zpower|')), late.observed.join('\n'));
+  const found = await searchReplay({ ...late, known: [true, true], maxTrials: 1 });
+  assert(found.built.report.complete, JSON.stringify(found.built.report.diffs[0]));
 };

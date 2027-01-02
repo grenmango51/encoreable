@@ -1573,13 +1573,17 @@ function choiceFor(side, plan, state, notes) {
       const loc = shown && action.target ? targetLoc(side, action.target) : null;
       const hint = plan.hints?.[sideId][i] || order[at]?.tried;
       const named = order[at]?.chosen && slot.moves.some(m => m.id === hint && !m.disabled);
+      const crystal = !action && !transform && slot.canZMove;
+      const fitting = id => {
+        const [lo, hi, prio] = priorityRange(battle, sideId, i, id, plan);
+        return { prio, miss: hi < minPrio ? minPrio - hi : lo > maxPrio ? lo - maxPrio : 0 };
+      };
       const usable = slot.moves
         .map((m, j) => {
-          const [lo, hi, prio] = priorityRange(battle, sideId, i, m.id, plan);
-          const miss = hi < minPrio ? minPrio - hi : lo > maxPrio ? lo - maxPrio : 0;
+          const { prio, miss } = fitting(m.id);
           // A powered choice can be offered even when its ordinary
           // slot is disabled. Being knocked out hides it completely.
-          const powered = m.disabled && !action && !transform && slot.canZMove?.[j];
+          const powered = m.disabled && crystal?.[j];
           // A field effect may already put the move outside the order
           // its base priority would fit. Try one that fits now before
           // the Speed comparison, which can still change this turn.
@@ -1593,6 +1597,10 @@ function choiceFor(side, plan, state, notes) {
           || Math.abs(a.prio) - Math.abs(b.prio)
           || state.selfSwitchLast(a, b)
           || a.j - b.j);
+      // A Z-Crystal can take from a move the priority that puts it too early.
+      if (crystal && !named && usable.every(m => m.miss)) {
+        usable.unshift(...slot.moves.map((m, j) => ({ ...m, j, powered: crystal[j] })).filter(m => m.powered && !fitting(toID(m.powered.move)).miss));
+      }
       const options = [];
       for (const m of usable) {
         const mode = m.powered ? ' zmove' : transform;
