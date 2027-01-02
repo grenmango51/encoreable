@@ -2759,10 +2759,12 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
     const working = abilities.filter(ability => !asLead(formatid, { ...set, ability, item: 'Leftovers' }, p => p.ignoringItem()));
     slots.push({ s, i, name, side, items, abilities, guesses, pinned, max, extraItems, variants, working });
     // A forced move late in a stay may reveal an item needed for
-    // earlier damage. Try the lock before fitting those hits.
+    // earlier damage. Start with a lock that can explain a fast
+    // action without also boosting the damage of ordinary attacks.
     if (!pinned && items.length && !clause && struggled.some(who => identSide(who) === side && identName(who) === name)) {
       const choice = item => item.isChoice && canHold(current, set, item);
-      const item = items.map(name => dex.items.get(name)).find(choice) || dex.items.all().find(choice);
+      const item = dex.items.all().find(it => it.onModifySpe && choice(it)) ||
+        items.map(name => dex.items.get(name)).find(choice) || dex.items.all().find(choice);
       if (item) {
         slots.at(-1).guessedLock = true;
         return withBoxes(set, { ...guesses[0], item: item.name });
@@ -3120,7 +3122,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     });
   };
   const unhelped = new Map();
+  // A local improvement in damage can lose the only explanation for a
+  // later forced move. Keep a possible lock for the first order alone.
+  const locks = resume ? [] : slots.filter(slot => slot.guessedLock);
   const test = async (sets, base, retry, prior = base) => {
+    if (locks.length && Number.isFinite(base?.score[2]) && locks.some(({ s, i }) =>
+      validator.dex.items.get(base.sets[s][i].item).isChoice && !validator.dex.items.get(sets[s][i].item).isChoice)) return;
     if (options.keep?.some(({ s, i, field }) => sets[s][i][field] !== resume.sets[s][i][field])) return;
     const taste = options.taste;
     if (taste && !taste.natures.includes(sets[taste.s][taste.i].nature)) return;
