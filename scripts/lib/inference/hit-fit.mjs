@@ -1449,6 +1449,21 @@ function becomes(from, to) {
 // Whether its damage was worked out and rolled for. What two stats far apart make of it can be nothing before Showdown adds 2.
 const wasRolled = hit => hit.raw !== undefined && hit.roll;
 
+// What fits worked out before comes back over and over, so it is kept, for the hits beyond the fit that asked. A long
+// battle asks for ever more of it: once it comes to this many numbers all of it goes, to be worked out again where needed.
+const MOST_KEPT = 5e6, memos = new Set();
+let kept = 0;
+const keep = (memo, key, value, size) => {
+  if ((kept += size) > MOST_KEPT) {
+    for (const memo of memos) memo.clear();
+    memos.clear();
+    kept = size;
+  }
+  memos.add(memo).add(memo.within ?? memo);
+  memo.set(key, value);
+  return value;
+};
+
 // Keep the damage table with the recorded hit across spread trials.
 // A projected share has its own rounding and gets its own table.
 const rollsOf = hit => hit.rolls ??= hit.flex ? eachOf(amountsOf(hit), hit.flex.every) : amountsOf(hit);
@@ -2163,7 +2178,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
   // What is known for those numbers already, by what else makes more or less of it.
   const memoOf = (exact, name, { rest }) => {
     const maps = exact[name] ??= new Map();
-    if (!maps.has(rest)) maps.set(rest, new Map());
+    if (!maps.has(rest)) maps.set(rest, Object.assign(new Map(), { within: maps }));
     return maps.get(rest);
   };
   const rollsOf = part => {
@@ -2178,7 +2193,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
     if (!known.has(key)) {
       rollMisses++;
       const dealt = first?.room && amounts(first);
-      known.set(key, amounts(own).filter((x, i) => within(x, room) && (!dealt || within(dealt[i], first.room))).length);
+      return keep(known, key, amounts(own).filter((x, i) => within(x, room) && (!dealt || within(dealt[i], first.room))).length, 4);
     }
     return known.get(key);
   };
@@ -2317,8 +2332,9 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
   };
   const amountsAt = part => {
     const own = windowOf(part), sets = memoOf(own.exact, 'sets', own);
-    if (!sets.has(own.key)) sets.set(own.key, new Set(amounts(own).flat()));
-    return sets.get(own.key);
+    if (sets.has(own.key)) return sets.get(own.key);
+    const all = new Set(amounts(own).flat());
+    return keep(sets, own.key, all, 8 + all.size);
   };
   // How many times no HP gets from one line to the next, or gets there whatever the hits
   // that go by a stat take, where those are `free`, and whatever others give where `alone`.
@@ -2417,7 +2433,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
     }
     const found = all.map(x => { const { count, split, reached, whole } = runs.get(x); return { count, split, rolls: reached ? rollsAlong(x, reached, whole) : undefined }; });
     if (free === 'together') return found.reduce((sum, item) => sum + item.count, 0);
-    if (!free) group.known.set(key, found);
+    if (!free) keep(group.known, key, found, found.reduce((sum, { split, rolls }) => sum + 8 + split.length + (rolls?.size || 0), 0));
     const own = found[all.indexOf(chain)];
     [chain.split, chain.rolls] = [own.split, own.rolls];
     return own.count;
@@ -2457,14 +2473,12 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
   for (const lend of [...lends.values()].flat()) if (![...histories].some(({ chains }) => lend.chains.every(chain => chains.includes(chain)))) histories.add(lend);
   const eachAt = part => {
     const own = windowOf(part), sets = memoOf(own.exact, 'each', own);
-    if (!sets.has(own.key)) sets.set(own.key, byRoll(own));
-    return sets.get(own.key);
+    return sets.get(own.key) ?? keep(sets, own.key, byRoll(own), 32);
   };
   // The same with the power that this much HP out of that maximum gives.
   const aloneAt = (part, hp, whole) => {
     const { exact, at: [times, stats, rest], key } = windowOf(part), by = part.hit.flex.times(hp, whole), known = exact.powers ??= new Map(), id = `${key} ${rest} ${by}`;
-    if (!known.has(id)) known.set(id, exact.alone(times * by, stats, rest * by).map(x => [x]));
-    return known.get(id);
+    return known.get(id) ?? keep(known, id, exact.alone(times * by, stats, rest * by).map(x => [x]), 32);
   };
   for (const { chains, pairs, links } of histories) {
     // What a drain or a recoil off a knockout goes by is the HP that the other had left.
