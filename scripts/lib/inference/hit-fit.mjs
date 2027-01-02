@@ -1215,6 +1215,32 @@ function shareStep(max, by, exact, near = false) {
   return () => by;
 }
 
+// A donor fit changes maxima and items. Rank it with the same HP
+// steps as the roll walk. For hits, try the amounts at the trial's
+// stats. For a named recovery, let the proposed item modify the raw
+// step. Only the subsequent replay decides whether any of this fits.
+export function transferSteps({ hits, lines }, turns) {
+  const starts = [0], steps = new Map();
+  for (const turn of turns) starts.push(starts.at(-1) + turn.length);
+  // Only a direct hit has a damage event index. Other rows can
+  // describe how a stat or an earlier hit paid for a recovery.
+  for (const { turn, index, at, exact, raises, against } of hits) {
+    if (at !== undefined && exact?.amounts && (raises || against)) {
+      steps.set(starts[turn] + index, { rolls: new Set(exact.amounts(1).flat()) });
+    }
+  }
+  for (const { turn, index, line, portion, step, stay, healed, kind, max } of lines) {
+    if (!line) continue;
+    const at = starts[turn] + index;
+    if (portion) steps.set(at, { portion });
+    else if (healed && step && kind === '-heal' && tagsOf(line).from) {
+      const heal = healed.raised ? shareStep(max, healed.raised.value) : stay.steps[step - 1];
+      steps.set(at, { heal });
+    }
+  }
+  return steps;
+}
+
 // The same where something made more of that share once it was cut.
 function raisedStep(raised, max, by, exact, near) {
   const step = typeof exact === 'function' ? exact : shareStep(max, raised?.value ?? by, exact, near);
