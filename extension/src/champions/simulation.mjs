@@ -140,6 +140,7 @@ function compare(log, hp, faints, critical, winner) {
             side: reading.side,
             species: reading.species,
             turn: turn - 1,
+            earlyFaint: parseInt(shown) === 0 && parseInt(reading.value) > 0,
             error: Math.abs(parseInt(score) - parseInt(reading.value)) || 1,
           });
           missed.add(turn - 1);
@@ -630,12 +631,13 @@ export function simulate(options) {
   // Fit a sequence of readings for the same recipient. A different spread
   // can need several different draws before it improves the whole battle.
   // Keep the intermediate candidate local and grade every trial globally.
-  if (variants >= 96 && best.evidence.discrepancies.size) {
+  function fitSequence(onlyEarlyFaints = false) {
     options.onProgress?.('Refitting HP across successive hits…');
-    let remaining = 6 * variants;
+    let remaining = onlyEarlyFaints ? variants : 6 * variants;
     const start = best;
     const visited = new Set();
-    for (const { side, species } of start.evidence.discrepancies.values()) {
+    for (const { side, species, earlyFaint, turn } of start.evidence.discrepancies.values()) {
+      if (onlyEarlyFaints && !earlyFaint) continue;
       if (!remaining || visited.has(side + species)) continue;
       let budget = Math.min(remaining, 4 * variants);
       const initial = budget;
@@ -661,6 +663,11 @@ export function simulate(options) {
         }
       }
       const histories = new Set();
+      // Keeping a Pokémon on the field changes the next request, so the
+      // next turn's draws can shift. Restore its observed actions before
+      // discarding a spread for losing a move after the early knockout.
+      let retries = onlyEarlyFaints ? 96 : 0;
+      const nextTurn = turn + 1;
       for (const evs of changes) {
         if (!budget || ![...best.evidence.discrepancies.values()].some(d => d.side === side && d.species === species))
           break;
@@ -674,6 +681,26 @@ export function simulate(options) {
         if (!sides[side]) continue;
         budget--;
         let current = attempt(sides, baseTrial.variant, baseTrial.pins);
+        if (
+          retries &&
+          current.completed >= nextTurn &&
+          !current.evidence.discrepancies.get(nextTurn + ' ' + side + ' ' + toID(species))?.earlyFaint
+        ) {
+          const base = current;
+          for (const draw of base.trace) {
+            if (
+              !retries ||
+              draw.mark !== nextTurn ||
+              !draw.chance ||
+              !(draw.chanceNum > 0 && draw.chanceNum < draw.from)
+            )
+              continue;
+            const value = draw.value < draw.chanceNum ? draw.chanceNum : 0;
+            const trial = attempt(sides, base.variant, { ...base.pins, [draw.i]: value }, base.offsets);
+            retries--;
+            if (trial.score > current.score) current = trial;
+          }
+        }
         if (current.matched < start.matched || current.completed < start.completed) continue;
         const key = current.debug
           .split('\n')
@@ -721,6 +748,7 @@ export function simulate(options) {
       remaining -= initial - budget;
     }
   }
+  if (variants >= 96 && best.evidence.discrepancies.size) fitSequence();
   if (variants >= 384 && best.evidence.missed.size) fitRolls(variants);
   // Opening HP can hide which of two hits did how much. Refine the
   // intermediate displays only among equally good or better histories.
@@ -1020,6 +1048,11 @@ export function simulate(options) {
       fitChoices();
       fitRolls(Math.min(variants, 64));
     }
+  }
+  if (variants >= 384 && [...best.evidence.discrepancies.values()].some(d => d.earlyFaint)) {
+    const before = best;
+    fitSequence(true);
+    if (before !== best) fitRolls(96);
   }
   mid = compareEndpoints(best);
   // Release redundant pins, including an outcome or draw that disappeared
