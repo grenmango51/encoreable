@@ -174,7 +174,7 @@ function enter(source, played, channel) {
     ? Teams.unpack(alignedTeam(source, played.players[s].team, s))
     : setsFromLog(observed, side, formatid, { standIn: true, channel }).sets);
   return {
-    formatid, sets, observed, playerNames: players, known, channel, sampleSeed: 1, threads: 1, battleDate, usageFormat,
+    formatid, sets, observed, playerNames: players, known, channel, sampleSeed: 1, battleDate, usageFormat,
     usage: expandedFormat(formatid) ? null : usageSpreads()?.spreads,
   };
 }
@@ -193,7 +193,7 @@ export async function screenGame(game, format, maxTrials) {
     phase = 'sets';
     const inputs = enter(source, null, channelOf(source.lines));
     phase = 'search';
-    const trial = await searchReplay({ ...inputs, maxTrials }, null, { priorityPools: !expandedFormat(inputs.formatid) });
+    const trial = await searchReplay({ ...inputs, maxTrials }, { priorityPools: !expandedFormat(inputs.formatid) });
     if (!trial) {
       out.result = 'NO_START';
     } else {

@@ -16,9 +16,7 @@ export default async ({ played, readOff, searchReplay }) => {
     Object.assign(attacker, { item: 'Life Orb', boxes: readOff(game)[0][0].boxes });
     Object.assign(target, { item: 'Assault Vest', boxes: { item: 'assumed' } });
     target.ivs.spd = 0;
-    const start = await searchReplay({ ...game, known: [false, false], budgetScale: 0.02 }, null, { opening: 1 });
-    assert.match(start.built.report.diffs[0].actual, /^\|-sideend\|/);
-    const { built, sets } = await start.more(({ work }) => work.rebuilds >= 20);
+    const { built, sets } = await searchReplay({ ...game, known: [false, false] });
     assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
     assert.equal(sets[0][0].item, 'Light Clay');
     assert.notEqual(sets[1][0].item, 'Assault Vest');

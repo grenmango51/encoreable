@@ -26,7 +26,7 @@ export default async ({ played }) => {
   const model = new Battle({ formatid });
   try {
     for (const set of sets.flat()) set.level = 100;
-    const fit = (steps = 0) => fitHits(model, hits, sets, { training: trainingFor(formatid), fixed: () => true, health: true, chains, steps });
+    const fit = (steps = 0) => fitHits(model, hits, sets, { training: trainingFor(formatid), fixed: () => true, chains, steps });
     assert.equal(fit().unfit, 0);
     sets[1][0].evs.hp = 124;
     assert(fit().unfit > 0);

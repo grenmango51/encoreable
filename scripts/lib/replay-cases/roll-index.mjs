@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { fittingRolls, readHits, rollsFor } from '../inference/hit-fit.mjs';
+import { readHits, rollsFor } from '../inference/hit-fit.mjs';
 import { battleLines } from '../protocol.mjs';
 import { reconstruct, ROLLS, splitTurns } from '../reconstruct.mjs';
 import { trainingFor } from '../replay-teams.mjs';
@@ -22,7 +22,8 @@ export default async ({ played }) => {
   const { lines } = await readHits({ built }, slots, turns, 0, { turn, index: turns[turn].length });
   let reads = 0;
   const dice = built.dice.map(d => ({ ...d, get at() { reads++; return d.at; } }));
-  assert.equal(fittingRolls(lines, dice), null);
+  const still = new Battle({ formatid: game.formatid });
+  try { assert(rollsFor(still, { lines }, dice, game.sets, game.sets, trainingFor(game.formatid))); } finally { still.destroy(); }
   const expected = dice.filter(d => !d.chance && d.from === ROLLS && d.to === -1);
   assert(expected.length > 2 * turn);
   assert.deepEqual(lines.flatMap(line => line.hit ? [line.hit.die?.i] : []), expected.map(d => d.i));
@@ -47,11 +48,6 @@ export default async ({ played }) => {
     const part = line.part;
     line.part = value => { asked++; return part(value); };
   }
-  // The original spread can reach the same face from several
-  // different HP values too. Reuse its answer for all of them.
-  assert.equal(fittingRolls(history.lines, replay.dice), null);
-  assert(asked && asked <= shares.length * ROLLS, String(asked));
-  asked = 0;
   // A new spread supplies its own damage rows. Read the recorded
   // transformations once per hit, even on a hit that also recoils.
   let rows = 0;
@@ -62,7 +58,7 @@ export default async ({ played }) => {
   }
   const model = new Battle({ formatid });
   try {
-    const pins = rollsFor(model, { ...history, jointRolls: true }, replay.dice, sets, sets, trainingFor(formatid));
+    const pins = rollsFor(model, history, replay.dice, sets, sets, trainingFor(formatid));
     assert.deepEqual(pins?.subs, {});
     assert(asked && asked <= shares.length * ROLLS, String(asked));
     // Changing only HP reuses the transformations recorded on the
@@ -70,12 +66,11 @@ export default async ({ played }) => {
     for (const set of sets.flat()) set.level = 100;
     const changed = sets.map(team => team.map(set =>
       ({ ...set, evs: { ...set.evs, hp: 236 } })));
-    const retry = rollsFor(model, { ...history, jointRolls: true }, replay.dice, changed, sets, trainingFor(formatid));
+    const retry = rollsFor(model, history, replay.dice, changed, sets, trainingFor(formatid));
     assert(Object.keys(retry.subs).length);
     assert(rows <= hits.length, String(rows));
     const after = await reconstruct({ ...other, seed: '1,2,3,6', packedTeams: changed.map(team => Teams.pack(team)),
-      pins: { ...replay.pins, turns: { ...replay.pins.turns, ...retry.turns }, subs: { ...replay.pins.subs, ...retry.subs } },
-      fixedReadings: true, maxBacktracks: 0, maxDieBacktracks: 0 });
+      pins: { ...replay.pins, turns: { ...replay.pins.turns, ...retry.turns }, subs: { ...replay.pins.subs, ...retry.subs } } });
     assert(after.report.complete, JSON.stringify(after.report.diffs[0]));
   } finally { model.destroy(); }
 };

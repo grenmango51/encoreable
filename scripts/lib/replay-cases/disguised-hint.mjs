@@ -22,7 +22,7 @@ export default async ({ played, searchReplay }) => {
     assert(!formatWhenPlayed('gen9ou', ['|t:|1704412800', ...old]).includes('disguisedhintmod'));
     const game = play(then);
     assert.deepEqual(battleLines(game.observed), old);
-    const { built } = await searchReplay({ ...game, known: [true, true], maxTrials: 1 });
+    const { built } = await searchReplay({ ...game, known: [true, true], maxTrials: 4 });
     assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   }
 };

@@ -15,7 +15,7 @@ export default async ({ played }) => {
   assert(game.observed.includes('|cant|p2a: Skarmory|move: Taunt|Spikes'));
   const wrong = async (...spe) => {
     const teams = game.sets.map((team, s) => Teams.pack([{ ...team[0], evs: { ...team[0].evs, spe: spe[s] } }]));
-    const { report } = await reconstruct({ ...game, packedTeams: teams, guessed: ['p1', 'p2'], maxProbes: 96, maxBacktracks: 0, maxDieBacktracks: 0, maxVariants: 24, stopAtMismatch: true });
+    const { report } = await reconstruct({ ...game, packedTeams: teams, guessed: ['p1', 'p2'], maxProbes: 96 });
     return report.complete || report.diffs[0].expected;
   };
   assert.equal(await wrong(100, 0), true);

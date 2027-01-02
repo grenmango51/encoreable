@@ -1,14 +1,6 @@
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import { fitHits, fitSharedHits, readHits } from '../inference/hit-fit.mjs';
-import { itemTimes } from '../inference/replay-search.mjs';
-import { battleLines } from '../protocol.mjs';
-import { reconstruct, splitTurns } from '../reconstruct.mjs';
-import { trainingFor } from '../replay-teams.mjs';
 
-const { Battle, Teams } = createRequire(import.meta.url)('pokemon-showdown');
-
-export default async ({ played }) => {
+export default async ({ played, readOff, searchReplay }) => {
   // The earlier attack and four gains from two different donors
   // must fit at once. The itemless attack falls short at the high end.
   const play = item => played('gen9nationaldex', [
@@ -21,26 +13,9 @@ export default async ({ played }) => {
     ['move 1', 'move 3'], ['switch 2', 'move 1'], ['move 1', 'move 2'], ['switch 3', 'move 1'],
     ['move 1', 'move 2'],
   ], 0);
-  const item = 'Choice Specs', game = play(item), built = play('');
-  const { sets, formatid } = built;
-  const slots = sets.flatMap((team, s) => team.map(({ name }, i) => ({ s, i, side: 'p' + (s + 1), name })));
-  const turns = splitTurns(battleLines(game.observed)), index = turns[5].findLastIndex(l => l.includes('|-heal|'));
-  const { hits, chains } = await readHits({ built }, slots, turns, 0, { turn: 5, index });
-  const source = slots[0], [hit] = await itemTimes({ built }, source, [item], 1);
-  const gear = new Map([[source, [{ item, by: new Map([[hits[0].key, hit.weights.get(item)]]) }]]]);
-  const model = new Battle({ formatid }), jointHP = [];
-  try {
-    for (const set of sets.flat()) set.level = 100;
-    const settings = { training: trainingFor(formatid), health: true, fixed: () => true, chains };
-    fitHits(model, hits, sets, { ...settings, jointHP, steps: 0 });
-    const group = jointHP.at(-1);
-    assert.equal(group.length, 3);
-    assert(fitHits(model, hits, sets, { ...settings, maxima: new Map(group) }).unfit);
-    const [patches] = fitSharedHits(model, hits, sets, settings, group, gear);
-    for (const { slot, patch } of patches) Object.assign(sets[slot.s][slot.i], patch);
-    assert.equal(sets[0][0].item, item);
-    for (const [slot, hp] of group) assert.equal(sets[slot.s][slot.i].evs.hp, hp);
-    const replay = await reconstruct({ ...game, packedTeams: sets.map(team => Teams.pack(team)) });
-    assert(replay.report.complete, JSON.stringify(replay.report.diffs[0]));
-  } finally { model.destroy(); }
+  const game = play('Choice Specs'), boxes = readOff(game);
+  Object.assign(game.sets[0][0], { item: '', boxes: boxes[0][0].boxes });
+  for (const set of game.sets.flat()) Object.assign(set, { nature: undefined, evs: undefined });
+  const { built } = await searchReplay({ ...game, known: [false, false] });
+  assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };

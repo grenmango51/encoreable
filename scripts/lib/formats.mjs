@@ -3,7 +3,7 @@
  * page). These ids select a reader, never battle rules. The rules come from
  * the pinned format's Dex, validator and live requests.
  */
-export const VGC = /^gen9championsvgc2026regm[a-d](?:bo3)?(?:@@@silentflashfiremod)?$/;
+export const VGC = /^gen9championsvgc2026regm[a-d](?:bo3)?(?:@@@(?:silentflashfiremod|\+pokemon:\w+)(?:,\+pokemon:\w+)*)?$/;
 
 // The order here is also the preference for a completed month's guesses.
 // Another regulation may seed the search but never exclude a possibility.

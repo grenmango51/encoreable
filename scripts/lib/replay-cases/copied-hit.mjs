@@ -14,7 +14,7 @@ export default async ({ played, readOff, searchReplay, bench }) => {
   const own = readOff(fixed)[0];
   own[0] = fixed.sets[0][0];
   own[1].ivs = { atk: 31 };
-  const attack = await searchReplay({ ...fixed, sets: [own, fixed.sets[1]], known: [false, true] }, null, { opening: 6, pause: true });
+  const attack = await searchReplay({ ...fixed, sets: [own, fixed.sets[1]], known: [false, true] }, { opening: 6 });
   assert(attack.built.report.complete, JSON.stringify(attack.built.report.diffs[0]));
 
   // With the attackers known, try the far end of the maxima
@@ -30,8 +30,7 @@ export default async ({ played, readOff, searchReplay, bench }) => {
       [{ species: 'Torkoal', gender: 'F', ability: 'White Smoke', nature: 'Bold',
         moves: ['Sunny Day'], evs: { hp: bulkHP, def, spe: 4 }, ivs: { atk: 0 } }],
     ], ['move 1', 'move 1'], [['switch 2', 'move 1'], ['move 1', 'move 1']], 0, '1,2,3,' + seed);
-    const bulk = await searchReplay({ ...copied, sets: [copied.sets[0], readOff(copied)[1]], known: [true, false] }, null,
-      { opening: 18, pause: true });
+    const bulk = await searchReplay({ ...copied, sets: [copied.sets[0], readOff(copied)[1]], known: [true, false] }, { opening: 18 });
     assert(bulk.built.report.complete, JSON.stringify(bulk.built.report.diffs[0]));
   }
 
@@ -44,6 +43,6 @@ export default async ({ played, readOff, searchReplay, bench }) => {
   ], ['team 1234', 'team 1234'], [['move 1 1, move 1 1', 'move 1, move 1']], 0, '1,2,3,22140');
   for (const set of duo.sets.flat()) set.level = 50;
   duo.sets[0][1].evs = { hp: 24, spa: 1 };
-  const pair = await searchReplay({ ...duo, known: [false, true] }, null, { opening: 12, pause: true });
+  const pair = await searchReplay({ ...duo, known: [false, true] }, { opening: 12 });
   assert(pair.built.report.complete, JSON.stringify(pair.built.report.diffs[0]));
 };

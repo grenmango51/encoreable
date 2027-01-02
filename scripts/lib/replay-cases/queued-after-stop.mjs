@@ -17,8 +17,7 @@ export default async ({ played }) => {
   assert(game.observed.includes('|faint|p2b: Dragonite'));
   const { report } = await reconstruct({
     ...game, packedTeams: game.sets.map(team => Teams.pack(team)), guessed: ['p1', 'p2'],
-    maxVariants: 24, maxProbes: 32, maxBacktracks: 0, maxDieBacktracks: 0,
-    stopAtMismatch: true, fixedReadings: true, directed: 0.03,
+    maxProbes: 32,
   });
   assert(report.complete, JSON.stringify(report.diffs[0]));
 };

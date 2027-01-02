@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-export default async ({ played, readOff, searchReplay }) => {
+export default async ({ played, readOff, parting, searchReplay }) => {
   const game = played('gen9nationaldex', [
     [{ species: 'Kartana', ability: 'Beast Boost', nature: 'Timid', evs: { def: 156, spe: 252 },
       ivs: { atk: 19 }, moves: ['Sacred Sword'] }],
@@ -26,8 +26,8 @@ export default async ({ played, readOff, searchReplay }) => {
   const [ours] = readOff(capped);
   Object.assign(ours[0], { nature: '', item: '' });
   const trial = { ...capped, sets: [ours, capped.sets[1]], known: [false, true] };
-  const initial = await searchReplay({ ...trial, maxTrials: 1 });
-  assert.equal(initial.built.report.diffs[0].actual, '|upkeep');
+  const initial = await parting({ ...trial });
+  assert.equal(initial.actual, '|upkeep');
   const fixed = await searchReplay({ ...trial, maxTrials: 2 });
   assert(fixed.built.report.complete, JSON.stringify(fixed.built.report.diffs[0]));
 };

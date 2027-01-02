@@ -15,7 +15,7 @@ export default async ({ played, readOff, searchReplay }) => {
   sets[1][0].moves.push('Hidden Power Flying');
   sets[1][0].boxes.standIns = ['Hidden Power Flying'];
   delete sets[1][0].ivs;
-  const start = await searchReplay({ ...game, sets, known: [false, false] }, null, { opening: 1 });
+  const start = await searchReplay({ ...game, sets, known: [false, false] }, { opening: 1 });
   const { built } = start.more ? await start.more(() => true) : start;
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };

@@ -13,7 +13,6 @@ export default async ({ played, readOff, searchReplay }) => {
   const sets = readOff(game);
   Object.assign(sets[1][0], { item: 'Big Root', ivs: { def: 18 }, nature: 'Brave' });
   Object.assign(sets[0][1], { item: 'Ability Shield', nature: 'Adamant', ivs: { hp: 0, def: 0 } });
-  const result = await searchReplay({ ...game, battleDate: '2025-11-02', sets, known: [false, false] },
-    null, { opening: 5, pause: true });
+  const result = await searchReplay({ ...game, battleDate: '2025-11-02', sets, known: [false, false] }, { opening: 5 });
   assert(result.built.report.complete, JSON.stringify(result.built.report.diffs[0]));
 };

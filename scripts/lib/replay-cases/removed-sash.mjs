@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-export default async ({ played, readOff, searchReplay }) => {
+export default async ({ played, readOff, parting }) => {
   const game = played('gen9doublesou', [
     [{ species: 'Wugtrio', ability: 'Gooey', item: 'Focus Sash', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Rain Dance'] },
      { species: 'Dondozo', ability: 'Unaware', moves: ['Protect'] }],
@@ -15,8 +15,7 @@ export default async ({ played, readOff, searchReplay }) => {
   Object.assign(sets[1][0], { nature: 'Adamant', evs: { atk: 252 } });
   // The actual hit took the item away. The stronger trial hit
   // used it up instead. Only the search hint treats that as a KO.
-  const { built } = await searchReplay({ ...game, sets, known: [false, false], maxTrials: 1 });
-  const [diff] = built.report.diffs;
+  const diff = await parting({ ...game, sets, known: [false, false] });
   assert.equal(diff.actual, '|-enditem|p1a: Wugtrio|Focus Sash');
   assert.equal(diff.hit?.actual, '|-damage|p1a: Wugtrio|0 fnt');
 };

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-export default async ({ played, readOff, searchReplay }) => {
+export default async ({ played, readOff, parting, searchReplay }) => {
   const game = played('gen3ou', [
     [{ species: 'Zapdos', ability: 'Pressure', moves: ['Hidden Power Ice'], nature: 'Timid',
       evs: { hp: 4, spa: 120, spd: 36, spe: 252 }, ivs: { hp: 31, atk: 3, def: 31, spa: 31, spd: 29, spe: 28 } }],
@@ -27,8 +27,8 @@ export default async ({ played, readOff, searchReplay }) => {
     evs: { hp: 168, atk: 252, def: 0, spa: 0, spd: 0, spe: 88 },
     ivs: { hp: 31, atk: 30, def: 30, spa: 29, spd: 28, spe: 31 } });
   const options = { ...switched, sets: [[attacker], switched.sets[1]], known: [false, true] };
-  const first = await searchReplay({ ...options, maxTrials: 1 });
-  assert.equal(first.built.report.diffs[0].turn, 2);
+  const first = await parting({ ...options });
+  assert.equal(first.turn, 2);
   const fixed = await searchReplay({ ...options, maxTrials: 16 });
   assert(fixed.built.report.complete, JSON.stringify(fixed.built.report.diffs[0]));
 };

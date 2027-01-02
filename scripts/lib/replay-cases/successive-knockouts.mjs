@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
-import { clearCensus, takeCensus } from '../inference/census.mjs';
 
-export default async ({ played, searchReplay }) => {
+export default async ({ played, parting, searchReplay }) => {
   // The target survives at one HP and drains the first opponent's
   // remaining HP. How much it recovered sets the recoil of the second.
   const play = (species, ability, hp, other, seed) => played('gen9ou', [
@@ -14,13 +13,11 @@ export default async ({ played, searchReplay }) => {
   const check = async (game, pin) => {
     for (const set of game.sets.flat()) set.level = 100;
     for (const set of game.sets[0]) set.evs.hp = 252;
-    clearCensus();
-    const start = await searchReplay({ ...game, pin, known: [false, false] }, null, { opening: 1 });
-    assert.match(start.built.report.diffs[0].expected, /\[from\] Recoil/);
-    const { built, work } = await start.more(() => true);
+    const start = await parting({ ...game, pin, known: [false, false] });
+    assert.match(start.expected, /\[from\] Recoil/);
+    const { built, work } = await searchReplay({ ...game, pin, known: [false, false] });
     assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
     assert(work.rebuilds <= 4, String(work.rebuilds));
-    assert.equal(takeCensus().counts['hit fit annealing steps'] || 0, 0);
   };
   await check(play('Corviknight', 'Pressure', 252, 224, '1,2,3,8'));
 

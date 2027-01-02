@@ -17,7 +17,7 @@ export default async ({ played, searchReplay }) => {
   assert(game.observed.some(l => l.startsWith('|drag|p2a: Decidueye|')));
   assert(game.observed.some(l => l.startsWith('|replace|p2a: Zoroark|')));
   const packedTeams = game.sets.map(t => Teams.pack(t));
-  const { report } = await reconstruct({ ...game, packedTeams, maxVariants: 1, maxBacktracks: 0, maxDieBacktracks: 0 });
+  const { report } = await reconstruct({ ...game, packedTeams });
   assert(report.complete, JSON.stringify(report.diffs[0]));
 
   // The actual teammate matches further into the turn, but its
@@ -25,8 +25,7 @@ export default async ({ played, searchReplay }) => {
   const sand = drag('Crunch', 'Sand Stream');
   sand.sets[1][1].item = 'Air Balloon';
   sand.sets[1][2].item = 'Leftovers';
-  const guessed = await reconstruct({ ...sand, packedTeams: sand.sets.map(t => Teams.pack(t)),
-    maxVariants: 1, maxBacktracks: 0, maxDieBacktracks: 0, fixedReadings: true, stopAtMismatch: true });
+  const guessed = await reconstruct({ ...sand, packedTeams: sand.sets.map(t => Teams.pack(t)) });
   assert.equal(guessed.report.diffs[0].actual, '|-item|p2a: Decidueye|Air Balloon');
 
   // Even with no public replacement, this trial assigned the next
@@ -34,8 +33,7 @@ export default async ({ played, searchReplay }) => {
   const hidden = drag('Slack Off');
   assert(!hidden.observed.some(l => l.startsWith('|replace|')));
   assert(hidden.observed.some(l => l.startsWith('|move|p2a: Decidueye|Nasty Plot|')));
-  const trial = await reconstruct({ ...hidden, packedTeams: hidden.sets.map(t => Teams.pack(t)),
-    maxVariants: 1, maxBacktracks: 0, maxDieBacktracks: 0, fixedReadings: true, stopAtMismatch: true });
+  const trial = await reconstruct({ ...hidden, packedTeams: hidden.sets.map(t => Teams.pack(t)) });
   assert(trial.report.complete, JSON.stringify(trial.report.diffs[0]));
 
   // The actual teammate can be the right draw instead. A guessed

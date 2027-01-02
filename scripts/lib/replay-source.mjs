@@ -250,6 +250,14 @@ const CLAWS_GONE = Date.UTC(2026, 5, 13);
 const clawed = (dex, rules, lines, formatid) => dex.gen === 3 && rules.isBanned('item:quickclaw') && Date.parse(battleDateOf(lines)) < CLAWS_GONE &&
   outOfOrder(dex, lines, species => Math.min(...Array.from(replayMovePool(dex, formatid, species.id) || [''], id => (id ? dex.moves.get(id).priority : -Infinity))));
 
+/** The format with the Pokemon that its rules do not have but the preview of this battle shows. */
+export function withPreviewed(formatid, lines) {
+  const dex = Dex.forFormat(formatid), rules = dex.formats.getRuleTable(dex.formats.get(formatid));
+  const shown = lines.filter(line => line.startsWith('|poke|')).map(line => dex.species.get(parseDetails(line.split('|')[3]).species.replace(/-\*$/, '')));
+  const lifted = [...new Set(shown.filter(species => species.isNonstandard && !rules.has(`+pokemon:${species.id}`)).map(species => `+pokemon:${species.id}`))];
+  return lifted.length ? `${formatid}${formatid.includes('@@@') ? ',' : '@@@'}${lifted.join()}` : formatid;
+}
+
 /**
  * The format as it was when the replay was made. Its clauses are those the log lists.
  * Of the bans made since, only what a public line shows and today's rules refuse is
@@ -2434,7 +2442,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
     const abilities = shownAbilities(dex, species.name);
     const notes = [];
     let ability = mon.ability;
-    const name = mon.name || species.name;
+    const name = mon.name || species.baseSpecies;
     const asleep = mon.wentOn && ![...mon.moves, ...mon.assumedMoves].some(m => dex.moves.get(m).sleepUsable) && asleepMove(dex, species, formatid);
     if (asleep) mon.assumedMoves.push(asleep.name);
     if (mon.calledOne && !mon.calledOne.some(m => mon.moves.includes(m))) {

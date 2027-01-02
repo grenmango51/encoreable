@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
-import { readHits } from '../inference/hit-fit.mjs';
+import { createRequire } from 'node:module';
+import { fitHits, readHits } from '../inference/hit-fit.mjs';
 import { splitTurns } from '../reconstruct.mjs';
 import { battleLines } from '../protocol.mjs';
+import { trainingFor } from '../replay-teams.mjs';
+
+const { Battle } = createRequire(import.meta.url)('pokemon-showdown');
 
 export default async ({ played }) => {
   // The damage event changes the amount before the last rounding.
@@ -21,5 +25,8 @@ export default async ({ played }) => {
   }
   const maxima = reads.map(r => r.lines.at(-1).max);
   assert.notEqual(...maxima);
-  for (const read of reads) for (const max of maxima) assert.equal(read.missedHP('p1 Sinistcha')(max), 0);
+  const { formatid } = games[0], model = new Battle({ formatid });
+  for (const set of games.flatMap(g => g.sets.flat())) set.level = 100;
+  for (const { hits, chains } of reads) for (const { sets } of games) assert.equal(fitHits(model, hits, sets, { training: trainingFor(formatid), fixed: () => true, chains, steps: 0 }).unfit, 0);
+  model.destroy();
 };

@@ -12,7 +12,6 @@ export default async ({ played, readOff, searchReplay }) => {
   ], ['team 1', 'team 12'], [['move 1', 'move 1 terastallize'], ['move 2', 'move 1']], 0, '1,2,3,10');
   assert(game.observed.includes('|-boost|p1a: Stakataka|atk|1'));
   const sets = readOff(game);
-  const { built } = await searchReplay({ ...game, sets, known: [false, false], battleDate: '2024-04-10' },
-    null, { opening: 18, pause: true });
+  const { built } = await searchReplay({ ...game, sets, known: [false, false], battleDate: '2024-04-10', maxTrials: 18 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };

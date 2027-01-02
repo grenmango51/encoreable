@@ -15,7 +15,7 @@ export default async ({ played, searchReplay, bench }) => {
     const hidden = game.sets[source ? 1 : 0][0];
     hidden.evs = { hp: 252, spe: 4 };
     if (!source) hidden.ivs = { hp: 31 };
-    const { built } = await searchReplay({ ...game, known: [source, !source] }, null, { opening: 18, pause: true });
+    const { built } = await searchReplay({ ...game, known: [source, !source] }, { opening: 18 });
     assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   }
 
@@ -28,6 +28,6 @@ export default async ({ played, searchReplay, bench }) => {
   ], ['team 123456', 'team 123456'], [['move 1 1, move 1 1', 'move 1, move 1']], 0, '1,2,3,18249');
   for (const set of duo.sets.flat()) set.level = 50;
   duo.sets[0][1].evs = { hp: 24, spa: 1 };
-  const pair = await searchReplay({ ...duo, known: [false, true] }, null, { opening: 12, pause: true });
+  const pair = await searchReplay({ ...duo, known: [false, true] }, { opening: 12 });
   assert(pair.built.report.complete, JSON.stringify(pair.built.report.diffs[0]));
 };

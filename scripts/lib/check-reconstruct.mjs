@@ -75,7 +75,7 @@ if (omitMove) {
       for (const missing of [false, true]) {
         const args = missing ? ['--import', import.meta.url] : [];
         const run = spawnSync(process.execPath, [...args, fileURLToPath(cli),
-          '--from', file, '--rung', 's3', '--infer', 'p2', '--sheets', 'closed', '--threads', '1', '--dry-run'], {
+          '--from', file, '--rung', 's3', '--infer', 'p2', '--sheets', 'closed', '--dry-run'], {
           encoding: 'utf8', env: { ...process.env, ENCOREABLE_CHECK_OMIT_MOVE: missing ? '1' : '0' }, timeout: 120000,
         });
         const output = run.stdout + run.stderr;

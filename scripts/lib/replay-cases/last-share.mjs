@@ -28,7 +28,7 @@ export default async ({ played }) => {
   const model = new Battle({ formatid }), training = trainingFor(formatid);
   for (const [set] of sets) set.level = 100;
   try {
-    const fit = steps => fitHits(model, read.hits, sets, { training, fixed: () => false, health: true, near: true, chains: read.chains, steps });
+    const fit = steps => fitHits(model, read.hits, sets, { training, fixed: () => false, near: true, chains: read.chains, steps });
     assert(fit(0).unfit);
     const fitted = structuredClone(sets);
     for (const { slot, patch } of fit(1800)) Object.assign(fitted[slot.s][slot.i], patch);

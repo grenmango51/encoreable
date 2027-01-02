@@ -21,7 +21,7 @@ export default async ({ played, readOff, searchReplay }) => {
       sets[0][0].item = 'Choice Specs';
       game.battleDate = '2024-06-01';
     }
-    const { built } = await searchReplay({ ...game, sets, known: [false, false] }, null, { opening: 8, pause: true });
+    const { built } = await searchReplay({ ...game, sets, known: [false, false], maxTrials: 8 });
     assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   }
 };

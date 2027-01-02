@@ -9,9 +9,6 @@ export default async ({ played, searchReplay }) => {
   ], ['team 1', 'team 1'], [['move 1', 'move 1']], 0);
   const target = game.sets[0][0];
   Object.assign(target, { level: 100, item: '', evs: { hp: 252, def: 0 }, ivs: { def: 0 }, boxes: { item: 'assumed' } });
-  const start = await searchReplay({ ...game, known: [false, true] }, null, { opening: 1 });
-  assert.match(start.built.report.diffs[0].expected, /ability: Sticky Hold$/);
-  const result = await start.more(() => true);
-  assert(result.work.rebuilds <= 6, String(result.work.rebuilds));
-  assert(result.built.report.complete, JSON.stringify(result.built.report.diffs[0]));
+  const { built, work } = await searchReplay({ ...game, known: [false, true], maxTrials: 6 });
+  assert(built.report.complete, JSON.stringify([built.report.diffs[0], work]));
 };

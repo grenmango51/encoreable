@@ -30,6 +30,6 @@ export default async ({ played, readOff }) => {
   const [own, foe] = game.sets;
   const trial = own.map((mon, i) => i < 2 ? { ...mon, moves: read[i].moves } : mon);
   const built = await reconstruct({ ...game, packedTeams: [Teams.pack(trial), Teams.pack(foe)],
-    guessed: ['p1'], fixedReadings: true, stopAtMismatch: true, maxProbes: 100 });
+    guessed: ['p1'], maxProbes: 100 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };

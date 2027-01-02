@@ -120,7 +120,6 @@ export function attachSpeed(battle, {
   const byId = new Map(recs.map(rec => [rec.id, rec]));
   const sorts = [];
   const executed = [];
-  const tainted = new Set();
   // Each action `queue.prioritizeAction` moved to the front, with the number
   // of sorts made before it did: from then on its place is not speed's, and
   // a sort made after it has it at the order prioritizing set.
@@ -653,17 +652,14 @@ export function attachSpeed(battle, {
   // Pledges and Shell Trap prioritize the action, which writes 3. Gen 9
   // sorts the queue again before every move, so a sort made after that has
   // the action in a bracket of its own, and the rules below compare only
-  // items one sort had at the same order and priority. `changeAction`
-  // inserts an action where no sort put it, so its turn is set aside.
+  // items one sort had at the same order and priority. An Encore that gives
+  // its target another action (`changeAction`) moves nobody else, and the
+  // replay shows it: what its target chose, and what it did instead, is
+  // compared with nothing (`encoredBefore`).
   const prioritize = queue.prioritizeAction;
   queue.prioritizeAction = function (action, ...rest) {
     if (!state.dry && !state.ended) prioritized.set(action, sortOrdinal);
     return prioritize.call(this, action, ...rest);
-  };
-  const changeAction = queue.changeAction;
-  queue.changeAction = function (...args) {
-    tainted.add(battle.turn);
-    return changeAction.apply(this, args);
   };
   // Whether an action was moved to the front after sort `S` was made, so its
   // place in `S` is not where it ran.
@@ -1470,7 +1466,7 @@ export function attachSpeed(battle, {
       return false;
     };
     const yo = (() => {
-      if (!diverged || !cutSort || tainted.has(cutSort.turn) || firstReorder.has(cutSort.turn)) return null;
+      if (!diverged || !cutSort || firstReorder.has(cutSort.turn)) return null;
       if (was.kind === 'switch') {
         return cutSort.list.find(it => it !== cutItem && ofKind(it.action, 'switch') && !movedAfter(it.action, cutSort)
           && it.side === identSide(was.ident) && it.slot === 'abcd'.indexOf(String(was.ident)[2])) || null;
@@ -1546,7 +1542,7 @@ export function attachSpeed(battle, {
     // since, as Quash does - unless it was moved to the front after that sort.
     for (const [i, ex] of executed.entries()) {
       const S = ex.sort;
-      if (!S || tainted.has(S.turn) || movedAfter(ex.action, S) || !shown.get(ex.action)?.seen) continue;
+      if (!S || movedAfter(ex.action, S) || !shown.get(ex.action)?.seen) continue;
       const at = S.list.findIndex(item => item.action === ex.action);
       if (at < 0) continue;
       const x = S.list[at];
@@ -1570,7 +1566,7 @@ export function attachSpeed(battle, {
         }
       }
     }
-    if (yo && cutSort && !tainted.has(cutSort.turn) && !movedAfter(yo.action, cutSort)) {
+    if (yo && cutSort && !movedAfter(yo.action, cutSort)) {
       // The reconstruction may have queued a switch for the other slot only
       // as a guess. Compare its order only if the replay shows that switch
       // in the same sequence of switches.

@@ -20,7 +20,7 @@ export default async ({ played, searchReplay }) => {
     assert(!verifiedReplay(observed.with(at + 1, copy.replace('Levitate', 'Pressure')), now).match);
     assert(!verifiedReplay(observed.with(at, field.replace('Grassy Terrain', 'Psychic Terrain')), now).match);
     if (fast) assert(!verifiedReplay(now.toSpliced(at, 2, field, copy), now).match);
-    const { built } = await searchReplay({ ...game, observed, known: [true, true], maxTrials: 1 });
+    const { built } = await searchReplay({ ...game, observed, known: [true, true], maxTrials: 4 });
     assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
     assert.equal(built.report.reorderedSlots, 1);
   }

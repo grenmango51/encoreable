@@ -22,8 +22,7 @@ export default async ({ played, readOff, searchReplay }) => {
   ], ['team 12', 'team 1'], [['move 1', 'move 1'], ['move 2', 'move 1'], ['move 3', 'move 1'], ['switch 2', ''], ['move 1', 'move 2']], 0, '1,2,3,32');
   assert(recovered.observed.some(l => l.includes('Serperior|32/100')));
   for (const [game, opening] of [[held, 60], [recovered, 40]]) {
-    const { built } = await searchReplay({ ...game, sets: readOff(game), known: [false, false], battleDate: '2025-11-01' },
-      null, { opening, pause: true });
+    const { built } = await searchReplay({ ...game, sets: readOff(game), known: [false, false], battleDate: '2025-11-01' }, { opening });
     assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   }
 };

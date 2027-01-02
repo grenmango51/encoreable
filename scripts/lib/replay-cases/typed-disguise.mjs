@@ -14,7 +14,7 @@ export default async ({ played }) => {
     [{ species: 'Ferrothorn', ability: 'Iron Barbs', moves: ['Spikes'] }],
   ], ['team 12', 'team 1'], [['move 1', 'move 1']], 0);
   assert(game.observed.includes('|move|p1a: Espeon|Hidden Power|p2a: Ferrothorn'));
-  const built = await reconstruct({ ...game, packedTeams: game.sets.map(team => Teams.pack(team)), fixedReadings: true });
+  const built = await reconstruct({ ...game, packedTeams: game.sets.map(team => Teams.pack(team)) });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   assert(verifiedReplay(game.observed, (await playInput(built.inputLog)).channels[0]).match);
 };

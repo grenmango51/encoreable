@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { readHits } from '../inference/hit-fit.mjs';
+import { fitHits, readHits } from '../inference/hit-fit.mjs';
 import { battleLines } from '../protocol.mjs';
 import { reconstruct, splitTurns } from '../reconstruct.mjs';
+import { trainingFor } from '../replay-teams.mjs';
 
-const { Teams } = createRequire(import.meta.url)('pokemon-showdown');
+const { Battle, Teams } = createRequire(import.meta.url)('pokemon-showdown');
 
 export default async ({ played }) => {
   // Neither attack shows its damage. Only the heal from the second
@@ -22,8 +23,11 @@ export default async ({ played }) => {
   const index = after[3].findLastIndex(line => line.startsWith('|-heal|'));
   const diff = { turn: 3, index, expected: after[3][index], actual: before[3][index] };
   assert.notEqual(diff.expected, diff.actual);
-  const { hits } = await readHits({ built }, slots, after, 0, diff);
-  const hit = hits.find(h => h.key === `3|${index}`);
-  assert.equal(hit?.raises.slot, slots[0]);
-  assert(hit.takes[0] * hit.max > hit.top);
+  const { hits, chains } = await readHits({ built }, slots, after, 0, diff);
+  assert.equal(hits.find(h => h.key === `3|${index}`)?.raises.slot, slots[0]);
+  const { formatid } = from, model = new Battle({ formatid });
+  for (const set of [from, to].flatMap(({ sets }) => sets.flat())) set.level = 100;
+  const unfit = [from, to].map(({ sets }) => fitHits(model, hits, sets, { training: trainingFor(formatid), fixed: () => true, chains, steps: 0 }).unfit);
+  model.destroy();
+  assert(unfit[0] && !unfit[1], JSON.stringify(unfit));
 };

@@ -13,6 +13,6 @@ export default async ({ played, searchReplay }) => {
     ['move 1', 'move 1'], wait, wait, ['move 2', 'move 1'], wait, wait], 0, '1,2,3,9');
   for (const set of game.sets.flat()) set.level = 100;
   Object.assign(game.sets[0][0], { item: 'Focus Sash', boxes: { item: 'assumed' } });
-  const { built } = await searchReplay({ ...game, known: [false, false] }, null, { opening: 15, pause: true });
+  const { built } = await searchReplay({ ...game, known: [false, false] }, { opening: 15 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };

@@ -9,6 +9,6 @@ export default async ({ played, readOff, searchReplay }) => {
     [{ species: 'Blissey', ability: 'Natural Cure', item: 'Leftovers', nature: 'Calm',
       evs: { hp: 252, spd: 252 }, moves: ['Seismic Toss'] }],
   ], ['team 1', 'team 1'], [['move 1 terastallize', 'move 1']], 0);
-  const { built } = await searchReplay({ ...game, sets: readOff(game), known: [false, false] }, null, { opening: 40, pause: true });
+  const { built } = await searchReplay({ ...game, sets: readOff(game), known: [false, false] }, { opening: 40 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };

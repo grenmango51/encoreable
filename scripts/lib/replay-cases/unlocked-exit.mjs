@@ -9,7 +9,6 @@ export default async ({ played, readOff, searchReplay }) => {
   assert(game.observed.includes('|-activate|p1a: Blaziken|move: Pursuit'));
   const sets = readOff(game);
   sets[1][0].item = 'Choice Scarf';
-  const { built } = await searchReplay({ ...game, sets, known: [false, false], battleDate: '2024-10-19' },
-    null, { opening: 15, pause: true });
+  const { built } = await searchReplay({ ...game, sets, known: [false, false], battleDate: '2024-10-19', maxTrials: 15 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };

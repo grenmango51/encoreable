@@ -12,7 +12,6 @@ export default async ({ played }) => {
   assert(game.observed.some(l => l.endsWith('[from] confusion')));
   // Slowbro was second, then tried to move first. Make the first
   // guess count even though the second move was never announced.
-  const result = await reconstruct({ ...game, packedTeams: game.sets.map(team => Teams.pack(team)),
-    variantBudget: 1, maxBacktracks: 0, maxDieBacktracks: 0, stopAtMismatch: true });
+  const result = await reconstruct({ ...game, packedTeams: game.sets.map(team => Teams.pack(team)) });
   assert(result.report.complete, JSON.stringify(result.report.diffs[0]));
 };

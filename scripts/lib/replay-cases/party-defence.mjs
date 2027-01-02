@@ -14,7 +14,7 @@ export default async ({ played }) => {
     [{ species: 'Ceruledge', ability: 'Weak Armor', moves: ['Swords Dance'] }],
   ], ['team 132', 'team 1'], [['move 1', 'move 1']], 0);
   assert.equal(game.observed.filter(l => l === '|-unboost|p2a: Ceruledge|def|1').length, 3);
-  const built = await reconstruct({ ...game, packedTeams: game.sets.map(team => Teams.pack(team)), maxVariants: 1 });
+  const built = await reconstruct({ ...game, packedTeams: game.sets.map(team => Teams.pack(team)) });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   assert(built.inputLog.includes('>p1 team 1, 3, 2'));
 
@@ -28,7 +28,7 @@ export default async ({ played }) => {
     [{ species: 'Armarouge', ability: 'Weak Armor', moves: ['Endure'], level: 70 }],
   ], ['team 1324', 'team 1'], [['move 1', 'move 1']], 0);
   assert(held.observed.includes('|-activate|p2a: Armarouge|move: Endure'));
-  const last = await reconstruct({ ...held, packedTeams: held.sets.map(team => Teams.pack(team)), maxVariants: 1 });
+  const last = await reconstruct({ ...held, packedTeams: held.sets.map(team => Teams.pack(team)) });
   assert(last.report.complete, JSON.stringify(last.report.diffs[0]));
   assert(last.inputLog.includes('>p1 team 1, 3, 2, 4'));
 };

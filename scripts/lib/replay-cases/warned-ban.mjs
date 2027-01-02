@@ -14,6 +14,6 @@ export default async ({ played, readOff, searchReplay }) => {
   const sets = readOff(game);
   assert.deepEqual(sets[0][0].boxes.shownMoves, ['Dragon Dance']);
   assert(sets[0][0].boxes.assumedMoves.includes('Tera Blast'));
-  const { built } = await searchReplay({ ...game, sets, known: [false, false] }, null, { opening: 8, pause: true });
+  const { built } = await searchReplay({ ...game, sets, known: [false, false] }, { opening: 8 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };

@@ -15,6 +15,6 @@ export default async ({ played, searchReplay }) => {
     ['100/100', '27/100', '60/100', '27/100', '61/100']);
   for (const set of game.sets.flat()) set.level = 100;
   Object.assign(game.sets[1][0], { item: 'Heavy-Duty Boots', nature: 'Adamant', boxes: { item: 'assumed' } });
-  const { built } = await searchReplay({ ...game, known: [false, false] }, null, { opening: 8, pause: true });
+  const { built } = await searchReplay({ ...game, known: [false, false] }, { opening: 8 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };

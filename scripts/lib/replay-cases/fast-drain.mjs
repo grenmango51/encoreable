@@ -13,6 +13,6 @@ export default async ({ played, readOff, searchReplay }) => {
   ], ['team 12', 'team 12'], [['move 1', 'switch 2'], ['switch 2', 'move 1'], ['move 1', 'move 2'], ['move 2', 'move 2']], 0, '1,2,3,426');
   const sets = readOff(game);
   sets[0][1].ability = 'Prankster';
-  const { built } = await searchReplay({ ...game, sets, known: [false, false] }, null, { opening: 36, pause: true });
+  const { built } = await searchReplay({ ...game, sets, known: [false, false] }, { opening: 36 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };

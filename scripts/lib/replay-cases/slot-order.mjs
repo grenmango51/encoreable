@@ -19,19 +19,24 @@ export default async ({ played, searchReplay }) => {
     assert.deepEqual(inTodaysLines(old(reversed)), old(observed));
   }
 
-  // No later pair of residuals gives the recipients' order.
-  const team = spe => [{ species: 'Jirachi', ability: 'Serene Grace',
-    moves: ['Substitute', 'Wish', 'Protect'], evs: { hp: 252, spe } }];
-  const game = played('gen3ou', [team(0), team(252)], ['move 1', 'move 1'],
-    [['move 2', 'move 2'], ['move 3', 'move 3']], 0);
-  const now = game.observed, at = now.findIndex(l => l.includes('|[wisher] '));
-  assert(at > 0 && now[at + 1].includes('|[wisher] '));
-  const reversed = now.toSpliced(at, 2, now[at + 1], now[at]);
-  const observed = reversed.map(l => l.startsWith('|t:|') ? '|t:|1703662927' : l);
-  assert(!verifiedReplay(reversed, now).match);
-  assert(verifiedReplay(observed, now).match);
-  assert(!verifiedReplay(observed, now.with(at, now[at].replace('100/', '99/'))).match);
-  const result = await searchReplay({ ...game, observed, known: [true, true], maxTrials: 1 });
-  assert(result.built.report.complete);
-  assert.equal(result.built.report.reorderedSlots, 3);
+  // No later pair of residuals gives the recipients' order. Gen 9 had the same.
+  for (const [formatid, lead, choices, both] of [
+    ['gen3ou', ['move 1', 'move 1'], [['move 2', 'move 2'], ['move 3', 'move 3']], 3],
+    ['gen9ou', ['team 1', 'team 1'], [['move 1', 'move 1'], ['move 2', 'move 2'], ['move 3', 'move 3']]],
+    ['gen9doublesou', ['team 12', 'team 12'], [['move 1, move 1', 'move 1, move 1'], ['move 2, move 3', 'move 3, move 2'], ['move 3, move 3', 'move 3, move 3']]],
+  ]) {
+    const mon = (species, spe) => ({ species, ability: species === 'Jirachi' ? 'Serene Grace' : 'Unaware', moves: ['Substitute', 'Wish', 'Protect'], evs: { hp: 252, spe } });
+    const teams = formatid === 'gen3ou' ? [[mon('Jirachi', 0)], [mon('Jirachi', 252)]] : [[mon('Jirachi', 0), mon('Clefable', 0)], [mon('Clefable', 252), mon('Jirachi', 252)]];
+    const game = played(formatid, teams, lead, choices, 0);
+    const now = game.observed, at = now.findIndex(l => l.includes('|[wisher] '));
+    assert(at > 0 && now[at + 1].includes('|[wisher] '));
+    const reversed = now.toSpliced(at, 2, now[at + 1], now[at]);
+    const observed = reversed.map(l => l.startsWith('|t:|') ? '|t:|1703662927' : l);
+    assert(!verifiedReplay(reversed, now).match);
+    assert(verifiedReplay(observed, now).match);
+    assert(!verifiedReplay(observed, now.with(at, now[at].replace('100/', '99/'))).match);
+    const result = await searchReplay({ ...game, observed, known: [true, true] });
+    assert(result.built.report.complete);
+    assert(!both || result.built.report.reorderedSlots === both);
+  }
 };

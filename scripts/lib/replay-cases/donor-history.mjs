@@ -1,49 +1,28 @@
-import assert from 'node:assert/strict';
-import { readHits } from '../inference/hit-fit.mjs';
-import { otherRecipients } from '../inference/replay-search.mjs';
-import { battleLines } from '../protocol.mjs';
-import { splitTurns } from '../reconstruct.mjs';
-
-export default async ({ played }) => {
-  // Glimmora feeds Meganium, then Frosmoth. Only Frosmoth's later
-  // payment to Abomasnow distinguishes these two histories.
-  const play = (item, first, others) => played('gen9ou', [
-    [{ species: 'Meganium', ability: 'Overgrow', moves: ['Substitute', 'Leech Seed'], item, evs: { hp: first, def: 4 } },
-      { species: 'Frosmoth', ability: 'Ice Scales', moves: ['Quiver Dance'], evs: { hp: others, def: 4 } }],
-    [{ species: 'Glimmora', ability: 'Corrosion', moves: ['Stealth Rock'], evs: { hp: others, def: 4 } },
+// Glimmora feeds Meganium, then Frosmoth. Only what Frosmoth later pays to Abomasnow tells the
+// maximum of the first from an item that raises what it gets.
+export const battles = [{
+  formatid: 'gen9ou', teams: [
+    [{ species: 'Meganium', ability: 'Overgrow', moves: ['Substitute', 'Leech Seed'], item: 'Big Root', evs: { hp: 160, def: 4 } },
+      { species: 'Frosmoth', ability: 'Ice Scales', moves: ['Quiver Dance'], evs: { def: 4 } }],
+    [{ species: 'Glimmora', ability: 'Corrosion', moves: ['Stealth Rock'], evs: { def: 4 } },
       { species: 'Abomasnow', ability: 'Soundproof', moves: ['Substitute', 'Leech Seed'], evs: { hp: 252 } }],
-  ], ['team 12', 'team 12'], [
+  ], lead: ['team 12', 'team 12'], choices: [
     ['move 1', 'move 1'], ['move 2', 'move 1'], ['switch 2', 'move 1'],
     ['move 1', 'switch 2'], ['move 1', 'move 1'], ['move 1', 'move 2'],
-  ], 0, '1,2,3,7');
-  const game = play('Big Root', 160, 0), guess = play('', 0, 128);
-  const a = battleLines(game.observed), b = battleLines(guess.observed);
-  const at = a.findIndex((line, i) => line !== b[i]);
-  assert.equal(a[at], '|-heal|p2a: Abomasnow|85/100|[silent]');
-  assert.equal(b[at], '|-heal|p2a: Abomasnow|86/100|[silent]');
-  const slotsOf = game => game.sets.flatMap((team, s) => team.map(({ name }, i) => ({ s, i, side: 'p' + (s + 1), name })));
-  const slots = slotsOf(guess), turns = splitTurns(a);
-  const { lines } = await readHits({ built: guess }, slots, turns, 0, { turn: 6, index: turns[6].indexOf(a[at]) });
-  assert.deepEqual([...otherRecipients(lines, lines.at(-1))], [[slots[0], 2]]);
-
-  // Two drains on the same target. The last one takes what is left,
-  // so try a healing item on the first recipient too.
-  const drain = (item, first, hp) => played('gen9doublesou', [
-    [{ species: 'Comfey', ability: 'Triage', moves: ['Substitute', 'Draining Kiss'], item,
-      nature: 'Careful', ivs: { spa: 0 }, evs: { hp: first, def: 4 } },
-      { species: 'Venusaur', ability: 'Overgrow', item: 'Miracle Seed', moves: ['Substitute', 'Giga Drain'],
-        nature: 'Modest', evs: { spa: 252 } }],
-    [{ species: 'Azumarill', ability: 'Huge Power', moves: ['Defense Curl'], evs: { hp } },
-      { species: 'Blissey', ability: 'Natural Cure', moves: ['Seismic Toss'] }],
-  ], ['team 12', 'team 12'], ['move 1, move 1', 'move 1, move 1', 'move 2 1, move 2 1']
-    .map(choice => [choice, 'move 1, move 1 2']), 0);
-  const plain = drain('', 0, 16);
-  const boosted = battleLines(drain('Big Root', 252, 4).observed), bare = battleLines(plain.observed);
-  const mismatch = boosted.findIndex((line, i) => line !== bare[i]);
-  assert.match(boosted[mismatch], /^\|-heal\|p1b: Venusaur\|99\/100\|/);
-  assert.match(bare[mismatch], /^\|-heal\|p1b: Venusaur\|100\/100\|/);
-  const rounds = splitTurns(boosted);
-  const team = slotsOf(plain);
-  const read = await readHits({ built: plain }, team, rounds, 0, { turn: 3, index: rounds[3].indexOf(boosted[mismatch]) });
-  assert.deepEqual([...otherRecipients(read.lines, read.lines.at(-1))], [[team[0], 3]]);
-};
+  ], seed: '1,2,3,7',
+  guess: ([[meganium, frosmoth], [glimmora]]) => {
+    meganium.item = '';
+    for (const [set, hp] of [[meganium, 0], [frosmoth, 128], [glimmora, 128]]) set.evs = { ...set.evs, hp };
+  }, maxTrials: 30,
+}, {
+  // Two drains on one target. The last takes what the first left, so the item of the first drainer shows in what the other got.
+  formatid: 'gen9doublesou', teams: [
+    [{ species: 'Comfey', ability: 'Triage', moves: ['Substitute', 'Draining Kiss'], item: 'Big Root', nature: 'Careful', ivs: { spa: 0 }, evs: { hp: 252, def: 4 } },
+      { species: 'Venusaur', ability: 'Overgrow', item: 'Miracle Seed', moves: ['Substitute', 'Giga Drain'], nature: 'Modest', evs: { spa: 252 } }],
+    [{ species: 'Azumarill', ability: 'Huge Power', moves: ['Defense Curl'], evs: { hp: 4 } }, { species: 'Blissey', ability: 'Natural Cure', moves: ['Seismic Toss'] }],
+  ], lead: ['team 12', 'team 12'], choices: ['move 1, move 1', 'move 1, move 1', 'move 2 1, move 2 1'].map(choice => [choice, 'move 1, move 1 2']), seed: '1,2,3,4',
+  guess: ([[comfey], [azumarill]]) => {
+    comfey.item = '';
+    for (const [set, hp] of [[comfey, 0], [azumarill, 16]]) set.evs = { ...set.evs, hp };
+  }, maxTrials: 12,
+}];

@@ -5,14 +5,9 @@
  *
  * Replies are `{ id, result }` or `{ id, error }`. Pushes the worker makes on its
  * own carry no `id` and a `push` name instead.
- *
- * The same file is also every reconstruction probe thread
- * (`node/worker_threads.js`). A thread is served by `scripts/lib/reconstruct.mjs`
- * itself, so it takes no requests here.
  */
 
 import './node/globals.js';
-import { isMainThread } from './node/worker_threads.js';
 import { methods, rebuildEdit } from './engine.js';
 
 // A pin or a dice search can take seconds of synchronous simulator work.
@@ -53,30 +48,28 @@ function analyse(method, args, onProgress) {
   return request;
 }
 
-if (isMainThread) {
-  const api = self.name === ANALYSIS ? { reconstructReplay: methods.reconstructReplay, conditionReplay: methods.conditionReplay, rebuildEdit } : {
-    ...methods,
-    // A function cannot be posted, so progress comes back as messages.
-    reconstructReplay: ({ onProgress, ...options }) => analyse('reconstructReplay', [options], onProgress),
-    conditionReplay: (...args) => analyse('conditionReplay', args),
-    editTeams: (key, teams, token, options) => methods.editTeams(key, teams, token, options,
-      search => analyse('rebuildEdit', [search])),
-  };
-  self.onmessage = async (event) => {
-    const { id, method, args = [] } = event.data || {};
-    const fn = Object.hasOwn(api, method) && api[method];
-    if (!fn) {
-      self.postMessage({ id, error: `unknown method "${method}"` });
-      return;
+const api = self.name === ANALYSIS ? { reconstructReplay: methods.reconstructReplay, conditionReplay: methods.conditionReplay, rebuildEdit } : {
+  ...methods,
+  // A function cannot be posted, so progress comes back as messages.
+  reconstructReplay: ({ onProgress, ...options }) => analyse('reconstructReplay', [options], onProgress),
+  conditionReplay: (...args) => analyse('conditionReplay', args),
+  editTeams: (key, teams, token, options) => methods.editTeams(key, teams, token, options,
+    search => analyse('rebuildEdit', [search])),
+};
+self.onmessage = async (event) => {
+  const { id, method, args = [] } = event.data || {};
+  const fn = Object.hasOwn(api, method) && api[method];
+  if (!fn) {
+    self.postMessage({ id, error: `unknown method "${method}"` });
+    return;
+  }
+  try {
+    if (method === 'reconstructReplay') {
+      args[0].onProgress = line => self.postMessage({ id, push: 'progress', line });
     }
-    try {
-      if (method === 'reconstructReplay') {
-        args[0].onProgress = line => self.postMessage({ id, push: 'progress', line });
-      }
-      self.postMessage({ id, result: await fn(...args) });
-    } catch (err) {
-      self.postMessage({ id, error: String((err && err.stack) || err) });
-    }
-  };
-  self.postMessage({ push: 'ready' });
-}
+    self.postMessage({ id, result: await fn(...args) });
+  } catch (err) {
+    self.postMessage({ id, error: String((err && err.stack) || err) });
+  }
+};
+self.postMessage({ push: 'ready' });

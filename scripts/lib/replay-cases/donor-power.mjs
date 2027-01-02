@@ -17,6 +17,6 @@ export default async ({ played, readOff, searchReplay }) => {
   Object.assign(sets[0][0], { item: '', ability: 'Huge Power', nature: 'Adamant' });
   attacker.moves = ['Dark Pulse', 'Superpower'];
   attacker.boxes.standIns = ['Superpower'];
-  const { built } = await searchReplay({ ...game, sets, known: [false, false] }, null, { opening: 10, pause: true });
+  const { built } = await searchReplay({ ...game, sets, known: [false, false], maxTrials: 10 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };

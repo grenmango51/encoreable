@@ -13,7 +13,7 @@ export default async ({ played, searchReplay }) => {
   const game = played('gen3ou', [team(4, 0, 'Leftovers'), team(12, 21, 'Choice Band')],
     ['switch 2', 'switch 2'], [['move 1', 'move 2'], ['move 3', 'switch 2']], -1, '1,2,3,1');
   for (const set of game.sets.flat()) set.level = 100;
-  const start = await searchReplay({ ...game, known: [false, false] }, null, { opening: 1 });
+  const start = await searchReplay({ ...game, known: [false, false] }, { opening: 1 });
   const { built, work } = start.more ? await start.more(() => true) : start;
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   assert(work.rebuilds <= 32, String(work.rebuilds));

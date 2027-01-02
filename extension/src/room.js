@@ -727,10 +727,9 @@ import { importTeams, installTextEditor } from './text-editor.js';
     const build = teams => call('reconstructReplay', {
       source:{name:id, log:replay.log, replay:id}, teams, explicitSides:true,
       infer:teams[0] ? teams[1] ? null : 'p2' : teams[1] ? 'p1' : 'both',
-      threads:Math.min(4,navigator.hardwareConcurrency || 2),
     }, line => {
-      const round = /^round (\d+).*?: (the whole log reproduces|reproduces through turn \d+)/.exec(line);
-      if (round) banner('Pass ' + round[1] + (round[2].match(/\d+$/) ? ' · Turn ' + round[2].match(/\d+$/)[0] : ''));
+      const team = /^team (\d+)\b.*?(?:on turn (\d+))?$/.exec(line);
+      if (team) banner('Team ' + team[1] + (team[2] ? ' · Turn ' + team[2] : ''));
       else if (line.startsWith('closed')) banner('Checking equipment…');
       else if (line.includes('evidence')) banner('Checking stats…');
     });

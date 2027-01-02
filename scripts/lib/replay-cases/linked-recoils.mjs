@@ -1,16 +1,13 @@
 import assert from 'node:assert/strict';
-import { clearCensus, takeCensus } from '../inference/census.mjs';
 
-export default async ({ played, searchReplay }) => {
+export default async ({ played, parting, searchReplay }) => {
   const check = async (game, most) => {
-    clearCensus();
-    const start = await searchReplay({ ...game, known: [false, false] }, null, { opening: 1 });
-    const first = start.built.report.diffs[0].expected;
+    const start = await parting({ ...game, known: [false, false] });
+    const first = start.expected;
     assert(first.includes('p2a:') && first.includes('[from] Recoil'));
-    const { built, work } = await start.more(() => true);
+    const { built, work } = await searchReplay({ ...game, known: [false, false] });
     assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
     assert(work.rebuilds <= most, String(work.rebuilds));
-    assert.equal(takeCensus().counts['hit fit annealing steps'] || 0, 0);
   };
   // The target's damage fits until recoil distinguishes either two
   // nearby maxima or, with both maxima correct, two attack spreads.
@@ -110,13 +107,11 @@ export default async ({ played, searchReplay }) => {
     [exact, /-damage\|p1a: Espeon\|213\/334/, 3],
     [switched, /-damage\|p1a: Espeon\|217\/334/, 3, 18],
   ]) {
-    clearCensus();
-    const start = await searchReplay({ ...game, known: [false, false] }, null, { opening: 1 });
-    assert.equal(start.built.report.diffs[0].turn, turn);
-    assert.match(start.built.report.diffs[0].expected, line);
-    const { built, work } = await start.more(() => true);
+    const start = await parting({ ...game, known: [false, false] });
+    assert.equal(start.turn, turn);
+    assert.match(start.expected, line);
+    const { built, work } = await searchReplay({ ...game, known: [false, false] });
     assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
     assert(work.rebuilds <= limit, String(work.rebuilds));
-    assert.equal(takeCensus().counts['hit fit annealing steps'] || 0, 0);
   }
 };

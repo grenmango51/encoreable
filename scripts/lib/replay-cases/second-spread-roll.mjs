@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { fittingRolls, readHits } from '../inference/hit-fit.mjs';
+import { readHits, rollsFor } from '../inference/hit-fit.mjs';
 import { battleLines } from '../protocol.mjs';
 import { reconstruct, splitTurns } from '../reconstruct.mjs';
+import { trainingFor } from '../replay-teams.mjs';
 
-const { Teams } = createRequire(import.meta.url)('pokemon-showdown');
+const { Battle, Teams } = createRequire(import.meta.url)('pokemon-showdown');
 
 export default async ({ played }) => {
   // Both rolls happen at the same log position. A private fit of
@@ -17,7 +18,7 @@ export default async ({ played }) => {
   ], ['team 12', 'team 12'], [['move 1, move 1', 'move 1, move 1']], 0, '1,2,3,' + seed);
   const game = play(8), after = play(6);
   const replay = (source, pins) => reconstruct({ ...source, packedTeams: source.sets.map(team => Teams.pack(team)), pins,
-    maxProbes: 64, maxBacktracks: 0, maxDieBacktracks: 0, maxVariants: 4, stopAtMismatch: true, fixedReadings: true });
+    maxProbes: 64 });
   const built = await replay(game);
   assert(built.report.complete);
   const turns = splitTurns(battleLines(after.observed));
@@ -25,7 +26,8 @@ export default async ({ played }) => {
   const { lines } = await readHits({ built }, slots, turns, 0, { turn: 2, index: 0 });
   const [first, second] = lines.filter(l => l.hit);
   assert.equal(first.hit.rolledAt, second.hit.rolledAt);
-  const rolls = fittingRolls(lines.filter(l => l.who === second.who), built.dice);
+  const model = new Battle({ formatid: game.formatid }), rolls = rollsFor(model, { lines: lines.filter(l => l.who === second.who) }, built.dice, game.sets, game.sets, trainingFor(game.formatid));
+  model.destroy();
   const { pins } = built;
   const changed = await replay({ ...game, observed: after.observed }, { ...pins, turns: { ...pins.turns, ...rolls.turns }, subs: { ...pins.subs, ...rolls.subs } });
   assert(changed.report.complete, JSON.stringify(changed.report.diffs[0]));

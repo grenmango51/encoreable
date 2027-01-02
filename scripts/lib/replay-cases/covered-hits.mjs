@@ -10,6 +10,6 @@ export default async ({ played, readOff, searchReplay }) => {
   const sets = readOff(game);
   Object.assign(sets[0][0], { ability: 'Unburden', ivs: { atk: 0 } });
   Object.assign(sets[1][0], { ability: 'Inner Focus', item: '' });
-  const { built } = await searchReplay({ ...game, sets, known: [false, false] }, null, { opening: 72, pause: true });
+  const { built } = await searchReplay({ ...game, sets, known: [false, false] }, { opening: 72 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };

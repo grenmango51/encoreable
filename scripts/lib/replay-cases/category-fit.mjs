@@ -25,12 +25,12 @@ export default async ({ played }) => {
   assert.equal(special(trial), 2);
   const { sets } = trial, slots = sets.map(([set], s) => ({ s, i: 0, name: set.name, side: 'p' + (s + 1) }));
   const turns = splitTurns(battleLines(game.observed));
-  const { hits, chains, paces } = await readHits({ built: trial }, slots, turns, 0, { turn: 4, index: turns[4].length - 1 });
+  const { hits, chains, paces, ranks } = await readHits({ built: trial }, slots, turns, 0, { turn: 4, index: turns[4].length - 1 });
   assert.equal(hits.length, 4);
   const model = new Battle({ formatid });
   try {
     for (const [set] of sets) set.level = 100;
-    const edits = fitHits(model, hits, sets, { training: trainingFor(formatid), fixed: () => false, health: true, chains, paces, steps: 512 });
+    const edits = fitHits(model, hits, sets, { training: trainingFor(formatid), fixed: () => false, chains, paces, ranks, steps: 512 });
     assert.equal(edits.unfit, 0);
     assert(edits.length);
     for (const { slot: { s, i }, patch } of edits) Object.assign(sets[s][i], patch);

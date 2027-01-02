@@ -31,7 +31,7 @@ async function measure(game, steps) {
   }
   clearCensus();
   try {
-    fitHits(model, hits, sets, { training, fixed: () => false, health: true, chains, steps });
+    fitHits(model, hits, sets, { training, fixed: () => false, chains, steps });
   } finally { model.destroy(); }
   const { counts } = takeCensus();
   return { counts, calls, rows: rows.size, shared: shared.size };

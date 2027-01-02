@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-export default async ({ played, searchReplay }) => {
+export default async ({ played, parting, searchReplay }) => {
   // After gaining HP from Slowbro, Whimsicott takes Garchomp's
   // last 5%. Its own maximum must allow both gains, then another
   // from Slowbro, with one roll for the earlier hit on Garchomp.
@@ -14,9 +14,9 @@ export default async ({ played, searchReplay }) => {
     { species: 'Slowbro', ability: 'Own Tempo', nature: 'Bold', moves: ['Calm Mind'], evs: { hp: 252, def: 252 } }],
   ], ['team 12', 'team 12'], [['move 1 2, move 1 1', 'move 1 1, move 1'], ['move 1 1, move 2', 'move 2, move 1']], 0, '1,2,3,14');
   for (const set of game.sets.flat()) set.level = 100;
-  const start = await searchReplay({ ...game, known: [false, false] }, null, { opening: 1 });
-  assert.match(start.built.report.diffs[0].expected, /Whimsicott\|22\/100/);
-  const { built, work } = await start.more(() => true);
+  const start = await parting({ ...game, known: [false, false] });
+  assert.match(start.expected, /Whimsicott\|22\/100/);
+  const { built, work } = await searchReplay({ ...game, known: [false, false] });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   assert(work.rebuilds <= 3, String(work.rebuilds));
 };

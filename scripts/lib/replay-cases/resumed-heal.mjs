@@ -28,7 +28,7 @@ export default async ({ played, searchReplay }) => {
     assert(!verifiedReplay(inTodaysLines(today.filter(l => l !== start)), today).match);
     const untold = earlier.filter(l => !l.endsWith('|Slow Start|[silent]'));
     assert(!verifiedReplay(inTodaysLines(untold), today).match);
-    const { built } = await searchReplay({ ...game, observed, known: [true, true], maxTrials: 1 });
+    const { built } = await searchReplay({ ...game, observed, known: [true, true], maxTrials: 4 });
     assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
     assert.equal(built.report.reorderedSlots, 2);
   }

@@ -10,6 +10,6 @@ export default async ({ played, readOff, searchReplay }) => {
   assert(game.observed.includes('|cant|p1a: Slaking|ability: Truant'));
   const sets = readOff(game);
   sets[0][0].item = 'Choice Band';
-  const { built } = await searchReplay({ ...game, sets, known: [false, false] }, null, { opening: 16, pause: true });
+  const { built } = await searchReplay({ ...game, sets, known: [false, false] }, { opening: 16 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };

@@ -13,7 +13,6 @@ export default async ({ played, readOff, searchReplay, bench }) => {
   ], 0);
   const sets = readOff(game);
   sets[1][0].item = 'Choice Scarf';
-  const result = await searchReplay({ ...game, battleDate: '2026-12-19', sets, known: [false, false] },
-    null, { opening: 20, pause: true });
+  const result = await searchReplay({ ...game, battleDate: '2026-12-19', sets, known: [false, false] }, { opening: 20 });
   assert(result.built.report.complete, JSON.stringify(result.built.report.diffs));
 };

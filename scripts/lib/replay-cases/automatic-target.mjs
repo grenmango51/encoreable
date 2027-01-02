@@ -17,7 +17,7 @@ export default async ({ played }) => {
     ], ['team 12', 'team 12'], [['move 1 +1, move 1 -1', 'move 1, move 1'], [choice, 'move 1, move 1']], 0);
     const target = choice === 'default' ? 'null' : 'p1: Gardevoir';
     assert(game.observed.includes(`|move|p1b: Farigiraf|Helping Hand|${target}|[notarget]`));
-    const { report, inputLog } = await reconstruct({ ...game, packedTeams: game.sets.map(t => Teams.pack(t)), maxBacktracks: 0 });
+    const { report, inputLog } = await reconstruct({ ...game, packedTeams: game.sets.map(t => Teams.pack(t)) });
     assert(report.complete, JSON.stringify(report.diffs));
     assert(verifiedReplay(game.observed, (await playInput(inputLog)).channels[0]).match);
     // The branch can stop before the automatic choice or carry it into
@@ -54,7 +54,7 @@ export default async ({ played }) => {
       { species: 'Torkoal', ability: 'White Smoke', moves: ['Iron Defense'] }],
   ], ['team 12', 'team 12'], [['move 1, move 1', 'move 1, move 1'], ['move 1, move 1', 'move 1, move 1']], 0, '29,2,3,4');
   assert(game.observed.includes('|cant|p1a: Dragonite|recharge'));
-  const { report, inputLog } = await reconstruct({ ...game, packedTeams: game.sets.map(t => Teams.pack(t)), maxBacktracks: 0 });
+  const { report, inputLog } = await reconstruct({ ...game, packedTeams: game.sets.map(t => Teams.pack(t)) });
   assert(report.complete, JSON.stringify(report.diffs));
   const fresh = await playInput(inputLog);
   assert.deepEqual(fresh.errors, []);

@@ -12,7 +12,7 @@ export default async ({ played, searchReplay }) => {
   assert(refused.observed.includes('|cant|p1a: Slowking|move: Taunt|Chilly Reception'));
   Object.assign(refused.sets[0][0], { nature: '', evs: {}, item: 'Assault Vest', boxes: { item: 'assumed' } });
   for (const set of refused.sets.flat()) set.level = 100;
-  const trial = await searchReplay({ ...refused, known: [false, false] }, null, { opening: 12, pause: true });
+  const trial = await searchReplay({ ...refused, known: [false, false] }, { opening: 12 });
   assert(trial.built.report.complete, JSON.stringify(trial.built.report.diffs[0]));
 
   // The trial alone announces a preparation. Removing the guessed

@@ -18,11 +18,10 @@ import { inputLogLines } from './truncate.mjs';
 import { BUDGET, SPAN, STAT_IDS, canonicalNatureName, cloneKnowledge, containsSpread, fullEvs } from './inference/knowledge.mjs';
 import { maskKeys, rangesOf } from './inference/knowledge.mjs';
 import { evidencePass } from './inference/evidence.mjs';
-import { inferSpreads } from './inference/infer.mjs';
+import { inferSpreads, rebuildTeams } from './inference/infer.mjs';
 import { indexJoints, linksAllow } from './inference/joints.mjs';
 import { closedUsageFor, shownAbilities, withinUsageCut } from './inference/usage.mjs';
 import { mimicRecipe, playMimic, usageSpreads } from './mimic.mjs';
-import { reconstructRecorded } from './reconstruct.mjs';
 import { loadSource, setsFromLog } from './replay-source.mjs';
 import { spreadAt } from './inference/knowledge.mjs';
 import { firstDivergence as firstFuzzDivergence } from './protocol.mjs';
@@ -2177,7 +2176,7 @@ async function closedOracleView(battle, teams, { battleDate, usageFormat, check,
   const known = [channel === 1, channel === 2];
   const sets = teams.map((team, s) => known[s] ? team : read);
   const inf = await inferSpreads({
-    formatid, sets, known, playerNames: names, observed, channel, battleDate, sampleSeed: 1, threads: 1,
+    formatid, sets, known, playerNames: names, observed, channel, battleDate, sampleSeed: 1,
     usage: usageSpreads()?.spreads || null, ...(usageFormat ? { usageFormat } : {}),
   });
   const inferenceMs = Date.now() - started;
@@ -2431,7 +2430,7 @@ export async function* oracleCases({ only = null, audit = false, verifyPruning =
     const usage = Object.fromEntries(teams.flatMap((team, s) => known[s] ? [] : team.map(set => [
       set.species, [[set.nature, STAT_IDS.map(stat => set.evs[stat] || 0).join('/'), 1]],
     ])));
-    const options = { formatid, sets, known, playerNames, observed, channel, threads: 1, usage };
+    const options = { formatid, sets, known, playerNames, observed, channel, usage };
     const start = process.cpuUsage();
     const inf = await inferSpreads(options);
     const cpu = process.cpuUsage(start);
@@ -2658,7 +2657,7 @@ async function probeFuzzFixture(fixture, prefixes = null) {
   const usage = Object.fromEntries(teams.flatMap((team, s) => known[s] ? [] : team.map(set => [
     set.species, [[set.nature, STAT_IDS.map(stat => set.evs?.[stat] || 0).join('/'), 1]],
   ])));
-  const inf = await inferSpreads({ formatid, sets, known, playerNames: names, observed, channel, threads: 1, usage });
+  const inf = await inferSpreads({ formatid, sets, known, playerNames: names, observed, channel, usage });
   if (simulatorLoadCount()) return setupFailure();
   const joints = indexJoints(inf.joints);
   const checks = [verifyFixtureChoices(fixture, packed, observed)];
@@ -2668,7 +2667,6 @@ async function probeFuzzFixture(fixture, prefixes = null) {
   const reasons = new Set();
   const findings = new Map();
   const searchWork = Object.fromEntries(searchWorkFields.map(field => [field, 0]));
-  const recordedTurns = prefixes?.length && [fixtureChoiceLines(fixture.preview || preview), ...prefixes.map(turn => turn.flatMap(fixtureChoiceLines))];
   const rebuild = { attempts: 0, witnesses: 0 };
   let runs = 0;
   for (const candidate of fixture.candidates || fuzzCandidates(base, inf)) {
@@ -2709,13 +2707,12 @@ async function probeFuzzFixture(fixture, prefixes = null) {
         runs: search.runs,
         reasons: search.reasons,
       };
-      if (recordedTurns && kept && result.oracle === 'unresolved' && !simulatorLoadCount()) {
+      if (prefixes?.length && kept && result.oracle === 'unresolved' && !simulatorLoadCount()) {
         // A rebuild can find a witness past the oracle's cap. Its failure
         // carries no information about whether the candidate is possible.
-        const recorded = { header: fixtureHeader(fixture, candidateTeams), turns: recordedTurns };
-        const built = await reconstructRecorded({ formatid, packedTeams: candidateTeams, observed, channel, recorded, maxAttempts: 32 });
-        rebuild.attempts += built.attempts;
-        if (built.inputLog && await verifyRebuiltWitness(built.inputLog, observed, channel)) {
+        const built = await rebuildTeams({ formatid, packedTeams: candidateTeams, playerNames: names, observed, channel, maxTrials: 8 });
+        rebuild.attempts += built.work.probes;
+        if (built.report.complete && await verifyRebuiltWitness(built.inputLog, observed, channel)) {
           rebuild.witnesses++;
           result = { oracle: 'matched', runs: search.runs };
         }

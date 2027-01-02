@@ -21,7 +21,7 @@ export default async ({ played, readOff, searchReplay }) => {
     }
     if (guess) guess(sets);
     assert(game.observed.some(l => l.includes('Ceruledge|35/100 tox')));
-    const { built } = await searchReplay({ ...game, sets, known: [false, false] }, null, { opening, pause: true });
+    const { built } = await searchReplay({ ...game, sets, known: [false, false] }, { opening });
     assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   };
   await check({ species: 'Kartana', ability: 'Beast Boost', evs: { hp: 160 }, moves: ['Swords Dance'] }, 52);

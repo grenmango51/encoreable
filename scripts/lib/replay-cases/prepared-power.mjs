@@ -13,7 +13,7 @@ export default async ({ played }) => {
       [{ species: 'Great Tusk', ability: 'Protosynthesis', moves: ['Bulk Up'], evs: { hp: 252 }, nature: 'Adamant' }],
     ], ['team 1', 'team 1'], [['move 1', 'move 1'], ['move 1', 'move 1']], 0, seed + ',2,3,4');
     const { report } = await reconstruct({ ...game, packedTeams: game.sets.map(team => Teams.pack(team)),
-      directed: 0.03, maxProbes: 96, maxBacktracks: 0, maxDieBacktracks: 0, stopAtMismatch: true, fixedReadings: true });
+      maxProbes: 96 });
     assert(report.complete, JSON.stringify([seed, report.diffs[0]]));
   }
 };

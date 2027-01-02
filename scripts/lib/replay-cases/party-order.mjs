@@ -29,7 +29,7 @@ export default async ({ played, readOff }) => {
     const bench = readOff(game)[0].slice(1);
     assert(bench.every(set => set.boxes.species === 'assumed'));
     const packedTeams = [Teams.pack([game.sets[0][0], ...bench]), Teams.pack(game.sets[1])];
-    const built = await reconstruct({ ...game, packedTeams, maxDieBacktracks: 30, maxBacktracks: 30 });
+    const built = await reconstruct({ ...game, packedTeams });
     assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   }
 };

@@ -8,6 +8,6 @@ export default async ({ played, readOff, searchReplay }) => {
     [{ species: 'Gliscor', ability: 'Poison Heal', moves: ['Poison Jab', 'Toxic', 'Spikes'],
       item: 'Toxic Orb', evs: { hp: 236, def: 208 }, nature: 'Careful' }],
   ], ['team 1', 'team 1'], [['move 1', 'move 1'], ['move 1', 'move 2'], ['move 2', 'move 3'], ['move 1', 'move 3']], 0, '1,2,3,6');
-  const { built } = await searchReplay({ ...game, sets: readOff(game), known: [false, false] }, null, { opening: 40, pause: true });
+  const { built } = await searchReplay({ ...game, sets: readOff(game), known: [false, false] }, { opening: 40 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };

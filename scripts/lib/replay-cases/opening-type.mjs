@@ -13,8 +13,7 @@ export default async ({ played, readOff, searchReplay }) => {
     ], ['team 1', 'team 1'], [['move 1', 'move 1']], 0);
     const sets = [readOff(game)[0], game.sets[1]];
     sets[0][0].ability = 'Torrent';
-    const { built } = await searchReplay({ ...game, battleDate: '2025-11-01', sets, known: [false, true] },
-      null, { opening: 1, pause: true });
+    const { built } = await searchReplay({ ...game, battleDate: '2025-11-01', sets, known: [false, true] }, { opening: 1 });
     assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   }
 };

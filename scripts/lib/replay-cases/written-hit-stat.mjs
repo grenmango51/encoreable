@@ -24,12 +24,12 @@ export default async ({ played }) => {
   // An HP edit leaves the attack read after the stat change intact.
   const model = new Battle({ formatid });
   try {
+    for (const set of [...sets, ...other.sets].flat()) set.level = 100;
     const changed = [other.sets[0], sets[1]];
     const rolls = rollsFor(model, read, built.dice, changed, sets, trainingFor(formatid));
     assert(rolls);
     const pins = { ...built.pins, turns: { ...built.pins.turns, ...rolls.turns }, subs: { ...built.pins.subs, ...rolls.subs } };
-    const after = await reconstruct({ ...other, packedTeams: changed.map(t => Teams.pack(t)), pins,
-      stopAtMismatch: true, fixedReadings: true, maxBacktracks: 0, maxDieBacktracks: 0 });
+    const after = await reconstruct({ ...other, packedTeams: changed.map(t => Teams.pack(t)), pins });
     assert(after.report.complete);
     assert.deepEqual(after.pins.subs, pins.subs);
   } finally { model.destroy(); }

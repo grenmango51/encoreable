@@ -115,7 +115,6 @@ import { gradeReplay } from './lib/replay-grade.mjs';
 import { closedUsageFor, closedUsageShares, likelySpreads, outsideUsageFields, usualSpreads } from './lib/inference/usage.mjs';
 import { candidateNatures, containsSpread, fullEvs } from './lib/inference/knowledge.mjs';
 import { indexJoints, linksAllow } from './lib/inference/joints.mjs';
-import { spareThreads } from './lib/speculate.mjs';
 
 const require = createRequire(import.meta.url);
 const { BattleStream, Dex, Teams, toID } = require('pokemon-showdown');
@@ -130,8 +129,7 @@ const STATS = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'];
 // A search limit that left a candidate untried. The rounds' own endings -
 // `searches`, `stalled`, `rounds` - end every inference that does not rebuild,
 // so they tell a give-up from a dead end no better than the result does.
-const SEARCH_LIMITS = new Set(['probes', 'redrawProbes', 'variants', 'choiceRounds', 'backtracks', 'dieBacktracks',
-  'fallbackRebuilds', 'fallbackTotal', 'guessTries', 'deadline']);
+const SEARCH_LIMITS = new Set(['trialTeams', 'deadline']);
 const RANK = { PASS: 0, 'GAVE UP': 1, 'NO MATCH': 1, CRASH: 2, REMOVED: 3 };
 
 // ------------------------------------------------------------------ one case
@@ -302,7 +300,7 @@ async function runFormatCase(plant, view, { trace = false, budget = 1 } = {}) {
   };
 }
 
-async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, parallel = null, certify = 0, verify = [] } = {}) {
+async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, certify = 0, verify = [] } = {}) {
   const started = Date.now();
   // A shortcut checked the slow way as the case runs (`--verify`): read where
   // it is asked, so a worker that serves many cases takes each job's own.
@@ -358,7 +356,7 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
     const inferenceStart = performance.now();
     const inf = await inferSpreads({
       formatid, sets, known, playerNames: players.map(p => p.name), observed: replayed.channels[channel], channel,
-      sampleSeed: 1, threads: 1, budgetScale: budget, usage, parallel, battleDate, usageFormat,
+      sampleSeed: 1, budgetScale: budget, usage, battleDate, usageFormat,
       truth: Object.fromEntries(truth.flatMap((team, s) => (known[s] ? [] : team.map((set, i) => [`p${s + 1}:${i}`, set.evs || {}])))),
       ...(trace ? { onProgress: m => fs.writeSync(2, `[${id} ${view}] ${m}\n`) } : {}),
     });
@@ -459,7 +457,7 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
     if (drawn && inf.complete) {
       const proof = await certifyRanges(inf, {
         formatid, sets, known, battleDate, usageFormat, playerNames: players.map(p => p.name),
-        observed: replayed.channels[channel], channel, sampleSeed: 1, threads: 1, outside: true,
+        observed: replayed.channels[channel], channel, sampleSeed: 1, outside: true,
       });
       const ends = Object.values(proof).flatMap(stats => Object.values(stats).flatMap(c => [c.min, c.max]));
       certified = {
@@ -592,11 +590,9 @@ function costOf(timings) {
 }
 
 // A machine out of memory stops answering, to the person at it too. Below
-// MEM_ROOM free, no start is run ahead; below MEM_FLOOR, the case a worker of
-// the queue began last is stopped and handed back. Both are
-// capped by a share of the machine's memory, for a small one.
+// MEM_FLOOR free, the case a worker of the queue began last is stopped and
+// handed back. It is capped by a share of the machine's memory, for a small one.
 const GB = 2 ** 30;
-const MEM_ROOM = Math.min(8 * GB, 0.25 * os.totalmem());
 const MEM_FLOOR = Math.min(3 * GB, 0.1 * os.totalmem());
 // How often the pool's own thread, which runs no case, reads the machine's memory.
 const MEM_MS = 1000;
@@ -613,25 +609,17 @@ function memAvailable() {
 /**
  * Cases on a pool of worker threads, each asking `take` for its next - `{ at,
  * id, view, ... }`, or null when none is left - and handing its record to
- * `put`. A thread with no case left is a thread to spare: the cases still
- * running begin the starts their search would run next on it
- * (`speculate.mjs`), which changes how soon they end, never what they find.
- * This thread watches the machine's memory (`MEM_ROOM`). With `handBack`, the
+ * `put`. This thread watches the machine's memory. With `handBack`, the
  * case begun last is stopped when memory runs low and goes to it. A thread
  * whose case was stopped starts afresh and asks `take` again.
  */
 async function runPool(threads, most, take, put, handBack = null) {
   const size = Math.max(1, Math.min(threads, most));
-  const spare = new Int32Array(new SharedArrayBuffer(4));
-  spare[0] = Math.max(0, threads - size);
-  const gate = new Int32Array(new SharedArrayBuffer(8));
-  gate[0] = 1;
   const busy = new Map();
   const stopped = new Set();
   let calm = 0;
   const watch = setInterval(() => {
     const free = memAvailable();
-    Atomics.store(gate, 0, free >= MEM_ROOM ? 1 : 0);
     if (!handBack || !busy.size || free >= MEM_FLOOR || Date.now() < calm) return;
     // The case begun last: the least work lost.
     const [worker, job] = [...busy].reduce((a, b) => (b[1].since > a[1].since ? b : a));
@@ -644,7 +632,7 @@ async function runPool(threads, most, take, put, handBack = null) {
   }, MEM_MS);
   watch.unref();
   const slot = () => new Promise((resolve, reject) => {
-    const worker = new Worker(fileURLToPath(import.meta.url), { workerData: { role: WORKER_ROLE, spare, gate } });
+    const worker = new Worker(fileURLToPath(import.meta.url), { workerData: { role: WORKER_ROLE } });
     const feed = async () => {
       const job = await take();
       if (job) busy.set(worker, { at: job.at, id: job.id, view: job.view, since: Date.now() });
@@ -658,9 +646,8 @@ async function runPool(threads, most, take, put, handBack = null) {
     });
     worker.on('error', (err) => { if (!stopped.has(worker)) reject(err); });
     worker.on('exit', () => {
-      if (stopped.delete(worker)) { slot().then(resolve, reject); return; }
-      Atomics.add(spare, 0, 1);
-      resolve();
+      if (stopped.delete(worker)) slot().then(resolve, reject);
+      else resolve();
     });
     feed();
   });
@@ -1376,11 +1363,9 @@ if (isMainThread) {
     process.exitCode = 1;
   });
 } else if (workerData?.role === WORKER_ROLE) {
-  const parallel = spareThreads({ shared: workerData.spare, gate: workerData.gate });
   parentPort.on('message', async (job) => {
     if (!job) { process.exit(0); return; }
-    const record = await runCase(job.id, job.view, { ...job, parallel });
-    parallel.release();
+    const record = await runCase(job.id, job.view, job);
     parentPort.postMessage({ at: job.at, record });
   });
 }

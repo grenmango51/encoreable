@@ -10,7 +10,7 @@ export default async ({ played, readOff, searchReplay }) => {
       [{ species: 'Lopunny', item: 'Lopunnite', ability: 'Limber', nature: 'Jolly', evs: { atk: 252, spe: 252 },
         happiness, moves: ['Return', 'Drain Punch', 'Agility'] }],
     ], ['team 1', 'team 1'], [['move 1', 'move 3 mega'], ['move 1', 'move 1'], ['move 1', 'move 2']], 0, '1,2,3,1');
-    const trial = await searchReplay({ ...game, sets: readOff(game), known: [false, false] }, null, { opening: 18, pause: true });
+    const trial = await searchReplay({ ...game, sets: readOff(game), known: [false, false] }, { opening: 18 });
     assert(trial.built.report.complete, JSON.stringify(trial.built.report.diffs[0]));
   }
 };

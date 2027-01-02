@@ -17,7 +17,7 @@ export default async ({ played, searchReplay }) => {
   ];
   for (const game of games) {
     for (const set of game.sets.flat()) set.level = 100;
-    const { built } = await searchReplay({ ...game, known: [false, false] }, null, { opening: 24, pause: true });
+    const { built } = await searchReplay({ ...game, known: [false, false] }, { opening: 24 });
     assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   }
 };

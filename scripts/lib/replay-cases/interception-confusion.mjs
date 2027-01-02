@@ -21,6 +21,6 @@ export default async ({ played }) => {
   assert.deepEqual(inTodaysLines(later), later);
 
   const packedTeams = game.sets.map(t => Teams.pack(t));
-  const { report } = await reconstruct({ ...game, packedTeams, maxVariants: 1, maxBacktracks: 0, maxDieBacktracks: 0 });
+  const { report } = await reconstruct({ ...game, packedTeams });
   assert(report.complete, JSON.stringify(report.diffs[0]));
 };

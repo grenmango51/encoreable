@@ -17,7 +17,7 @@ export default async ({ played, searchReplay, bench, spare }) => {
     ], ['team 1', 'team 1'], [['move 1', 'move 2'], ['move 2', 'move 2']], 0, '1,2,3,' + seed);
     for (const set of game.sets.flat()) set.level = 100;
     Object.assign(game.sets[0][0], { ability: guess, boxes: { ability: 'assumed' }, evs: { hp: start, def } });
-    const { built } = await searchReplay({ ...game, known: [false, false] }, null, { opening: 6, pause: true });
+    const { built } = await searchReplay({ ...game, known: [false, false] }, { opening: 6 });
     assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   }
   // The loss can also precede the first hit.
@@ -29,6 +29,6 @@ export default async ({ played, searchReplay, bench, spare }) => {
   ], ['team 123456', 'team 123456'], [['move 1', 'move 1'], ['move 2', 'move 2']], 0, '1,2,3,27101');
   for (const set of game.sets.flat()) set.level = 50;
   Object.assign(game.sets[0][0], { ability: 'Hospitality', boxes: { ability: 'assumed' } });
-  const { built } = await searchReplay({ ...game, known: [false, false] }, null, { opening: 6, pause: true });
+  const { built } = await searchReplay({ ...game, known: [false, false] }, { opening: 6 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };

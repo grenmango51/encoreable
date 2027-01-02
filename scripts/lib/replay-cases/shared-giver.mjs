@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { playInput } from '../replay-grade.mjs';
 import { verifiedReplay } from '../reconstruct.mjs';
 
-export default async ({ played, searchReplay }) => {
+export default async ({ played, parting, searchReplay }) => {
   // Both earlier percentages still fit when the two HP IVs change
   // together. The later target's private HP distinguishes them.
   const play = (hp, other, channel, seed) => played('gen9doublesou', [
@@ -13,8 +13,8 @@ export default async ({ played, searchReplay }) => {
   ], ['team 12', 'team 12'], [['move 1, move 1 -1', 'move 1, move 1 1'], ['move 2 1, move 2', 'move 2, move 2']], channel, seed);
   const known = [false, true], game = play(26, 29, 2);
   for (const set of game.sets[0]) Object.assign(set, { level: 100, ivs: {} });
-  const first = await searchReplay({ ...game, known, maxTrials: 1 });
-  assert.equal(first.built.report.diffs[0].actual, '|-damage|p2a: Hydrapple|244/416');
+  const first = await parting({ ...game, known });
+  assert.equal(first.actual, '|-damage|p2a: Hydrapple|244/416');
   const result = await searchReplay({ ...game, known, maxTrials: 46 });
   assert(result.built.report.complete, JSON.stringify(result.built.report.diffs[0]));
 

@@ -2076,7 +2076,7 @@ async function checkClosedStage2(dex, formatid) {
     const inf = await inferSpreads({
       formatid: fmt, sets: teams.map((team, s) => known[s] ? team : read), known,
       playerNames: ['Player 1', 'Player 2'], observed, channel, battleDate: '2026-12-07', usageFormat,
-      sampleSeed: 1, threads: 1, usage: usageSpreads()?.spreads || null,
+      sampleSeed: 1, usage: usageSpreads()?.spreads || null,
     });
     return { observed, inf };
   };
@@ -2358,7 +2358,7 @@ async function checkFront3EvidenceHooks(dex, formatid) {
     const read = setsFromLog(observed, 'p2', fmt, { standIn: true, channel: 1 }).sets;
     const inf = await inferSpreads({
       formatid: fmt, sets: [t1, read], known: [true, false],
-      playerNames: ['Player 1', 'Player 2'], observed, channel: 1, sampleSeed: 1, threads: 1,
+      playerNames: ['Player 1', 'Player 2'], observed, channel: 1, sampleSeed: 1,
       usage: usageSpreads()?.spreads || null,
     });
     assert.equal(inf.complete, true);

@@ -3,9 +3,11 @@ import { battleLines } from '../protocol.mjs';
 import { splitTurns } from '../reconstruct.mjs';
 import { createRequire } from 'node:module';
 import { readHits, fitHits, rollsFor } from '../inference/hit-fit.mjs';
+import { playedAgain } from '../inference/what-if.mjs';
 import { trainingFor } from '../replay-teams.mjs';
 
-const { Battle } = createRequire(import.meta.url)('pokemon-showdown');
+const { Battle, Teams } = createRequire(import.meta.url)('pokemon-showdown');
+const { extractChannelMessages } = createRequire(import.meta.url)('pokemon-showdown/dist/sim/battle.js');
 
 export default async ({ played }) => {
   const play = (hp, item) => played('gen9ou', [
@@ -27,8 +29,8 @@ export default async ({ played }) => {
       // direction only the original maximum fits the last display.
       for (const [game, guess] of [[high, low], [low, high]]) {
         const turns = splitTurns(battleLines(game.observed));
-        const { hits, chains, lines } = await readHits({ built: guess }, slots, turns, 0,
-          { turn: 2, index, expected: loss(game), actual: loss(guess) });
+        const { log, pins } = await playedAgain({ built: { inputLog: guess.inputLog, pins: { subs: {} } } }, guess.sets.map(team => Teams.pack(team)), turns, 0, true);
+        const { hits, chains, lines } = await readHits({ sets: guess.sets, built: { inputLog: guess.inputLog, pins, log: extractChannelMessages(log.join('\n'), [-1])[-1], held: true } }, slots, turns, 0, { turn: 2, index: turns[2].length });
         for (const sets of [game.sets, guess.sets]) {
           const fit = fitHits(model, hits, sets, { training, fixed: () => true, health: true, chains, steps: 0 });
           assert.equal(fit.unfit === 0, sets === game.sets);

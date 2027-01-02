@@ -41,10 +41,10 @@ export default async ({ played, searchReplay }) => {
   const model = new Battle({ formatid });
   try {
     for (const set of sets.flat()) set.level = 100;
-    const pins = rollsFor(model, { ...read, jointRolls: true }, built.dice, sets, before, trainingFor(formatid));
+    const pins = rollsFor(model, read, built.dice, sets, before, trainingFor(formatid));
     assert(pins);
     const replay = await reconstruct({ ...game, seed, packedTeams: sets.map(team => Teams.pack(team)),
-      pins: { ...built.pins, subs: { ...built.pins.subs, ...pins.subs } }, maxBacktracks: 0, maxDieBacktracks: 0 });
+      pins: { ...built.pins, subs: { ...built.pins.subs, ...pins.subs } } });
     assert(replay.report.complete, JSON.stringify(replay.report.diffs[0]));
   } finally { model.destroy(); }
 

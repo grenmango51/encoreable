@@ -36,16 +36,13 @@ async function verify(play, searchReplay, visible) {
   const diff = { turn: 2, index, expected: turns[2][index], actual: was[2][index] };
   assert.notEqual(diff.expected, diff.actual);
   const slots = trial.sets.flatMap((team, s) => team.map(({ name }, i) => ({ s, i, side: 'p' + (s + 1), name })));
-  const { paces, hits } = await readHits({ built: trial }, slots, turns, 0, diff);
-  assert.deepEqual(paces.filter(p => p.asked).map(p => [p.fast.slot, p.slow.slot]), [[slots[0], slots[2]]]);
-  assert(!paces.some(({ fast, slow }) => fast.slot === slots[1] && slow.slot === slots[0]));
-  if (visible) {
-    for (const [a, b] of [[0, 3], [3, 1]]) assert(paces.some(({ fast, slow }) => fast.slot === slots[a] && slow.slot === slots[b]));
-  }
+  const { paces, hits } = await readHits({ built: trial }, slots, turns, 0, diff), goes = (a, b) => paces.some(({ fast, slow }) => fast.slot === slots[a] && slow.slot === slots[b]);
+  assert(goes(0, 2) && !goes(1, 0));
+  if (visible) assert(goes(0, 3) && goes(3, 1));
   const { sets, formatid } = trial, model = new Battle({ formatid });
   try {
-    for (const [set] of sets) set.level = 100;
-    const fit = fitHits(model, hits, sets, { training: trainingFor(formatid), fixed: () => true, only: slots[0], paces, steps: 600 });
+    for (const set of sets.flat()) set.level = 100;
+    const fit = fitHits(model, hits, sets, { training: trainingFor(formatid), fixed: () => true, paces, steps: 600 });
     assert.equal(fit.unpaced, 0);
     for (const { slot, patch } of fit) Object.assign(sets[slot.s][slot.i], patch);
   } finally { model.destroy(); }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-export default async ({ played, searchReplay }) => {
+export default async ({ played, parting, searchReplay }) => {
   // One entrant removed a hazard before it affected the other.
   // Ignoring both hazards also loses the second activation.
   const game = played('gen9doublesou', [
@@ -15,8 +15,8 @@ export default async ({ played, searchReplay }) => {
   game.sets[0][2].evs = { spe: 0 };
   for (const item of ['', 'Heavy-Duty Boots']) {
     Object.assign(game.sets[0][3], { item, boxes: { item: 'assumed' } });
-    const first = await searchReplay({ ...game, known: [false, true], maxTrials: 1 });
-    assert.equal(first.built.report.diffs[0].actual, item ? '|turn|3' : '|-status|p1b: Walking Wake|psn');
+    const first = await parting({ ...game, known: [false, true] });
+    assert.equal(first.actual, item ? '|turn|3' : '|-status|p1b: Walking Wake|psn');
     const { built } = await searchReplay({ ...game, known: [false, true], maxTrials: 5 });
     assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   }

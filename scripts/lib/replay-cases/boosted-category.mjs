@@ -15,8 +15,7 @@ export default async ({ played, searchReplay }) => {
   const damage = g => g.observed.find(l => l.startsWith('|-damage|p2a: Iron Bundle|'));
   assert.notEqual(damage(game), damage(play(31)));
   Object.assign(game.sets[0][0], { nature: undefined, ivs: { atk: 31 }, evs: { atk: 252, hp: 252 } });
-  const first = await searchReplay({ ...game, known: [false, true], budgetScale: 0.1 }, null, { opening: 1, pause: true });
-  const { built, sets } = await first.more(() => true);
+  const { built, sets } = await searchReplay({ ...game, known: [false, true] });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   assert(sets[0][0].ivs.atk < 31);
 };

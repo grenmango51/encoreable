@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-export default async ({ played, readOff, searchReplay }) => {
+export default async ({ played, readOff, parting, searchReplay }) => {
   // At the guessed maximum, Big Root reproduces the drain exactly.
   // Restoring the screen's duration requires a smaller HP maximum.
   const game = played('gen9ou', [
@@ -13,9 +13,9 @@ export default async ({ played, readOff, searchReplay }) => {
   Object.assign(holder, { item: 'Big Root', boxes: readOff(game)[0][0].boxes });
   holder.evs.hp = 252;
   holder.ivs.hp = 31;
-  const start = await searchReplay({ ...game, known: [false, true] }, null, { opening: 1 });
-  assert.match(start.built.report.diffs[0].actual, /^\|-sideend\|/);
-  const { built, sets, work } = await start.more(() => true);
+  const start = await parting({ ...game, known: [false, true] });
+  assert.match(start.actual, /^\|-sideend\|/);
+  const { built, sets, work } = await searchReplay({ ...game, known: [false, true] });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   assert.equal(sets[0][0].item, 'Light Clay');
   assert(work.rebuilds <= 4, String(work.rebuilds));

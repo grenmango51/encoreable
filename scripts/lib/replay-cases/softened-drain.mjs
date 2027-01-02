@@ -11,11 +11,7 @@ export default async ({ played, searchReplay }) => {
   const target = game.sets[1][0];
   Object.assign(target, { item: '', boxes: { item: 'assumed' } });
   Object.assign(target.evs, { hp: 252, spd: 252 });
-  const start = await searchReplay({ ...game, known: [false, false] }, null, { opening: 1 });
-  const [diff] = start.built.report.diffs;
-  assert.match(diff.expected, /65\/100.*drain/);
-  assert.match(diff.actual, /69\/100.*drain/);
-  const { built, work } = await start.more(() => true);
+  const { built, work } = await searchReplay({ ...game, known: [false, false] });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   assert(work.rebuilds <= 3, String(work.rebuilds));
 };

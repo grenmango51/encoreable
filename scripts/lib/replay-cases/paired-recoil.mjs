@@ -37,16 +37,14 @@ async function replayPair(before, after) {
   assert.notEqual(diff.expected, diff.actual);
   const slots = sets.flatMap((team, s) => team.map(({ name }, i) => ({ s, i, side: 'p' + (s + 1), name })));
   const { hits, chains } = await readHits({ built: before }, slots, turns, 0, diff);
-  const model = new Battle({ formatid }), jointHP = [];
+  const model = new Battle({ formatid });
+  let fit;
   try {
     for (const set of sets.flat()) set.level = 100;
-    fitHits(model, hits, sets, { training: trainingFor(formatid), health: true, fixed: () => true, chains, jointHP, steps: 0 });
+    fit = fitHits(model, hits, sets, { training: trainingFor(formatid), fixed: () => true, chains });
   } finally { model.destroy(); }
-  for (const group of jointHP) {
-    assert.equal(group.length, 3);
-    for (const [slot, hp] of group) sets[slot.s][slot.i].evs.hp = hp;
-    const built = await reconstruct({ ...after, packedTeams: sets.map(team => Teams.pack(team)) });
-    if (built.report.complete) return;
-  }
-  assert.fail('No joint HP assignment replayed both recoils');
+  assert.equal(fit.unfit, 0);
+  for (const { slot, patch } of fit) Object.assign(sets[slot.s][slot.i], patch);
+  const built = await reconstruct({ ...after, packedTeams: sets.map(team => Teams.pack(team)) });
+  assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 }

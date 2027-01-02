@@ -42,9 +42,9 @@ async function previewBattle(formatid, teams, orders, keepPlayerMetadata = false
   return [0, 1].map(channel => battleLines(views[channel], { keepPlayerMetadata }));
 }
 
-async function checkLegacyCertification(result, options) {
+async function checkCertification(result, options) {
   assert(result.complete);
-  assert(itemClauseProblems(options.formatid, result.sets[1])?.length);
+  assert(!itemClauseProblems(options.formatid, result.sets[1])?.length);
   const certificate = await certifyRanges(result, { ...options, maxProbes: 0 });
   assert(Object.values(certificate).some(stats => Object.values(stats).some(range => range.min || range.max)));
 }
@@ -65,7 +65,7 @@ async function checkIllusion() {
   read[2] = pinned;
   const options = {
     formatid, playerNames: playerNamesForCheck, sets: [teams[0], read], known: [true, false], observed, channel: 0,
-    pin: { id: 'p2:2', evs: pinned.evs }, threads: 1,
+    pin: { id: 'p2:2', evs: pinned.evs },
   };
   const witness = await inferSpreads(options);
   assert(witness.complete, 'The pinned Persian can be the only Air Balloon holder');
@@ -77,11 +77,7 @@ async function checkIllusion() {
   const conflicting = read.map((set, i) => i === 0 ? { ...set, boxes: { ...set.boxes, item: 'read' } } : set);
   for (const view of [{}, { channel: 1, observed: playerLog, pin: null }]) {
     const illegal = { ...options, ...view, sets: [teams[0], conflicting], readings: false };
-    const invalid = await inferSpreads(illegal);
-    assert(invalid.built.report.complete, 'The simulator alone can replay the illegal team');
-    assert.equal(invalid.complete, false);
-    assert.equal(invalid.stop, 'item-clause');
-    if (illegal.channel === 1) assert.deepEqual(await certifyRanges(invalid, { ...illegal, outside: true }), {});
+    await assert.rejects(inferSpreads(illegal), error => error.conflict && /Item Clause/.test(error.message));
   }
   console.log('  [PASS] the closed-sheet Illusion pin drops the conflicting guess and refuses an Item Clause violation');
 
@@ -89,7 +85,7 @@ async function checkIllusion() {
   const sets = [1, 2].map(n => setsFromLog(observed, `p${n}`, formatid, { standIn: true }).sets);
   const spectatorOptions = {
     formatid, playerNames: playerNamesForCheck, sets, known: [false, false], observed,
-    channel: 0, battleDate: '2026-12-07', threads: 1,
+    channel: 0, battleDate: '2026-12-07',
   };
   const spectator = await inferSpreads(spectatorOptions);
   // Both holders can make the very same announcement. In the second
@@ -134,12 +130,12 @@ async function checkOtherFormat() {
   const read = setsFromLog(observed, 'p2', formatid, { standIn: true, channel: 1 }).sets;
   const options = {
     formatid, playerNames: playerNamesForCheck, sets: [teams[0], read], known: [true, false],
-    observed, channel: 1, battleDate: '2026-12-07', threads: 1,
+    observed, channel: 1, battleDate: '2026-12-07',
   };
   const result = await inferSpreads(options);
-  assert.deepEqual(result.sets[1].map(set => set.item), ['Air Balloon', '', 'Air Balloon', '', '', '']);
-  await checkLegacyCertification(result, options);
-  console.log('  [PASS] a dated non-Champions player view preserves the no-sheet Illusion scaffold and certification');
+  assert.equal(result.sets[1].filter(set => set.item === 'Air Balloon').length, 1);
+  await checkCertification(result, options);
+  console.log('  [PASS] a dated non-Champions player view gives the one Air Balloon to one holder and certifies its ranges');
 }
 
 async function checkEquipmentCut() {
@@ -155,7 +151,7 @@ async function checkEquipmentCut() {
   assert.equal(read[5].boxes.item, 'assumed');
   const options = {
     formatid, playerNames: playerNamesForCheck, sets: [teams[0], read], known: [true, false],
-    observed, channel: 1, battleDate: '2026-12-07', threads: 1,
+    observed, channel: 1, battleDate: '2026-12-07',
   };
   const result = await inferSpreads(options);
   assert(result.built.report.complete, 'The itemless benched Banette stand-in can replay the log');
@@ -184,7 +180,7 @@ export async function run({ root, dist, headful, screenshotDir }) {
   const real = Teams.import(TEAM_SETS.alt.p2).find(p => p.species.startsWith('Blastoise'));
   const pin = { id: 'p2:0', evs: fullEvs(real.evs) };
   const node = await inferSpreads({
-    formatid, sets, known: [true, false], playerNames, observed, channel, pin, threads: 1, usage: usageSpreads().spreads,
+    formatid, sets, known: [true, false], playerNames, observed, channel, pin, usage: usageSpreads().spreads,
   });
   assert(node.complete, 'Node should find a witness for the real Blastoise');
 
@@ -210,7 +206,7 @@ export async function run({ root, dist, headful, screenshotDir }) {
     const noisy = [...observed, ...roomOnly];
     const browser = await page.evaluate(`encoreable.call('reconstructReplay', ${JSON.stringify({
       source: { name, log: noisy.join('\n') },
-      teams: [{ packed: supplied }, null], infer: 'p2', threads: 1,
+      teams: [{ packed: supplied }, null], infer: 'p2',
     })})`);
     assert(browser.ok, 'The fixture replay should rebuild');
     const { recording: rec } = browser;
@@ -250,14 +246,14 @@ export async function run({ root, dist, headful, screenshotDir }) {
       return { id, knowledge: packKnowledge(kn) };
     });
     const ask = (pin, inference = rec.inference, options = {}) => page.evaluate(
-      `encoreable.call('conditionReplay', ${JSON.stringify(inference)}, ${JSON.stringify(pin)}, ${JSON.stringify({ threads: 1, ...options })})`,
+      `encoreable.call('conditionReplay', ${JSON.stringify(inference)}, ${JSON.stringify(pin)}, ${JSON.stringify(options)})`,
     );
     // Queue the pin first. A blocked battle worker would finish that
     // search before servicing even a read of its RNG controls.
     const { conditional, order } = await page.evaluate(`(async () => {
       const b = await encoreable.call('branch', ${JSON.stringify(rec.inputLog)}, 3);
       const order = [];
-      const pending = encoreable.call('conditionReplay', ${JSON.stringify(rec.inference)}, ${JSON.stringify(pin)}, { threads: 1 })
+      const pending = encoreable.call('conditionReplay', ${JSON.stringify(rec.inference)}, ${JSON.stringify(pin)})
         .then(result => { order.push('pin'); return result; });
       const state = await encoreable.call('rngCommand', b.key, 'state', ['p1', 'p2']);
       if (state.turn === 3) order.push('rng');
@@ -290,7 +286,8 @@ export async function run({ root, dist, headful, screenshotDir }) {
     await assert.rejects(ask({ ...pin, evs: fullEvs({ hp: 32, atk: 32, def: 3 }) }, incomplete), /Stat Points total/);
     console.log('  [PASS] incomplete bounds cannot reject a valid pin and illegal points are still rejected');
 
-    const exhausted = await ask(pin, rec.inference, { maxProbes: 0 });
+    // No play has the excluded spread. Without bounds to say so only the search is left, which one trial ends.
+    const exhausted = await ask({ ...pin, evs: { ...pin.evs, hp: 0 } }, incomplete, { maxTrials: 1 });
     assert.equal(exhausted.status, 'unverified');
     assert.match(exhausted.message, /search stopped/);
     assert(!exhausted.pokemon);
@@ -328,7 +325,7 @@ export async function run({ root, dist, headful, screenshotDir }) {
     const closedTeams = checkTeams();
     const [spectator, player] = await previewBattle('gen9championsvgc2026regmd', closedTeams, ['1234', '1234'], true);
     for (const [view, log] of [['player', player], ['spectator', spectator]]) {
-      const options = { source: { name: 'Closed ' + view, log: log.join('\n') }, threads: 1,
+      const options = { source: { name: 'Closed ' + view, log: log.join('\n') },
         teams: [view === 'player' ? { packed: Teams.pack(closedTeams[0]) } : null, null],
         infer: view === 'player' ? 'p2' : 'both' };
       const rebuilt = await page.evaluate(`encoreable.call('reconstructReplay', ${JSON.stringify(options)})`);

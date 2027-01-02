@@ -14,8 +14,7 @@ export default async ({ played }) => {
     const at = game.observed.findIndex(line => line.endsWith('|Illusion'));
     assert(at > 0 && game.observed[at - 1].startsWith('|replace|'));
     assert.equal(game.observed[at + 1].includes('|[from] ability: Poison Touch|'), poisoned);
-    const { report } = await reconstruct({ ...game, packedTeams: game.sets.map(t => Teams.pack(t)),
-      maxBacktracks: 0, maxDieBacktracks: 0 });
+    const { report } = await reconstruct({ ...game, packedTeams: game.sets.map(t => Teams.pack(t)) });
     assert(report.complete, JSON.stringify(report.diffs[0]));
   }
 };

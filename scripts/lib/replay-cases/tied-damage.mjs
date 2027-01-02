@@ -14,8 +14,7 @@ export default async ({ played }) => {
   ], ['team 12', 'team 12'], [['move 1 1, move 1 1', 'move 1, move 1 1']], -1, '1,2,3,3');
   for (const item of ['', 'Binding Band']) {
     game.sets[0][1].item = item;
-    const { report } = await reconstruct({ ...game, packedTeams: game.sets.map(t => Teams.pack(t)), sampleSeed: 3,
-      stopAtMismatch: true, maxBacktracks: 0, directed: 0.03, maxProbes: 32, guessed: ['p1', 'p2'] });
+    const { report } = await reconstruct({ ...game, packedTeams: game.sets.map(t => Teams.pack(t)), sampleSeed: 3, maxProbes: 32, guessed: ['p1', 'p2'] });
     if (item) assert(report.complete);
     else {
       const { expected, actual } = report.diffs[0];

@@ -16,6 +16,6 @@ export default async ({ played, readOff, searchReplay, spare, bench }) => {
   }
   sets[0][1].item = 'Iron Ball';
   sets[1][0].item = '';
-  const result = await searchReplay({ ...game, sets, known: [false, false] }, null, { opening: 45, pause: true });
+  const result = await searchReplay({ ...game, sets, known: [false, false] }, { opening: 45 });
   assert(result.built.report.complete, JSON.stringify([result.built.report.diffs, result.work.rebuilds]));
 };

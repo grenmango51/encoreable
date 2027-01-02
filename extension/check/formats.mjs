@@ -323,7 +323,7 @@ export async function run({ root, dist, headful }) {
       console.log('  rebuilding ' + id);
       const built = await page.evaluate(`(async () => {
         const result = await encoreable.call('reconstructReplay', {
-          source: ${JSON.stringify({ name: id, replay: id, log })}, infer: 'both', threads: 1,
+          source: ${JSON.stringify({ name: id, replay: id, log })}, infer: 'both',
         });
         const r = result.recording;
         if (!result.ok) return { error: result.report };

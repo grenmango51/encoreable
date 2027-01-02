@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-export default async ({ played, searchReplay }) => {
+export default async ({ played, parting, searchReplay }) => {
   // The guessed item permits both hits, but the drain heals too
   // little. The item that heals enough spoils the previous turn's
   // damage until the search refits the defender as well.
@@ -12,9 +12,9 @@ export default async ({ played, searchReplay }) => {
   ], ['team 1', 'team 1'], [['move 1', 'move 1'], ['move 2', 'move 2']], 0, '1,2,3,8');
   for (const set of game.sets.flat()) set.level = 100;
   Object.assign(game.sets[0][0], { item: 'Miracle Seed', boxes: { item: 'assumed' } });
-  const start = await searchReplay({ ...game, known: [false, false] }, null, { opening: 1 });
-  assert.match(start.built.report.diffs[0].expected, /26\/100.*drain/);
-  const { built, work } = await start.more(() => true);
+  const start = await parting({ ...game, known: [false, false] });
+  assert.match(start.expected, /26\/100.*drain/);
+  const { built, work } = await searchReplay({ ...game, known: [false, false] });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   assert(work.rebuilds <= 5, String(work.rebuilds));
 };

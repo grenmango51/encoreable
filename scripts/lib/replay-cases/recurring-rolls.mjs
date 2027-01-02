@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-export default async ({ played, searchReplay }) => {
+export default async ({ played, parting, searchReplay }) => {
   // On the third spread attack, both targets have already shown
   // two matching HP bars. A different roll on each target lets the
   // same spreads explain all six bars.
@@ -13,9 +13,9 @@ export default async ({ played, searchReplay }) => {
   ], ['team 12', 'team 12'], Array(3).fill(['move 1, move 1', 'move 1, move 1']), 0, '1,2,3,9');
   const game = play(252);
   for (const set of game.sets.flat()) set.level = 100;
-  const start = await searchReplay({ ...game, known: [true, false] }, null, { opening: 1 });
-  assert.equal(start.built.report.diffs[0].turn, 3);
-  const { built, work } = await start.more(() => true);
+  const start = await parting({ ...game, known: [true, false] });
+  assert.equal(start.turn, 3);
+  const { built, work } = await searchReplay({ ...game, known: [true, false] });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   assert(work.rebuilds <= 3, String(work.rebuilds));
 
@@ -25,9 +25,9 @@ export default async ({ played, searchReplay }) => {
   const again = play(64);
   for (const set of again.sets.flat()) set.level = 100;
   Object.assign(again.sets[0][0], { item: 'Metronome', boxes: { item: 'assumed' } });
-  const held = await searchReplay({ ...again, known: [false, true] }, null, { opening: 1 });
-  assert.equal(held.built.report.diffs[0].turn, 3);
-  const solved = await held.more(() => true);
+  const held = await parting({ ...again, known: [false, true] });
+  assert.equal(held.turn, 3);
+  const solved = await searchReplay({ ...again, known: [false, true] });
   assert(solved.built.report.complete, JSON.stringify(solved.built.report.diffs[0]));
   assert(solved.work.rebuilds <= 4, String(solved.work.rebuilds));
 };

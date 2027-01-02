@@ -17,13 +17,13 @@ export default async ({ played, searchReplay }) => {
   const losses = lines.filter(l => l.line?.includes('Liquid Ooze'));
   assert.equal(losses.length, 9);
   const last = losses.pop();
-  assert.equal(last.ofRest?.who, slots[1]);
+  assert.equal(`${last.ofRest?.who}`, 'p2 Tentacruel');
   assert(last.ofRest.sharesOf(last.left.last.now).includes(-last.by));
   for (const loss of losses) assert.equal(loss.transfer(loss.gift.max), loss.by);
 
   const short = play(3);
   for (const set of short.sets.flat()) set.level = 100;
   short.sets[1][0].evs.hp = 0;
-  const { built } = await searchReplay({ ...short, known: [true, false] }, null, { opening: 8, pause: true });
+  const { built } = await searchReplay({ ...short, known: [true, false] }, { opening: 8 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };

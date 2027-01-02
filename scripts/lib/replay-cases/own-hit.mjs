@@ -15,7 +15,7 @@ export default async ({ played, readOff, searchReplay }) => {
   const game = play(31, 31);
   assert.equal(game.observed.filter(l => l === '|-damage|p2a: Torkoal|1/100').length, 2);
   const sets = [game.sets[0], readOff(game)[1]];
-  const { built, work } = await searchReplay({ ...game, sets, known: [true, false] }, null, { opening: 8, pause: true });
+  const { built, work } = await searchReplay({ ...game, sets, known: [true, false] }, { opening: 8 });
   assert(built.report.complete, JSON.stringify([built.report.diffs[0], work]));
 
   // The target is known. The first attacker can also have set its
@@ -24,8 +24,8 @@ export default async ({ played, readOff, searchReplay }) => {
     const own = readOff(second)[0];
     own[0] = second.sets[0][0];
     own[1].ivs = { atk: 31 };
-    const again = await searchReplay({ ...second, sets: [own, second.sets[1]], known: [false, true] }, null,
-      { opening, pause: true });
+    const again = await searchReplay({ ...second, sets: [own, second.sets[1]], known: [false, true] },
+      { opening });
     assert(again.built.report.complete, JSON.stringify([again.built.report.diffs[0], again.work]));
   }
 };

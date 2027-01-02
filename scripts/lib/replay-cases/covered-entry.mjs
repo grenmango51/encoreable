@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-export default async ({ played, searchReplay }) => {
+export default async ({ played, parting, searchReplay }) => {
   const play = (...entrants) => played('gen9doublesou', [
     [{ species: 'Charmander', ability: 'Blaze', moves: ['Growl'], level: 5 },
       { species: 'Vulpix', ability: 'Flash Fire', moves: ['Tail Whip'], level: 5 },
@@ -16,8 +16,8 @@ export default async ({ played, searchReplay }) => {
   assert(game.observed.some(l => l.endsWith('|move: Sticky Web')));
   Object.assign(game.sets[0][2], { ability: 'Pressure', boxes: { ability: 'assumed' } });
   Object.assign(game.sets[0][3], { item: '', boxes: { item: 'assumed' } });
-  const first = await searchReplay({ ...game, known: [false, true], maxTrials: 1 });
-  assert.equal(first.built.report.diffs[0].actual, '|-ability|p1a: Corviknight|Pressure');
+  const first = await parting({ ...game, known: [false, true] });
+  assert.equal(first.actual, '|-ability|p1a: Corviknight|Pressure');
   const result = await searchReplay({ ...game, known: [false, true], maxTrials: 16 });
   assert(result.built.report.complete, JSON.stringify(result.built.report.diffs[0]));
 
@@ -27,8 +27,8 @@ export default async ({ played, searchReplay }) => {
     { species: 'Pecharunt', ability: 'Poison Puppeteer', moves: ['Protect'], evs: { spe: 252 } },
     { species: 'Walking Wake', ability: 'Protosynthesis', moves: ['Protect'] });
   Object.assign(second.sets[0][3], { item: 'Heavy-Duty Boots', boxes: { item: 'assumed' } });
-  const start = await searchReplay({ ...second, known: [false, true], maxTrials: 1 });
-  assert.equal(start.built.report.diffs[0].expected, '|-activate|p1b: Walking Wake|move: Sticky Web');
+  const start = await parting({ ...second, known: [false, true] });
+  assert.equal(start.expected, '|-activate|p1b: Walking Wake|move: Sticky Web');
   const { built } = await searchReplay({ ...second, known: [false, true], maxTrials: 4 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };

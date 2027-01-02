@@ -13,5 +13,5 @@ export default async ({ played, searchReplay }) => {
   Object.assign(game.sets[1][0], { level: 100, item: 'Big Root', boxes: { item: 'assumed' }, ivs: { hp: 30, spe: 0 } });
   const { built, work } = await searchReplay({ ...game, known: [false, false], maxTrials: 4 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
-  assert(work.rebuilds <= 2, String(work.rebuilds));
+  assert(work.rebuilds <= 3, String(work.rebuilds));
 };

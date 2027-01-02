@@ -17,6 +17,6 @@ export default async ({ played }) => {
     ['switch 4', ''], ['switch 2', 'move 1']], 0);
   assert(game.observed.some(l => l.startsWith('|-heal|p1: Garchomp|')));
   assert(game.observed.some(l => l.startsWith('|replace|p1a: Zoroark|')));
-  const { report } = await reconstruct({ ...game, packedTeams: game.sets.map(t => Teams.pack(t)), maxVariants: 1, maxBacktracks: 0 });
+  const { report } = await reconstruct({ ...game, packedTeams: game.sets.map(t => Teams.pack(t)) });
   assert(report.complete, JSON.stringify(report.diffs[0]));
 };

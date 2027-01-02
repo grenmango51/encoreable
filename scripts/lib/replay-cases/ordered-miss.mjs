@@ -12,7 +12,6 @@ export default async ({ played }) => {
   assert.equal(game.observed.find(l => l.startsWith('|move|')), '|move|p1a: Magneton|Thunder|p2a: Celebi|[miss]');
   // From the trial seed, the opponent acts first. The order draw alone
   // gives a hit. It takes the accuracy draw too to recover the first line.
-  const built = await reconstruct({ ...game, packedTeams: game.sets.map(team => Teams.pack(team)),
-    maxBacktracks: 0, maxDieBacktracks: 0, stopAtMismatch: true, fixedReadings: true });
+  const built = await reconstruct({ ...game, packedTeams: game.sets.map(team => Teams.pack(team)) });
   assert(built.report.complete);
 };

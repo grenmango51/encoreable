@@ -10,7 +10,7 @@ export default async ({ played, readOff, searchReplay }) => {
   ], ['team 1', 'team 1'], [['move 1', 'move 2'], ['move 2 zmove', 'move 1'], ['move 3', 'move 2'], ['move 4', 'move 2'], ['move 2', 'move 1']], 0);
   const sets = readOff(game);
   assert.deepEqual(sets[0][0].boxes.shownMoves, ['Rapid Spin', 'Reflect', 'Light Screen', 'Hyper Beam']);
-  const { built } = await searchReplay({ ...game, sets, known: [false, false] }, null, { opening: 20, pause: true });
+  const { built } = await searchReplay({ ...game, sets, known: [false, false] }, { opening: 20 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   assert(built.inputLog.includes('>p1 move hyperbeam zmove'));
 };

@@ -8,6 +8,6 @@ export default async ({ played, searchReplay }) => {
   // The trial boosts instead. Removing the boost and changing
   // the next draw to its low end gives sleep, still one edit away.
   assert(game.observed.includes('|-status|p1a: Jirachi|par|[from] ability: Effect Spore|[of] p2a: Vileplume'));
-  const { built } = await searchReplay({ ...game, known: [true, true], sampleSeed: 2, maxTrials: 1 }, null, { opening: 1, pause: true });
+  const { built } = await searchReplay({ ...game, known: [true, true], sampleSeed: 2, maxTrials: 1 }, { opening: 1 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };
