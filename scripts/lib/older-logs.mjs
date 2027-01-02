@@ -1067,6 +1067,9 @@ function givenFirst(lines) {
 // Until 24 November 2026 a Jaw Lock still held the one of the two that could be, beside a Ghost
 // or one held already. Today it then holds neither.
 const HELD_ALONE = Date.UTC(2026, 10, 25);
+function canTrap(gen, { types, tera }) {
+  return Pokemon.prototype.runTrappingImmunity.call({ battle: { gen }, hasType: type => (tera ? [tera] : types).includes(type) });
+}
 function bitten(lines) {
   if (!playedBefore(lines, HELD_ALONE)) return lines;
   const told = new Map(), earlier = new Map(), joined = new Set();
@@ -1105,7 +1108,13 @@ function bitten(lines) {
     if (!previous || previous.foe === foe) continue;
     const between = lines.slice(previous.at + 1, i);
     // The same foe can also become the second target after Terastallizing.
-    const changed = foe && previous.target === target && between.find(l => l.startsWith(`|-terastallize|${target}|`));
+    const changed = previous.target === target && between.find(l => l.startsWith(`|-terastallize|${target}|`));
+    // When the user alone was held on the repeat hit, the target's
+    // earlier announcement predates its change. Check the new type too.
+    if (changed && !foe) {
+      const type = changed.split('|')[3];
+      if (!Dex.types.get(type).exists || type === 'Stellar' || !canTrap(9, { tera: type })) continue;
+    }
     if (foe ? previous.target === target && !changed : previous.target !== target) continue;
     if (!foe && !between.some(l => ENTERED.test(l) || l.startsWith('|faint|'))) continue;
     // The second foe can enter the other slot after the first hit.
@@ -1804,9 +1813,6 @@ function unheld(lines) {
   const gen = Number(lines.find(line => line.startsWith('|gen|'))?.slice(5)), field = new Map(), out = [...lines];
   if (!(gen >= 6)) return lines;
   const typesOf = name => Dex.species.get(name).types;
-  const canTrap = foe => Pokemon.prototype.runTrappingImmunity.call({
-    battle: { gen }, hasType: type => (foe.tera ? [foe.tera] : foe.types).includes(type),
-  });
   const after = new Map();
   for (const [i, line] of lines.entries()) {
     const [, kind, who = '', what = '', to = ''] = line.split('|'), at = who.slice(0, 3), was = field.get(at);
@@ -1846,14 +1852,14 @@ function unheld(lines) {
       const next = lines[hit + 1]?.split('|');
       const revealed = next?.[1] === 'replace' && next[2]?.slice(0, 3) === to.slice(0, 3) && next[3];
       if (lines[hit]?.startsWith(`|-damage|${to}|`) && !lines[hit].includes('|0 fnt') && lines[hit + 1] !== trap &&
-          !canTrap(revealed ? { ...foe, types: typesOf(revealed.split(',')[0]) } : foe)) {
+          !canTrap(gen, revealed ? { ...foe, types: typesOf(revealed.split(',')[0]) } : foe)) {
         after.set(hit, trap);
         foe.held = true;
       }
     }
     const user = ONLY_TRAPS.exec(line)?.[1], foes = user ? [...field].filter(([at]) => at[1] !== user[1]).map(([, foe]) => foe) : [];
     if (foes.length !== 1 || lines[i + 1] !== `|-fail|${user}`) continue;
-    if ((foes[0].held || foes[0].behind) && canTrap(foes[0])) continue;
+    if ((foes[0].held || foes[0].behind) && canTrap(gen, foes[0])) continue;
     out[i] = line.replace('||', () => `|${foes[0].who}|`).slice(0, -'|[still]'.length);
     out[i + 1] = `|-immune|${foes[0].who}`;
   }

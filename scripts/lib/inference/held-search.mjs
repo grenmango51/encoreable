@@ -387,6 +387,18 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       return trial && beyond(trial.score, goal);
     };
     if (base.built.report.complete || done()) return far;
+    // The first refusal can hide another on the same side. When
+    // a request still offers moves where the replay shows Struggle,
+    // try the revealed moves together before changing either item.
+    if (d.refused?.length && d.unspent?.length) {
+      let sets = base.sets;
+      for (const slot of slots) {
+        if (slot.pinned || !d.unspent.includes(`${slot.side}: ${slot.name}`)) continue;
+        const moves = withoutFillers(sets[slot.s][slot.i]);
+        if (moves) sets = replace(sets, slot, { moves });
+      }
+      if (sets !== base.sets && passed(await play(sets, base, { hold: true }))) return far;
+    }
     // Showdown refused a choice, or what was chosen in its place then played: ask which change has it offered.
     const ways = [...d.refused?.length ? new Set([d.turn, copiedAt(d, base.sets), lockedAt(d, base.sets), drainedAt(d, base.sets)]) : []].map(first => async () => {
       const again = first !== undefined && await turnsAgain(base, visible, first, d.turn, channel);
