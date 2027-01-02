@@ -248,7 +248,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         for (const [x] of users) x.eatItem = x.useItem = () => true;
         pacing = true;
         try {
-          let [low, high] = [1, WHOLE];
+          // No line leaves more of its HP open than a 48th.
+          let [low, high] = [-1, 1].map(way => Math.min(WHOLE, Math.max(1, Math.round((hp / maxhp + way / 40) * WHOLE))));
           const [least, most] = [low, high].map(forceAt);
           if (!least || !most || least === most) return null;
           while (high - low > 1) { const half = (low + high) >> 1, force = forceAt(half); if (force === least) low = half; else if (force === most) high = half; else return null; }
@@ -299,7 +300,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         }
         try {
           const prng = b.prng.clone(), taken = getDamage.call(this, source, target, ...rest);
-          if (!damageCallback && mine.raw && mine.roll) mine.turns = mine.left.map(({ mon }) => (mine.hps?.has(mon) && mon.hp ? turnOf(mon, mine, prng, () => getDamage.call(this, source, target, ...rest)) : null));
+          if (!damageCallback && mine.raw && mine.roll) mine.turns = mine.left.map(x => (x?.mon.hp && mine.hps?.has(x.mon) ? turnOf(x.mon, mine, prng, () => getDamage.call(this, source, target, ...rest)) : null));
           const amount = mine.behind && naturals.covered?.get(b.log.length) || taken;
           // A damage callback can return a fraction. Match the integer
           // Showdown passes to the Damage event, even without a draw.
