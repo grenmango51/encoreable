@@ -294,8 +294,9 @@ export function beatUpOff(names, strengths, lines, side, scale = () => 1, screen
       const sum = by => hits.reduce((total, hit) => total + by(hit), 0), scale = sum(x => x.lost * x.by) / sum(x => x.by ** 2);
       return hits.length > 1 ? sum(x => (x.lost - scale * x.by) ** 2 / ((0.05 * scale * x.by) ** 2 + x.exact ** 2)) : 0;
     };
-    // The one that met full HP can have been weakened alone (Multiscale).
-    off += hits[0]?.full ? Math.min(offOf(hits), 4 + offOf(hits.slice(1))) : offOf(hits);
+    // The one that met full HP can have been halved alone (Multiscale).
+    const [first, ...rest] = hits;
+    off += first?.full ? Math.min(offOf(hits), 4 + offOf([{ ...first, by: first.by / 2 }, ...rest])) : offOf(hits);
   };
   for (const [i, line] of lines.entries()) {
     const [, kind, who, what, hp] = line.split('|');
