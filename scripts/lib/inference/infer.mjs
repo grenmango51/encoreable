@@ -4386,9 +4386,20 @@ async function inferClosed(options) {
     // equipment's first: one with many classes does not spend the budget its
     // teammates' need.
     // A Pokemon is as wide as its widest class, and one never read is as wide
-    // as before. So a class its first run contradicts has its dice swept only
-    // when every class has been read: one sweep can cost as much as all reads.
+    // as before. A class its first run contradicts has its dice swept at once,
+    // since the reads can leave nothing for that. But one sweep can cost as much
+    // as all of them: one that takes a third of what is left stops there, and
+    // starts again when every class has been read.
     const contradicted = [];
+    const sweep = ({ entry, dbg2, cls, refuted }, within) => {
+      const from = eventsNow(), probe = refuted(within);
+      count(`closed 2B class probes, ${probe ? 'refuted' : 'kept'} events`, eventsNow() - from);
+      entry.events += eventsNow() - from;
+      if (!probe) return false;
+      count('closed equipment class refuted by simulator');
+      dbg2?.(cls, `refuted by its probe (${JSON.stringify(probe.expected)} -> ${JSON.stringify(probe.actual)})`);
+      return true;
+    };
     for (let round = 0; queued.some(q => round < q.classes.length); round++) {
       for (const { s, i, pid, baseItem, baseAbil, entry, surviving, dbg2, classes } of queued) {
         if (round >= classes.length) continue;
@@ -4446,14 +4457,19 @@ async function inferClosed(options) {
           const top = guardedClosedCandidate(formatid, dex, refBase, bestSets, channel, known, s, i, field, val, rest, { unswept: true });
           complete = top.divIdx >= refBase.visLines.length && !top.contradicted;
           if (top.contradicted && (!rest.length || top.ours)) {
-            swept = { entry, surviving, dbg2, cls, refuted: () => {
-              const probe = guardedClosedCandidate(formatid, dex, refBase, bestSets, channel, known, s, i, field, val, rest, { top });
-              return probe.contradicted && withinStage2() && prove(s, i, field, val, probe, rest, withinStage2).refuted && probe;
+            swept = { entry, surviving, dbg2, cls, refuted: (within) => {
+              const probe = guardedClosedCandidate(formatid, dex, refBase, bestSets, channel, known, s, i, field, val, rest, { top, within });
+              return probe.contradicted && within() && prove(s, i, field, val, probe, rest, within).refuted && probe;
             } };
           }
         }
         count(`closed 2B class probes, ${complete ? 'replayed whole' : 'kept'} events`, eventsNow() - probeEv);
         entry.events += eventsNow() - probeEv;
+        if (swept) {
+          const until = readingEvents() + (stage2EventDeadline - readingEvents()) / 3, within = () => withinStage2() && readingEvents() < until;
+          if (sweep(swept, within)) continue;
+          if (within()) swept = null;
+        }
         // `pre.focusKn` was freshly cloned from `prunedBaseKn` and tightened
         // inside `settleClosedFocus`, so it is already a tightened subset of
         // `prunedBaseKn.get(pid)` whenever non-empty.
@@ -4481,15 +4497,9 @@ async function inferClosed(options) {
         if (swept) contradicted.push({ ...swept, kept: surviving.at(-1) });
       }
     }
-    for (const { entry, surviving, dbg2, cls, kept, refuted } of contradicted) {
+    for (const waiting of contradicted) {
       if (!withinStage2()) break;
-      const from = eventsNow(), probe = refuted();
-      count(`closed 2B class probes, ${probe ? 'refuted' : 'kept'} events`, eventsNow() - from);
-      entry.events += eventsNow() - from;
-      if (!probe) continue;
-      surviving.splice(surviving.indexOf(kept), 1);
-      count('closed equipment class refuted by simulator');
-      dbg2?.(cls, `refuted by its probe (${JSON.stringify(probe.expected)} -> ${JSON.stringify(probe.actual)})`);
+      if (sweep(waiting, withinStage2)) waiting.surviving.splice(waiting.surviving.indexOf(waiting.kept), 1);
     }
     // Another item can throw a die more or take other spreads. With those it can play the whole battle too,
     // and be read to the end. What is left of a Pokemon is what any of its classes leaves: one that leaves
