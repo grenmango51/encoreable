@@ -262,10 +262,9 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
       keyed.sort(([, a], [, b]) => a - b).forEach(([y], k) => { list[at[k]] = y; });
       for (let k = 1; k < keyed.length; k++) {
         const two = keyed[k][0], open = x => guessed.has(x) && !naturals.sure.has(x);
-        const before = keyed.slice(0, k).map(([x]) => x).filter((x, i) => (open(two) ? guessed.get(two).includes(x) : !keyed[i][2] && !open(x))), one = before.at(-1);
-        if (!one) continue;
-        naturals.after.set(two, before);
-        if ([one, two].some(x => guessed.has(x))) continue;
+        const before = keyed.slice(0, k).map(([x]) => x).filter((x, i) => (open(two) ? guessed.get(two).includes(x) : !keyed[i][2] && !open(x))), one = before.findLast(x => !naturals.sure.has(x));
+        if (before.length) naturals.after.set(two, before);
+        if (!one || naturals.sure.has(two)) continue;
         // Where the slower goes first a Speed can count as less than nothing.
         naturals.gaps.set(`${here}|${holderOf(one).fullname}|${holderOf(two).fullname}`, Math.log(one.speed / two.speed) * Math.sign(one.speed));
       }

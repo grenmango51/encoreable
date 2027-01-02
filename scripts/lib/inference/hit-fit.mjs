@@ -234,16 +234,16 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       };
       // What else than the move itself goes by the HP of one of the two does so at some share of its maximum (Overgrow,
       // Multiscale): which one, found by halves, and how many times this hit one beyond it makes. Any such share is a
-      // whole number of this maximum.
+      // whole number of this maximum. A move that has its own say in its power can count up as it is asked (Rollout).
       const WHOLE = 720720;
       const turnOf = (mon, hit, prng, ask) => {
-        const { hp, maxhp } = mon, { log: { length } } = b, covered = naturals.covered?.get(length);
+        const { hp, maxhp } = mon, { log: { length } } = b, covered = naturals.covered?.get(length), count = [previous, ordinal];
         const users = [hit.source, hit.target].map(x => [x, ...['eatItem', 'useItem'].map(k => Object.getOwnPropertyDescriptor(x, k))]);
         const forceAt = now => {
-          const other = current = { ...hit, reads: [], cuts: [], steps: undefined, event: undefined, side: undefined, rolls: undefined };
+          const { source, target, turn, at, used } = hit, other = current = { source, target, turn, at, used, reads: [], cuts: [] };
           [mon.hp, mon.maxhp] = [now, WHOLE];
           withDice(b, prng.clone(), () => { other.amount = ask(); });
-          return other.raw && other.roll && amountsOf(other)?.(1e3)?.[0];
+          return other.raw && other.roll && other.steps && amountsOf(other)?.(1e3)?.[0];
         };
         for (const [x] of users) x.eatItem = x.useItem = () => true;
         pacing = true;
@@ -260,6 +260,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           for (const [x, ...had] of users) ['eatItem', 'useItem'].forEach((k, i) => { delete x[k]; if (had[i]) Object.defineProperty(x, k, had[i]); });
           if (covered !== undefined) naturals.covered.set(length, covered);
           b.log.length = length;
+          [previous, ordinal] = count;
           pacing = false;
           current = hit;
         }
@@ -273,6 +274,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const [move] = rest, { damageCallback } = move || {};
         // One that never takes the last HP says nothing of that (False Swipe).
         mine.spares = target && move?.onDamage?.call(b, target.hp, target, source, move) === target.hp - 1;
+        mine.hps = undefined; // That read its HP for us.
         // An amount the move has only now was stored up from what its user took (Bide): the last hits that make the sum it kept.
         if (move?.damage > 0 && move.damage !== b.dex.moves.get(move.id).damage) {
           const kept = Object.values(source.volatiles).flatMap(state => Object.values(state)).filter(x => x > 0 && move.damage % x === 0);
@@ -306,7 +308,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         }
         try {
           const prng = b.prng.clone(), taken = getDamage.call(this, source, target, ...rest);
-          if (!damageCallback && mine.raw && mine.roll) mine.turns = mine.left.map(x => (x?.mon.hp && mine.hps?.has(x.mon) ? turnOf(x.mon, mine, prng, () => getDamage.call(this, source, target, ...rest)) : null));
+          if (!damageCallback && !move?.basePowerCallback && mine.raw && mine.roll) mine.turns = mine.left.map(x => (x && mine.hps?.has(x.mon) && x.mon.hp ? turnOf(x.mon, mine, prng, () => getDamage.call(this, source, target, ...rest)) : null));
           const amount = mine.behind && naturals.covered?.get(b.log.length) || taken;
           // A damage callback can return a fraction. Match the integer
           // Showdown passes to the Damage event, even without a draw.
@@ -458,6 +460,11 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           return amount;
         } finally { current = outer; }
       };
+      // Who is still up is asked for every event, which says nothing of what a hit goes by.
+      for (const side of b.sides) {
+        const { allies } = side;
+        side.allies = function (...args) { const mine = current; current = null; try { return allies.apply(this, args); } finally { current = mine; } };
+      }
       for (const mon of b.getAllPokemon()) {
         const slot = slots.find(x => mon.set === b.sides[x.s].team[x.i]);
         if (slot) owners.set(mon, slot);
@@ -2433,9 +2440,9 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
         for (const state of states) {
           const was = Math.floor(state / place) % 4096, given = Math.floor(state / rollsAt), left = second ? 0 : given;
           const add = (hp, roll) => next.add(state % rollsAt + (hp - was) * place + roll * rollsAt);
-          if (!span || span[1] < 1 || lasts && last) { add(lasts ? was : 0, left); continue; }
-          // With the HP of its user followed too, the power is known.
+          // With the HP of its user followed too, the power is known, and it has to do for a knockout.
           const power = lender >= 0 && Math.floor(state / 4096 ** lender) % 4096, each = power ? aloneAt(part, power, wholes[lender]) : all;
+          if (!span || span[1] < 1 || lasts && last) { if (!(span?.[1] < 1 && power && was) || each.some(some => Math.max(...some) >= was)) add(lasts ? was : 0, left); continue; }
           const shows = hp => hp >= span[0] && hp <= span[1];
           if (pair) {
             const there = 4096 ** other.k, prior = Math.floor(state / there) % 4096;
@@ -3093,13 +3100,16 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
     }
     return [...found.values()];
   };
+  // Two Speeds out of order that other natures and investments would put right.
+  const loose = () => parts.some(({ pace, wrong, top }) => pace && wrong && !strayOf(...pace.map((end, k) => (!end.state || end.state.locked ? speedOf(end) :
+    Math[k ? 'min' : 'max'](...end.state.natures.map(nature => speedOf({ ...end, state: { evs: { spe: k ? end.state.least : cap }, nature } }))))), top));
   // What stays wrong: two that act in this order, a hit and whether it has to do more, or one
   // whose HP no numbers lead through.
   const astray = [...new Set([...unfits(), ...parts.filter(part => part.wrong && part.pace).flatMap(around),
     // Where the best stat of one is not the one named, what else asks for its stats.
     ...all.filter(state => torn(state)).flatMap(state => state.hits)])]
     .flatMap(part => (part.pace ? [{ order: part.between, turn: part.turn }] : part.matches ? besides(part) : part.hit ? [{ turn: part.hit.turn, index: part.hit.index, more: part.more }] : []))
-    .concat(unfit ? instead() : [], stuck, [...new Set([...linked.filter(chain => splits(chain)).map(chain => chain.state), ...unprinted()])].filter(state => state?.slot).map(({ slot }) => ({ whole: slot })));
+    .concat(unfit || loose() ? instead() : [], stuck, [...new Set([...linked.filter(chain => splits(chain)).map(chain => chain.state), ...unprinted()])].filter(state => state?.slot).map(({ slot }) => ({ whole: slot })));
   count('hit fits');
   count('hit fit annealing steps', steps);
   count('hit fit constraint scores', scores);
