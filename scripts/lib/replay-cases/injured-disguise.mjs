@@ -19,4 +19,12 @@ export default async ({ played, readOff }) => {
   const sets = [readOff(game)[0], game.sets[1]];
   const { built } = await searchReadings({ ...game, sets, known: [false, true], maxTrials: 2 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
+  // With two that can wear a disguise, one that comes back healthier need not be the one that left: no Regenerator.
+  const two = played('gen9ou', [
+    [{ species: 'Zoroark', ability: 'Illusion', moves: ['Substitute'] }, { species: 'Zorua-Hisui', ability: 'Illusion', moves: ['Nasty Plot'] }, { species: 'Mienshao', ability: 'Inner Focus', moves: ['Swords Dance'] }],
+    [{ species: 'Landorus-Therian', ability: 'Intimidate', moves: ['Stealth Rock', 'Swords Dance'] }, { species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }],
+  ], ['team 123', 'team 21'], [['move 1', 'move 1'], ['switch 3', 'move 1'], ['move 1', 'switch 2']], 0);
+  assert.deepEqual(two.observed.filter(l => l.startsWith('|switch|p1a: ')).map(l => l.split('|').slice(2, 5).join()), ['p1a: Mienshao,Mienshao, F,100/100', 'p1a: Mienshao,Mienshao, F,100/100']);
+  const { ability, boxes } = readOff(two)[0].find(set => set.species === 'Mienshao');
+  assert.deepEqual([ability, boxes.ability], ['Inner Focus', 'read'], two.observed.join('\n'));
 };
