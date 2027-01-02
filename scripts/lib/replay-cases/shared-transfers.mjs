@@ -38,10 +38,43 @@ function shared(formatid, hp, other, donor, typed = false) {
   };
 }
 
+// A second visit to the same holder can reveal a different entry
+// cost. The final recovery uses only the HP left at the knockout.
+function lastTransfer(formatid, hp, other, donor, holder) {
+  const match = shared(formatid, hp, other, donor);
+  const [ours, theirs] = match.teams;
+  theirs[0].moves.push('Substitute');
+  ours[1].item = '';
+  if (holder) {
+    // Two holders can each look closer with the same item. Only
+    // one can keep it, and either can be the one that needs it.
+    const spare = ['Venusaur Overgrow', 'Swampert Torrent', 'Arcanine Intimidate'].map(entry => {
+      const [species, ability] = entry.split(' ');
+      return { species, ability, gender: 'M', evs: { hp }, moves: ['Protect'] };
+    });
+    ours.push(...spare);
+    theirs.push(...structuredClone(ours.slice(1)));
+    ours[holder].item = 'Big Root';
+    match.lead = ['team 123', 'team 123'];
+  }
+  match.choices.splice(-2, 2, ...[2, 3, 2, 3, 2, 3].map((to, i) => ['switch ' + to, i ? 'move 1' : 'move 2']));
+  match.guess = sets => {
+    for (const set of sets.flat()) {
+      set.item = '';
+      set.evs.hp = holder ? 31 : 248;
+    }
+  };
+  return { ...match, maxTrials: 4, seed: '1,2,3,53811' };
+}
+
 export const battles = [
   shared('gen9ou', 64, 96, 112),
   shared('gen3ou', 16, 56, 200),
   shared('gen3ou', 248, 208, 64, true),
+  lastTransfer('gen9ou', 96, 40, 136),
+  lastTransfer('gen3ou', 16, 56, 200),
+  lastTransfer('gen9championsbssregmd', 2, 7, 25, 1),
+  lastTransfer('gen9championsbssregmd', 12, 5, 17, 2),
 ];
 
 export default async ({ played, searchReplay }) => {

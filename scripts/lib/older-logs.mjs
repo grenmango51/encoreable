@@ -5,7 +5,7 @@
  * anything the older log does not tell.
  */
 import { createRequire } from 'module';
-import { HANDED_ON, dancedAlong, inTodaysWords } from './protocol.mjs';
+import { CALLED_BACK as INTERCEPTED, HANDED_ON, dancedAlong, inTodaysWords } from './protocol.mjs';
 
 const { Battle, Dex, Pokemon, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
@@ -550,7 +550,7 @@ function waited(lines) {
     }
     // An entry item can precede the next evolution. The new
     // details and the evolution announcement are a single action.
-    if (held.length && (over(lines[i]) || entered && lines[i].startsWith('|detailschange|') &&
+    if (held.length && (over(lines[i]) || INTERCEPTED.test(lines[i]) || entered && lines[i].startsWith('|detailschange|') &&
         /^\|-(?:mega|burst)\|/.test(lines[i + 1]))) {
       const mover = /^\|(?:move|cant)\|([^|]*)/.exec(lines[i])?.[1];
       const at = mover ? beforeMoving(out, out.length, mover) : beforeLeaving(out, out.length, lines[i]);
