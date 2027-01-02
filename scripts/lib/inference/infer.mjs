@@ -3822,15 +3822,6 @@ async function inferClosed(options) {
   };
   // Everything is read on this play, and with the item it holds as one that is possible: one that takes part in the
   // hits leaves the more open. So where the battle plays with the item most at hand that does the least, it is that one.
-  for (const { s, i } of playback.playedWith && playback.built.report.complete ? fielded : []) {
-    const set = currentSets[s][i], [plain] = set.boxes?.item === 'assumed' ? rank(set, 'item', available(s, i, 'item', currentSets)) : [];
-    if (plain === undefined || toID(plain) === toID(set.item)) continue;
-    const own = await playback.playedWith(`p${s + 1}`, i, { item: plain, ability: set.ability }, { ...CLASS_PLAY, maxTrials: 2 }, sets => rareIn(sets) <= rareIn(currentSets));
-    count(`closed rebuilds ${own ? 'moved to' : 'without'} a plainer item`);
-    if (!own) continue;
-    playback = { ...playback, ...own };
-    currentSets = cloneTeamsWithBoxes(own.sets);
-  }
   const beyond = new Set();
   const candidatesFor = (s, i, field, teams = currentSets) => available(s, i, field, teams, beyond.size
     ? value => beyond.has(`${s}:${i}:${field}`) || beyond.has(`${s}:${i}:${field}:${toID(value)}`) : null);
