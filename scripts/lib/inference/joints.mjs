@@ -122,19 +122,30 @@ export function linksAllow(index, spreads) {
     const atk = spreads.get(j.attacker);
     if (!def || !atk) continue;
     const key = keyOf(def.hp, def.def, def.spd);
-    const row = j.byKey.get(key);
-    if (!row) continue;
-    if (!bit(row, atk[j.stat])) return false;
-    if (j.minimumTotals?.some(([other, totals]) => atk[j.stat] + atk[other] < (totals.get(key) || 0))) return false;
-    if (j.pairRows?.some(({ a, b, byKey }) => {
-      const pairs = byKey.get(key);
-      return pairs && !bit(pairs, atk[b], 2 * atk[a]);
-    })) return false;
-    if (j.crossRows?.some(({ target, other, otherOnDefender, byKey }) => {
-      const cross = byKey.get(key);
-      const x = other < 0 ? 0 : (otherOnDefender ? def : atk)[fields[other]];
-      return cross && !crossAllows(cross, atk[j.stat], x, def[fields[target]]);
-    })) return false;
+    if (!rowAllows(j, key, atk, def)) return false;
+  }
+  return true;
+}
+
+// The same test applies to a whole pair of spreads and to a projected
+// attack beside a receiver group. A missing unary row leaves all fields free.
+function rowAllows(j, key, atk, def) {
+  const row = j.byKey.get(key);
+  if (!row) return true;
+  const v = atk[j.stat];
+  if (!bit(row, v)) return false;
+  if (j.minimumTotals) for (const [other, totals] of j.minimumTotals) {
+    if (v + atk[other] < (totals.get(key) || 0)) return false;
+  }
+  if (j.pairRows) for (const { a, b, byKey } of j.pairRows) {
+    const pairs = byKey.get(key);
+    if (pairs && !bit(pairs, atk[b], 2 * atk[a])) return false;
+  }
+  if (j.crossRows) for (const { target, other, otherOnDefender, byKey } of j.crossRows) {
+    const cross = byKey.get(key);
+    if (!cross) continue;
+    const x = other < 0 ? 0 : (otherOnDefender ? def : atk)[fields[other]];
+    if (!crossAllows(cross, v, x, def[fields[target]])) return false;
   }
   return true;
 }
@@ -2914,11 +2925,11 @@ function maskSig(a) {
  *
  * Instead of enumerating (key_class × flat_class) per Pokémon, factors each
  * Pokémon into:
- *   - its compact key groups G_p (<= 35,937, bitset-packed into Uint32Arrays),
+ *   - its compact key groups G_p, split on any defender values read by a cross row,
  *   - its interface tuples U_p over ONLY the stats read by outgoing links,
  *     incoming cross rows, or Speed orders,
  *   - external equivalence classes C_p merging tuples with identical outgoing
- *     masks, cross signatures, and Speed behavior.
+ *     masks and Speed behavior.
  *
  * Uses bitset generalized arc consistency, MRV search with witness sweeping,
  * and union-mask closure. A key, interface value, or (key, flat) pair is
@@ -3036,6 +3047,108 @@ export function projectTeamConsistency(knowledge, joints, orders = [], options =
   if (totalCuts) count('team consistency cuts', totalCuts);
   if (cappedAny) count('team consistency capped');
   return moved;
+}
+
+// Specialize a local spread just once to the fields the team reads.
+// Attack and Special Attack form the row number in FLAT order, omitting
+// unread stats. If Speed is read it is always the last base-SPAN digit.
+function teamInterface(flat) {
+  const speed = flat.includes(2);
+  const aStep = !flat.includes(0) ? 0 : flat.includes(1) ? SPAN : 1;
+  const bStep = flat.includes(1) ? 1 : 0;
+  const rows = SPAN ** (flat.length - Number(speed));
+  const empty = () => speed ? new Uint32Array(rows * 2) : new Uint8Array(rows);
+  const include = (mask, base, lo, hi) => {
+    if (!speed) mask[base] = 1;
+    else {
+      mask[2 * base] |= lo;
+      mask[2 * base + 1] |= hi;
+    }
+  };
+  const has = (mask, code) => speed ? bit(mask, code % SPAN, 2 * Math.floor(code / SPAN)) : mask[code];
+  function* codes(mask) {
+    for (let base = 0; base < rows; base++) {
+      if (speed) {
+        for (const v of wordValues(mask[2 * base], mask[2 * base + 1])) yield base * SPAN + v;
+      } else if (mask[base]) yield base;
+    }
+  }
+  const decode = code => flat.map((_, i) => Math.floor(code / SPAN ** (flat.length - i - 1)) % SPAN);
+  const visit = (node, local, accept) => {
+    const fit = flatChoices(local, openRow, node.domains);
+    // Each scan is one local table (at most SPAN squared pairs). Its
+    // caller charges setup or projection work, independent of pair search.
+    const work = { flatPairs: 0, maxFlatPairs: SPAN * SPAN };
+    const complete = visitFlat(node, fit, fit.speedLo, fit.speedHi, work,
+      (a, b, lo, hi) => accept(a, b, lo, hi, a * aStep + b * bStep));
+    if (!complete) throw new Error('one local table visited more than SPAN squared pairs');
+    return 1 + fit.atks.length * fit.spas.length * (speed ? SPAN : 1);
+  };
+  return { speed, size: SPAN ** flat.length, empty, include, has, codes, decode, visit };
+}
+
+// Some hits read a defender's flat stat as well as its bulk. A change
+// of class can change this stat while leaving the very same bulk groups
+// alive. Include those reads in the group a hit points to, so ordinary
+// propagation in both directions and witness sweeps use one relation.
+// Split only on values a surviving tuple actually has. Retain the parent
+// for projection back onto the concrete keys.
+function splitRecipients(node, setupWork) {
+  const links = node.incoming.flatMap(e => e.links).filter(j => j.crossRows?.length);
+  if (!links.length || !node.tuples.length) return true;
+  const rowCount = links.reduce((sum, j) => sum + j.crossRows.length, 0);
+  if ((setupWork.left -= node.nG * (1 + rowCount)) < 0) return false;
+  const splits = node.groups.map(g => {
+    const read = new Set();
+    for (const j of links) {
+      if (!j.byKey.has(g.rep)) continue;
+      for (const row of j.crossRows) {
+        if (!row.byKey.has(g.rep)) continue;
+        if (row.target < 3) read.add(fields[row.target]);
+        if (row.otherOnDefender && row.other >= 0 && row.other < 3) read.add(fields[row.other]);
+      }
+    }
+    return { fields: [...read], byValue: new Map() };
+  });
+  const groups = [];
+  // Count before allocating. Revisit the old masks to fill the new ones
+  // instead of holding a list of all the (tuple, group) pairs in memory.
+  if ((setupWork.left -= 2 * node.tuples.length * node.Wg) < 0) return false;
+  const visit = (u, mask) => {
+    for (let w = 0; w < u.ownMask.length; w++) {
+      for (let bits = u.ownMask[w]; bits; bits &= bits - 1) {
+        const parent = w * 32 + 31 - Math.clz32(bits & -bits);
+        const split = splits[parent];
+        let value = 0;
+        for (const s of split.fields) value = value * SPAN + u.statVals[s];
+        let id = split.byValue.get(value);
+        if (mask) {
+          mask[id >>> 5] |= 1 << (id & 31);
+          continue;
+        }
+        if ((setupWork.left -= 2 * (1 + split.fields.length)) < 0) return false;
+        if (id !== undefined) continue;
+        id = groups.length;
+        if (id >= KEYS || ((id + 32) >>> 5) * node.tuples.length > MAX_TEAM_TUPLE_WORDS) return false;
+        split.byValue.set(value, id);
+        groups.push({ ...node.groups[parent], id, parent, sv: u.statVals });
+      }
+    }
+    return true;
+  };
+  for (const u of node.tuples) if (!visit(u, null)) return false;
+  const width = (groups.length + 31) >>> 5;
+  if ((setupWork.left -= width * node.tuples.length) < 0) return false;
+  for (const u of node.tuples) {
+    const mask = new Uint32Array(width);
+    visit(u, mask);
+    u.ownMask = mask;
+  }
+  node.parents = node.groups;
+  node.groups = groups;
+  node.nG = groups.length;
+  node.Wg = width;
+  return true;
 }
 
 function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts) {
@@ -3187,162 +3300,65 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
 
   // 3. Build raw interface tuples U_i and their OwnMask bitsets over G_i.
   for (const node of nodes) {
-    const { kn, locals, groups, nG, Wg, ifKeyIdx, ifFlatIdx, pairWords, ownSelf } = node;
-    const spent = !!kn.spent;
-    const [pAB, pAC, pBC] = pairWords;
-
-    // For each local profile, compute legal flat-interface projections (and spread weights if measuring).
-    const nf = ifFlatIdx.length;
-    const fStride1 = nf === 3 ? SPAN : 1;
-    const fStride0 = nf === 3 ? SPAN * SPAN : nf === 2 ? SPAN : 1;
-    const fTotal = nf === 0 ? 1 : nf === 1 ? SPAN : nf === 2 ? SPAN * SPAN : SPAN * SPAN * SPAN;
-    const localCan = new Array(locals.length);
-    const localCount = opts.measure ? new Array(locals.length) : null;
-    const flatAlive = FLAT.map(s => aliveOf(kn.dom[s]));
-    const flatPos = [ifFlatIdx.indexOf(0), ifFlatIdx.indexOf(1), ifFlatIdx.indexOf(2)];
-
+    const { locals, groups, Wg, ifKeyIdx, ifFlatIdx, ownSelf } = node;
+    // The interface contains only the stats other Pokemon can distinguish.
+    // Keep an entry per projected pair of attacks, with all possible Speeds
+    // in two words if visible. The same index expands survivors at the end.
+    const index = node.interface = teamInterface(ifFlatIdx);
+    const localCan = node.localCan = [];
+    if (opts.measure) node.localCount = [];
     for (const local of locals) {
-      if ((setupWork.left -= 100) < 0) {
-        return capComponent('setup work');
-      }
-      const can = new Uint8Array(fTotal);
-      const cnt = opts.measure ? new Uint32Array(fTotal) : null;
-      const atks = wordValues(local.words[0], local.words[1]);
-      const spas = wordValues(local.words[2], local.words[3]);
-      const speLo = local.words[4];
-      const speHi = local.words[5];
-      const lk = local.keyed;
-      const lAB = lk?.[0] || null;
-      const lAC = lk?.[1] || null;
-      const lBC = lk?.[2] || null;
-      const room = local.room;
-      // Fast path when no flat interface stats and not measuring: check existence only.
-      let foundAny = false;
-      for (let ai = 0; ai < atks.length; ai++) {
-        const a = atks[ai];
-        if (a > room) break;
-        const aLo = speLo & (pAC ? pAC[a][0] : -1) & (lAC ? lAC[2 * a] : -1);
-        const aHi = speHi & (pAC ? pAC[a][1] : 1) & (lAC ? lAC[2 * a + 1] : 1);
-        if (!(aLo | aHi)) continue;
-        const pABa = pAB ? pAB[a] : null;
-        for (let si = 0; si < spas.length; si++) {
-          const b = spas[si];
-          const ab = a + b;
-          if (ab > room) break;
-          if ((pABa && !bit(pABa, b)) || (lAB && !bit(lAB, b, 2 * a))) continue;
-          const left = room - ab;
-          const minC = spent ? left : 0;
-          if (minC >= SPAN || left < minC) continue;
-          const cLo = minC >= 32 ? 0 : aLo & (pBC ? pBC[b][0] : -1) & (lBC ? lBC[2 * b] : -1)
-            & (-1 << minC) & (left >= 31 ? -1 : (1 << (left + 1)) - 1);
-          const cHi = left < 32 ? 0 : aHi & (pBC ? pBC[b][1] : 1) & (lBC ? lBC[2 * b + 1] : 1);
-          if (!(cLo | cHi)) continue;
-          if (nf === 0) {
-            if (!opts.measure) { can[0] = 1; foundAny = true; break; }
-            can[0] = 1;
-            cnt[0] += popcount32(cLo) + (cHi & 1);
-            continue;
-          }
-          if (flatPos[2] < 0) {
-            // spe is not an interface stat
-            const w = popcount32(cLo) + (cHi & 1);
-            const idx = (flatPos[0] === 0 ? a * fStride0 : flatPos[0] === 1 ? a * fStride1 : 0)
-              + (flatPos[1] === 0 ? b * fStride0 : flatPos[1] === 1 ? b * fStride1 : 0);
-            can[idx] = 1;
-            if (cnt) cnt[idx] += w;
-          } else {
-            const baseIdx = (flatPos[0] === 0 ? a * fStride0 : flatPos[0] === 1 ? a * fStride1 : 0)
-              + (flatPos[1] === 0 ? b * fStride0 : flatPos[1] === 1 ? b * fStride1 : 0);
-            let lo = cLo >>> 0;
-            while (lo) {
-              const lsb = lo & -lo;
-              const c = 31 - Math.clz32(lsb);
-              const idx = baseIdx + c; // spe is always last in ifFlatIdx
-              can[idx] = 1;
-              if (cnt) cnt[idx]++;
-              lo ^= lsb;
-            }
-            if (cHi & 1) {
-              const idx = baseIdx + 32;
-              can[idx] = 1;
-              if (cnt) cnt[idx]++;
-            }
-          }
+      if ((setupWork.left -= 100) < 0) return capComponent('setup work');
+      const can = index.empty();
+      const counts = opts.measure ? new Uint32Array(index.size) : null;
+      index.visit(node, local, (a, b, lo, hi, base) => {
+        index.include(can, base, lo, hi);
+        if (counts) {
+          if (!index.speed) counts[base] += popcount32(lo) + hi;
+          else for (const speed of wordValues(lo, hi)) counts[base * SPAN + speed]++;
         }
-        if (foundAny) break;
-      }
-      localCan[local.id] = can;
-      if (cnt) localCount[local.id] = cnt;
+        return !ifFlatIdx.length && !counts;
+      });
+      localCan.push(can);
+      if (counts) node.localCount.push(counts);
     }
-    node.localCan = localCan;
-    node.localCount = localCount;
 
-    // Group G_i by their I_key values.
+    // Only form tuples that some key with these exact external key
+    // dimensions admits. Independent domain products can hit the storage
+    // cap even before trying a single combination against the team.
     const groupsByKeyVals = new Map();
     for (const g of groups) {
       const kv = ifKeyIdx.map(ki => keyFields[ki][g.rep]);
       const sig = kv.join(',');
       let entry = groupsByKeyVals.get(sig);
-      if (!entry) groupsByKeyVals.set(sig, entry = { kv, groups: [] });
+      if (!entry) {
+        entry = { kv, groups: [], can: index.empty(), cost: Wg, seen: new Set() };
+        groupsByKeyVals.set(sig, entry);
+      }
       entry.groups.push(g);
-    }
-
-    // Enumerate alive flat interface tuples.
-    const aliveFlatTuples = [];
-    if (nf === 0) {
-      aliveFlatTuples.push({ vals: [], fIdx: 0 });
-    } else if (nf === 1) {
-      for (const v0 of flatAlive[ifFlatIdx[0]]) aliveFlatTuples.push({ vals: [v0], fIdx: v0 });
-    } else if (nf === 2) {
-      const i0 = ifFlatIdx[0];
-      const i1 = ifFlatIdx[1];
-      const pairIdx = i0 + i1 - 1;
-      const gp = pairWords[pairIdx];
-      for (const v0 of flatAlive[i0]) {
-        const row = gp ? gp[v0] : null;
-        for (const v1 of flatAlive[i1]) {
-          if (v0 + v1 > BUDGET) break;
-          if (row && !bit(row, v1)) continue;
-          aliveFlatTuples.push({ vals: [v0, v1], fIdx: v0 * SPAN + v1 });
-        }
-      }
-    } else {
-      for (const v0 of flatAlive[0]) {
-        const r01 = pAB ? pAB[v0] : null;
-        const r02 = pAC ? pAC[v0] : null;
-        for (const v1 of flatAlive[1]) {
-          if (v0 + v1 > BUDGET) break;
-          if (r01 && !bit(r01, v1)) continue;
-          const r12 = pBC ? pBC[v1] : null;
-          for (const v2 of flatAlive[2]) {
-            if (v0 + v1 + v2 > BUDGET) break;
-            if ((r02 && !bit(r02, v2)) || (r12 && !bit(r12, v2))) continue;
-            aliveFlatTuples.push({ vals: [v0, v1, v2], fIdx: (v0 * SPAN + v1) * SPAN + v2 });
-          }
-        }
+      entry.cost += g.localIds.length + ownSelf.length;
+      for (const id of g.localIds) {
+        if (entry.seen.has(id)) continue;
+        entry.seen.add(id);
+        if ((setupWork.left -= entry.can.length) < 0) return capComponent('setup work');
+        maskOrInto(entry.can, localCan[id]);
       }
     }
-
-    const tupleCount = groupsByKeyVals.size * aliveFlatTuples.length;
-    if (tupleCount > opts.maxTuples && (tupleCount > MAX_TEAM_TUPLES_HELD || tupleCount * Wg > MAX_TEAM_TUPLE_WORDS)) {
-      return capComponent('tuples');
+    let tupleCount = 0;
+    for (const { can, cost } of groupsByKeyVals.values()) {
+      const size = maskPopcount(can);
+      tupleCount += size;
+      if (tupleCount > opts.maxTuples && (tupleCount > MAX_TEAM_TUPLES_HELD || tupleCount * Wg > MAX_TEAM_TUPLE_WORDS)) {
+        return capComponent('tuples');
+      }
+      if ((setupWork.left -= cost * size) < 0) return capComponent('setup work');
     }
-    // Tuples the setup budget cannot build are not begun.
-    let setupCost = 0;
-    for (const { groups: gList } of groupsByKeyVals.values()) {
-      setupCost += Wg * aliveFlatTuples.length;
-      for (const g of gList) setupCost += (g.localIds.length + ownSelf.length) * aliveFlatTuples.length;
-    }
-    if (setupCost > setupWork.left) return capComponent('setup work');
 
     const tuples = [];
     const selfView = ownSelf.length ? new Map() : null;
-    for (const [kvSig, { kv, groups: gList }] of groupsByKeyVals) {
-      // A tuple allocates its mask and asks each group's local profiles.
-      let tupleCost = Wg;
-      for (const g of gList) tupleCost += g.localIds.length + ownSelf.length;
-      for (const { vals: fv, fIdx } of aliveFlatTuples) {
-        if ((setupWork.left -= tupleCost) < 0) return capComponent('setup work');
+    for (const [kvSig, { kv, groups: gList, can }] of groupsByKeyVals) {
+      for (const fIdx of index.codes(can)) {
+        const fv = index.decode(fIdx);
         const ownMask = new Uint32Array(Wg);
         let any = false;
         const statVals = { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 };
@@ -3353,7 +3369,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
           let ok = false;
           const lids = g.localIds;
           for (let li = 0; li < lids.length; li++) {
-            if (localCan[lids[li]][fIdx]) { ok = true; break; }
+            if (index.has(localCan[lids[li]], fIdx)) { ok = true; break; }
           }
           if (!ok) continue;
           if (ownSelf.length) {
@@ -3372,7 +3388,8 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
       }
     }
     node.tuples = tuples;
-    node.bucketKvSig = groups.map(g => ifKeyIdx.map(ki => keyFields[ki][g.rep]).join(','));
+    if (!splitRecipients(node, setupWork)) return capComponent('recipient groups');
+    node.bucketKvSig = node.groups.map(g => ifKeyIdx.map(ki => keyFields[ki][g.rep]).join(','));
     if (!tuples.length) return { cuts: 0, moved: new Set(), capped: false, report };
   }
 
@@ -3381,8 +3398,11 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
   for (const rawEdge of compEdges) {
     const aNode = nodes[idxOf.get(rawEdge.attacker)];
     const bNode = nodes[idxOf.get(rawEdge.defender)];
-    const crossLinks = rawEdge.links.filter(j => j.crossRows?.length);
-    const hasCross = crossLinks.length > 0;
+    const crossFields = new Set();
+    for (const j of rawEdge.links) for (const row of j.crossRows || []) {
+      crossFields.add(fields[row.target]);
+      if (row.otherOnDefender && row.other >= 0) crossFields.add(fields[row.other]);
+    }
     const Wb = bNode.Wg;
     const bGroups = bNode.groups;
 
@@ -3391,6 +3411,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
       j.stat,
       ...(j.minimumTotals || []).map(([other]) => other),
       ...(j.pairRows || []).flatMap(({ a, b }) => [a, b]),
+      ...(j.crossRows || []).filter(r => r.other >= 0 && !r.otherOnDefender).map(r => fields[r.other]),
     ]))];
     // Group bGroups by their row tuple for this edge so we evaluate each unique row profile once!
     const eObjIds = new WeakMap();
@@ -3413,14 +3434,17 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
         if (!row) continue;
         for (const [, totals] of j.minimumTotals || []) rSig += `,${totals.get(k) || 0}`;
         for (const { byKey } of j.pairRows || []) rSig += `,${eOid(byKey.get(k))}`;
+        for (const { byKey } of j.crossRows || []) rSig += `,${eOid(byKey.get(k))}`;
       }
+      const sv = bGroups[gi].sv;
+      if (sv) for (const field of crossFields) rSig += '|' + sv[field];
       let prof = bRowProfiles.get(rSig);
-      if (!prof) bRowProfiles.set(rSig, prof = { rep: k, groups: [] });
+      if (!prof) bRowProfiles.set(rSig, prof = { rep: k, groups: [], sv });
       prof.groups.push(gi);
     }
     const bProfs = [...bRowProfiles.values()];
 
-    // Charge the same profile visits before constructing the masks.
+    // Include the cross-row work in setup before constructing the masks.
     // A component that cannot finish this edge keeps every possibility,
     // even if the last few projections are the ones over budget.
     const projection = sv => {
@@ -3428,13 +3452,14 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
       for (const field of edgeAFields) key = key * SPAN + sv[field];
       return key;
     };
-    const prepay = aNode.tuples.length * bProfs.length > setupWork.left;
+    const visits = bProfs.length * (1 + rawEdge.links.reduce((n, j) => n + (j.crossRows?.length || 0), 0));
+    const prepay = aNode.tuples.length * visits > setupWork.left;
     if (prepay) {
       const seen = new Set();
       for (const { statVals } of aNode.tuples) {
         const key = projection(statVals);
         if (seen.has(key)) continue;
-        if ((setupWork.left -= bProfs.length) < 0) return capComponent('edge work');
+        if ((setupWork.left -= visits) < 0) return capComponent('edge work');
         seen.add(key);
       }
     }
@@ -3454,7 +3479,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
       const pSig = projection(sv);
       let uid = projCache.get(pSig);
       if (uid === undefined) {
-        if (!prepay && (setupWork.left -= bProfs.length) < 0) {
+        if (!prepay && (setupWork.left -= visits) < 0) {
           return capComponent('edge work');
         }
         const mask = new Uint32Array(Wb);
@@ -3463,22 +3488,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
           const k = prof.rep;
           let ok = true;
           for (let li = 0; li < rawEdge.links.length && ok; li++) {
-            const j = rawEdge.links[li];
-            const row = j.byKey.get(k);
-            if (!row) continue;
-            const v = sv[j.stat];
-            if (!bit(row, v)) { ok = false; break; }
-            if (j.minimumTotals) {
-              for (const [other, totals] of j.minimumTotals) {
-                if (v + sv[other] < (totals.get(k) || 0)) { ok = false; break; }
-              }
-            }
-            if (ok && j.pairRows) {
-              for (const { a, b, byKey } of j.pairRows) {
-                const pairs = byKey.get(k);
-                if (pairs && !bit(pairs, sv[b], 2 * sv[a])) { ok = false; break; }
-              }
-            }
+            ok = rowAllows(rawEdge.links[li], k, sv, prof.sv);
           }
           if (!ok) continue;
           if (prof.mask) maskOrInto(mask, prof.mask);
@@ -3496,54 +3506,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
       maskOfU[ui] = uid;
     }
 
-    // For cross links, assign compact aCrossId / bCrossId signatures.
-    let aCrossOfU = null;
-    let bCrossOfU = null;
-    let aCrossVals = null;
-    let bCrossVals = null;
-    if (hasCross) {
-      const aFields = [...new Set(crossLinks.flatMap(j => [
-        j.stat, ...(j.crossRows || []).filter(r => r.other >= 0 && !r.otherOnDefender).map(r => fields[r.other]),
-      ]))];
-      const bFields = [...new Set(crossLinks.flatMap(j => (j.crossRows || []).flatMap(r => [
-        fields[r.target], ...(r.other >= 0 && r.otherOnDefender ? [fields[r.other]] : []),
-      ])))];
-      const aMap = new Map();
-      aCrossVals = [];
-      aCrossOfU = new Int32Array(aNode.tuples.length);
-      for (let ui = 0; ui < aNode.tuples.length; ui++) {
-        const sv = aNode.tuples[ui].statVals;
-        const sig = aFields.map(f => sv[f]).join(',');
-        let cid = aMap.get(sig);
-        if (cid === undefined) {
-          cid = aCrossVals.length;
-          aCrossVals.push(sv);
-          aMap.set(sig, cid);
-        }
-        aCrossOfU[ui] = cid;
-      }
-      const bMap = new Map();
-      bCrossVals = [];
-      bCrossOfU = new Int32Array(bNode.tuples.length);
-      for (let ui = 0; ui < bNode.tuples.length; ui++) {
-        const sv = bNode.tuples[ui].statVals;
-        const sig = bFields.map(f => sv[f]).join(',');
-        let cid = bMap.get(sig);
-        if (cid === undefined) {
-          cid = bCrossVals.length;
-          bCrossVals.push(sv);
-          bMap.set(sig, cid);
-        }
-        bCrossOfU[ui] = cid;
-      }
-    }
-
-    const edge = {
-      id: edges.length, a: aNode.i, b: bNode.i, links: rawEdge.links,
-      masks, maskOfU, hasCross, crossLinks, aCrossOfU, bCrossOfU, aCrossVals, bCrossVals,
-      crossCache: hasCross ? new Map() : null,
-      crossRowCount: crossLinks.reduce((sum, j) => sum + j.crossRows.length, 0),
-    };
+    const edge = { id: edges.length, a: aNode.i, b: bNode.i, masks, maskOfU };
     edges.push(edge);
   }
 
@@ -3603,13 +3566,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
       const u = node.tuples[ui];
       const sc = speIdx >= 0 && node.speedNbrs.length ? speClassOfVal[u.statVals.spe] : 0;
       let sig = `${sc}`;
-      for (const e of node.outEdges) {
-        sig += `|${e.maskOfU[ui]}`;
-        if (e.hasCross) sig += `:${e.aCrossOfU[ui]}`;
-      }
-      for (const e of node.inEdges) {
-        if (e.hasCross) sig += `|B${e.bCrossOfU[ui]}`;
-      }
+      for (const e of node.outEdges) sig += `|${e.maskOfU[ui]}`;
       let cls = classMap.get(sig);
       if (!cls) {
         if (classes.length >= opts.maxClasses
@@ -3620,8 +3577,6 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
           id: classes.length,
           speClass: sc,
           outUids: node.outEdges.map(e => e.maskOfU[ui]),
-          outACross: node.outEdges.map(e => (e.hasCross ? e.aCrossOfU[ui] : -1)),
-          inBCross: node.inEdges.map(e => (e.hasCross ? e.bCrossOfU[ui] : -1)),
           tuples: [],
           ownMask: new Uint32Array(node.Wg),
         };
@@ -3639,9 +3594,8 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
     for (const e of node.outEdges) indexCost += e.masks.length * node.Wc;
     if ((setupWork.left -= indexCost) < 0) return capComponent('classes');
 
-    // Precompute reverse class bitsets per outgoing uid, per cross id, and per speed class.
+    // Precompute reverse class bitsets per outgoing uid and per speed class.
     node.outEdges.forEach((e, ei) => {
-      if (e.hasCross) return;
       const arr = Array.from({ length: e.masks.length }, () => new Uint32Array(node.Wc));
       for (const cls of classes) arr[cls.outUids[ei]][cls.id >>> 5] |= 1 << (cls.id & 31);
       e.toGroups = maskProjection(arr, e.masks);
@@ -3693,40 +3647,6 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
     node.fromSpeeds = node.speedNbrs.map(({ other }, si) =>
       maskProjection(nodes[other].classOfSpe, node.speedCompat[si]));
   }
-
-  // Lazy cross mask builder: edgeMask(e, cA, cB) -> Uint32Array(Wb), or null when building it
-  // would overrun `budget`: a mask not yet in the cache is charged before it is built.
-  const crossMaskFor = (e, outUid, aCrossId, bCrossId, budget) => {
-    const key = `${outUid}|${aCrossId}|${bCrossId}`;
-    let mask = e.crossCache.get(key);
-    if (mask) return mask;
-    const base = e.masks[outUid];
-    const bNode = nodes[e.b];
-    const bGroups = bNode.groups;
-    const aSv = e.aCrossVals[aCrossId];
-    const bSv = e.bCrossVals[bCrossId];
-    // Built once per key and cached, but never free: charged to the budget at work first.
-    if ((budget.left -= bGroups.length * (1 + e.crossRowCount)) < 0) return null;
-    mask = base.slice();
-    for (let gi = 0; gi < bGroups.length; gi++) {
-      if (!(mask[gi >>> 5] & (1 << (gi & 31)))) continue;
-      const k = bGroups[gi].rep;
-      let ok = true;
-      for (let li = 0; li < e.crossLinks.length && ok; li++) {
-        const j = e.crossLinks[li];
-        if (!j.byKey.has(k)) continue;
-        for (const { target, other, otherOnDefender, byKey } of j.crossRows) {
-          const cross = byKey.get(k);
-          if (!cross) continue;
-          const x = other < 0 ? 0 : (otherOnDefender ? bSv : aSv)[fields[other]];
-          if (!crossAllows(cross, aSv[j.stat], x, bSv[fields[target]])) { ok = false; break; }
-        }
-      }
-      if (!ok) mask[gi >>> 5] &= ~(1 << (gi & 31));
-    }
-    e.crossCache.set(key, mask);
-    return mask;
-  };
 
   // Scratch buffers for propagation.
   const tmpG = nodes.map(n => new Uint32Array(n.Wg));
@@ -3780,38 +3700,8 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
           for (let ei = 0; ei < node.outEdges.length; ei++) {
             const e = node.outEdges[ei];
             const bNode = nodes[e.b];
-            let bRes;
-            if (!e.hasCross) {
-              if ((budget.left -= bNode.Wg) < 0) return null;
-              bRes = maskAndInto(liveG[e.b], e.masks[cls.outUids[ei]]);
-            } else {
-              const bTmp = tmpG[e.b];
-              bTmp.fill(0);
-              const bC = liveC[e.b];
-              const bEdgeIdx = bNode.inEdges.indexOf(e);
-              const outUid = cls.outUids[ei];
-              const aCid = cls.outACross[ei];
-              const ownByBCid = new Map();
-              for (let w = 0; w < bC.length; w++) {
-                let word = bC[w];
-                while (word) {
-                  const lsb = word & -word;
-                  const cb = (w << 5) + (31 - Math.clz32(lsb));
-                  const bCid = bNode.classes[cb].inBCross[bEdgeIdx];
-                  let om = ownByBCid.get(bCid);
-                  if (!om) ownByBCid.set(bCid, om = new Uint32Array(bNode.Wg));
-                  maskOrInto(om, bNode.classes[cb].ownMask);
-                  word ^= lsb;
-                }
-              }
-              for (const [bCid, om] of ownByBCid) {
-                const cm = crossMaskFor(e, outUid, aCid, bCid, budget);
-                if (!cm) return null;
-                for (let gw = 0; gw < bTmp.length; gw++) bTmp[gw] |= cm[gw] & om[gw];
-              }
-              if ((budget.left -= (ownByBCid.size + 1) * bNode.Wg) < 0) return null;
-              bRes = maskAndInto(liveG[e.b], bTmp);
-            }
+            if ((budget.left -= bNode.Wg) < 0) return null;
+            const bRes = maskAndInto(liveG[e.b], e.masks[cls.outUids[ei]]);
             if (bRes < 0) return false;
             if (bRes > 0) { if (!qG[e.b] && !qC[e.b]) queue.push(e.b); qG[e.b] = 1; }
           }
@@ -3840,50 +3730,8 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
             const e = node.outEdges[ei];
             const bNode = nodes[e.b];
             const bTmp = tmpG[e.b];
-            if (!e.hasCross) {
-              if ((budget.left -= e.masks.length * bNode.Wg) < 0) return null;
-              e.toGroups(cMask, bTmp);
-            } else {
-              bTmp.fill(0);
-              // Refine over active (outUid, aCid) × bCid pairs for cross edge.
-              const bC = liveC[e.b];
-              const bEdgeIdx = bNode.inEdges.indexOf(e);
-              const ownByBCid = new Map();
-              for (let w = 0; w < bC.length; w++) {
-                let word = bC[w];
-                while (word) {
-                  const lsb = word & -word;
-                  const cb = (w << 5) + (31 - Math.clz32(lsb));
-                  const bCid = bNode.classes[cb].inBCross[bEdgeIdx];
-                  let om = ownByBCid.get(bCid);
-                  if (!om) ownByBCid.set(bCid, om = new Uint32Array(bNode.Wg));
-                  maskOrInto(om, bNode.classes[cb].ownMask);
-                  word ^= lsb;
-                }
-              }
-              const seenA = new Set();
-              for (let w = 0; w < cMask.length; w++) {
-                let word = cMask[w];
-                while (word) {
-                  const lsb = word & -word;
-                  const ca = (w << 5) + (31 - Math.clz32(lsb));
-                  const clsA = node.classes[ca];
-                  const outUid = clsA.outUids[ei];
-                  const aCid = clsA.outACross[ei];
-                  const aKey = `${outUid}|${aCid}`;
-                  if (!seenA.has(aKey)) {
-                    seenA.add(aKey);
-                    for (const [bCid, om] of ownByBCid) {
-                      const cm = crossMaskFor(e, outUid, aCid, bCid, budget);
-                      if (!cm) return null;
-                      for (let gw = 0; gw < bTmp.length; gw++) bTmp[gw] |= cm[gw] & om[gw];
-                    }
-                  }
-                  word ^= lsb;
-                }
-              }
-              if ((budget.left -= (seenA.size * ownByBCid.size + 1) * bNode.Wg) < 0) return null;
-            }
+            if ((budget.left -= e.masks.length * bNode.Wg) < 0) return null;
+            e.toGroups(cMask, bTmp);
             const bRes = maskAndInto(liveG[e.b], bTmp);
             if (bRes < 0) return false;
             if (bRes > 0) { if (!qG[e.b] && !qC[e.b]) queue.push(e.b); qG[e.b] = 1; }
@@ -3921,47 +3769,9 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
         for (let ei = 0; ei < node.inEdges.length; ei++) {
           const e = node.inEdges[ei];
           const aNode = nodes[e.a];
-          const aEdgeIdx = aNode.outEdges.indexOf(e);
           const aTmp = tmpC[e.a];
-          if (!e.hasCross) {
-            if ((budget.left -= e.masks.length * node.Wg) < 0) return null;
-            e.toClasses(gMask, aTmp);
-          } else {
-            aTmp.fill(0);
-            const aC = liveC[e.a];
-            const bActive = [];
-            for (let w = 0; w < cMask.length; w++) {
-              let word = cMask[w];
-              while (word) {
-                const lsb = word & -word;
-                bActive.push((w << 5) + (31 - Math.clz32(lsb)));
-                word ^= lsb;
-              }
-            }
-            for (let w = 0; w < aC.length; w++) {
-              let word = aC[w];
-              while (word) {
-                const lsb = word & -word;
-                const ca = (w << 5) + (31 - Math.clz32(lsb));
-                const clsA = aNode.classes[ca];
-                const outUid = clsA.outUids[aEdgeIdx];
-                const aCid = clsA.outACross[aEdgeIdx];
-                let ok = false;
-                for (let bi = 0; bi < bActive.length && !ok; bi++) {
-                  const cb = bActive[bi];
-                  const clsB = node.classes[cb];
-                  const cm = crossMaskFor(e, outUid, aCid, clsB.inBCross[ei], budget);
-                  if (!cm) return null;
-                  for (let gw = 0; gw < gMask.length; gw++) {
-                    if (cm[gw] & gMask[gw] & clsB.ownMask[gw]) { ok = true; break; }
-                  }
-                }
-                if (ok) aTmp[w] |= lsb;
-                word ^= lsb;
-              }
-            }
-            if ((budget.left -= (bActive.length + 1) * node.Wg) < 0) return null;
-          }
+          if ((budget.left -= e.masks.length * node.Wg) < 0) return null;
+          e.toClasses(gMask, aTmp);
           const aRes = maskAndInto(liveC[e.a], aTmp);
           if (aRes < 0) return false;
           if (aRes > 0) { if (!qC[e.a] && !qG[e.a]) queue.push(e.a); qC[e.a] = 1; }
@@ -3996,27 +3806,16 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
   }
   if (initRes === false) return { cuts: 0, moved: new Set(), capped: false, report };
 
-  // Sweep a valid witness W = [c_0, ..., c_{m-1}] across ALL nodes, proving every
-  // single-node variation compatible with all other nodes' fixed classes in W!
-  // Its work is charged to the solver's total, so a witness is never free; a cross mask the total
-  // cannot pay for, once the sweep's work so far is paid, is not built, and what would have needed
-  // it is left unproven: the solver is then capped.
+  // With the other classes fixed, try every single-node variation.
+  // All incoming hits constrain one receiver group simultaneously.
   const sweepWitness = (W) => {
     if (report) report.witnesses++;
     let cost = 0;
-    const sweepMask = (e, outUid, aCrossId, bCrossId) => {
-      totalWork.left -= cost;
-      cost = 0;
-      const cm = crossMaskFor(e, outUid, aCrossId, bCrossId, totalWork);
-      if (!cm && !capped) { capped = true; count('team consistency capped: sweep'); }
-      return cm;
-    };
-    // Precompute for each node i: envNonCross[i] = AND of non-cross incoming edge masks at W.
-    const envNonCross = nodes.map((node) => {
+    // Intersection of all incoming masks for the chosen classes.
+    const incomingGroups = nodes.map((node) => {
       cost += (1 + node.inEdges.length) * node.Wg;
       const env = rootG[node.i].slice();
       for (const e of node.inEdges) {
-        if (e.hasCross) continue;
         const aNode = nodes[e.a];
         const aEdgeIdx = aNode.outEdges.indexOf(e);
         const uid = aNode.classes[W[e.a]].outUids[aEdgeIdx];
@@ -4037,10 +3836,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
         const aNode = nodes[e2.a];
         const aEdgeIdx = aNode.outEdges.indexOf(e2);
         const clsA = aNode.classes[W[e2.a]];
-        const m2 = e2.hasCross
-          ? sweepMask(e2, clsA.outUids[aEdgeIdx], clsA.outACross[aEdgeIdx], clsB.inBCross[ei])
-          : e2.masks[clsA.outUids[aEdgeIdx]];
-        if (!m2) { env.fill(0); break; }
+        const m2 = e2.masks[clsA.outUids[aEdgeIdx]];
         maskAndInto(env, m2);
       }
       return env;
@@ -4061,37 +3857,15 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
         const e = node.outEdges[ei];
         const oEnv = otherEnvByEdge[e.id];
         const allowed = tmpC[i];
-        if (!e.hasCross) {
-          cost += e.masks.length * (node.Wc + nodes[e.b].Wg);
-          e.toClasses(oEnv, allowed);
-        } else {
-          allowed.fill(0);
-          const bNode = nodes[e.b];
-          cost += maskPopcount(compat) * bNode.Wg;
-          const bEdgeIdx = bNode.inEdges.indexOf(e);
-          const bCid = bNode.classes[W[e.b]].inBCross[bEdgeIdx];
-          for (let w = 0; w < compat.length; w++) {
-            let word = compat[w];
-            while (word) {
-              const lsb = word & -word;
-              const cid = (w << 5) + (31 - Math.clz32(lsb));
-              const cls = node.classes[cid];
-              const cm = sweepMask(e, cls.outUids[ei], cls.outACross[ei], bCid);
-              if (cm && maskIntersects(cm, oEnv)) {
-                allowed[w] |= lsb;
-              }
-              word ^= lsb;
-            }
-          }
-        }
+        cost += e.masks.length * (node.Wc + nodes[e.b].Wg);
+        e.toClasses(oEnv, allowed);
         if (maskAndInto(compat, allowed) < 0) break;
       }
       if (!maskNonZero(compat)) continue;
 
-      const hasInCross = node.inEdges.some(e => e.hasCross);
-      const baseEnv = envNonCross[i];
+      const baseEnv = incomingGroups[i];
       const scratch = tmpG[i];
-      cost += maskPopcount(compat) * node.Wg * (3 + (hasInCross ? node.inEdges.length : 0));
+      cost += maskPopcount(compat) * node.Wg * 3;
       for (let w = 0; w < compat.length; w++) {
         let word = compat[w];
         while (word) {
@@ -4099,19 +3873,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
           const cid = (w << 5) + (31 - Math.clz32(lsb));
           const cls = node.classes[cid];
           scratch.set(baseEnv);
-          let ok = maskAndInto(scratch, cls.ownMask) >= 0;
-          if (ok && hasInCross) {
-            for (let ei = 0; ei < node.inEdges.length && ok; ei++) {
-              const e = node.inEdges[ei];
-              if (!e.hasCross) continue;
-              const aNode = nodes[e.a];
-              const aEdgeIdx = aNode.outEdges.indexOf(e);
-              const clsA = aNode.classes[W[e.a]];
-              const cm = sweepMask(e, clsA.outUids[aEdgeIdx], clsA.outACross[aEdgeIdx], cls.inBCross[ei]);
-              if (!cm || maskAndInto(scratch, cm) < 0) ok = false;
-            }
-          }
-          if (ok) {
+          if (maskAndInto(scratch, cls.ownMask) >= 0) {
             provedC[i][w] |= lsb;
             maskOrInto(provedG[i], scratch);
             if (maskOrInto(supG[i][cid], scratch)) changedSupport[i]?.add(cid);
@@ -4198,7 +3960,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
     const secondPass = [];
     const pNode = nodes[pick];
     const edgeToTargetIdx = (targetNode >= 0 && targetG)
-      ? pNode.outEdges.findIndex(e => e.b === targetNode && !e.hasCross)
+      ? pNode.outEdges.findIndex(e => e.b === targetNode)
       : -1;
     const edgeToTarget = edgeToTargetIdx >= 0 ? pNode.outEdges[edgeToTargetIdx] : null;
     let uidScore = null;
@@ -4572,8 +4334,9 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
         if (!list) tuplesByKv.set(u.kvSig, list = []);
         list.push(u);
       }
-      for (const g of node.fineGroups) {
-        const d = g.bucketId;
+      const children = (node.parents || node.groups).map(() => []);
+      for (const g of node.groups) children[g.parent ?? g.id].push(g.id);
+      for (const g of node.fineGroups) for (const d of children[g.bucketId]) {
         const gKeyCount = g.keys.length;
         const cntArr = node.localCount[g.local.id];
         const dWord = d >>> 5;
@@ -4601,7 +4364,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
     return { cuts: 0, moved: new Set(), capped, report };
   }
 
-  // 6. Project surviving (bucket, u) support back into each unknown Pokémon's knowledge! It only
+  // 6. Project surviving (bucket, u) support back into each unknown Pokémon's knowledge. It only
   // applies what the queries proved, so no budget stops it; its work is counted in the census.
   let totalCuts = 0;
   let projectionCost = 0;
@@ -4609,7 +4372,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
   for (let i = 0; i < m; i++) {
     const node = nodes[i];
     if (node.known) continue;
-    const { kn, fineGroups, ifFlatIdx, pairWords, domains, localCan } = node;
+    const { kn, fineGroups, interface: index, pairWords, domains, localCan } = node;
     // Quick check: did we actually prove ANY bucket dead, ANY class dead, or ANY (d, c) dead?
     let anyDead = false;
     for (let d = 0; d < node.nG && !anyDead; d++) {
@@ -4620,23 +4383,20 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
     }
     if (!anyDead) continue;
 
-    const spent = !!kn.spent;
-    const [pAB, pAC, pBC] = pairWords;
-    const nf = ifFlatIdx.length;
-    const flatPos = [ifFlatIdx.indexOf(0), ifFlatIdx.indexOf(1), ifFlatIdx.indexOf(2)];
     const allSupport = new Uint32Array(projectionSize);
     const expandMemo = new Map();
     const endpointGroups = [];
     const keyTiesEnabled = [true, true, true];
     const pairTiesEnabled = [true, true, true];
 
-    // Pre-index live fIdx list per surviving bucket d.
-    const liveFIdxByBucket = new Array(node.nG);
+    // A concrete key occurs once, under the parent. Union the surviving
+    // tuples of all its refinements before intersecting its own local rows.
+    const liveFIdxByBucket = new Array((node.parents || node.groups).length);
     for (let d = 0; d < node.nG; d++) {
       const dWord = d >>> 5;
       const dBit = 1 << (d & 31);
       if (!(rootG[i][dWord] & dBit)) continue;
-      const allowedFIdx = [];
+      const allowedFIdx = liveFIdxByBucket[node.groups[d].parent ?? d] ||= [];
       projectionCost += node.nC;
       for (let cid = 0; cid < node.nC; cid++) {
         if (!(rootC[i][cid >>> 5] & (1 << (cid & 31)))) continue;
@@ -4649,12 +4409,13 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
           if (u.ownMask[dWord] & dBit) allowedFIdx.push(u.fIdx);
         }
       }
-      if (allowedFIdx.length) {
+    }
+    for (const allowedFIdx of liveFIdxByBucket) {
+      if (allowedFIdx?.length) {
         allowedFIdx.sort((a, b) => a - b);
         let dedupLen = 1;
         for (let k = 1; k < allowedFIdx.length; k++) if (allowedFIdx[k] !== allowedFIdx[dedupLen - 1]) allowedFIdx[dedupLen++] = allowedFIdx[k];
         allowedFIdx.length = dedupLen;
-        liveFIdxByBucket[d] = allowedFIdx;
       }
     }
 
@@ -4667,7 +4428,7 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
       }
       const can = localCan[g.local.id];
       const allowed = [];
-      for (let k = 0; k < bAllowed.length; k++) if (can[bAllowed[k]]) allowed.push(bAllowed[k]);
+      for (let k = 0; k < bAllowed.length; k++) if (index.has(can, bAllowed[k])) allowed.push(bAllowed[k]);
       if (!allowed.length) {
         endpointGroups.push({ keys: g.keys, local: g.local, support: null });
         continue;
@@ -4676,64 +4437,21 @@ function solveTeamComponent(comp, usable, selfLinks, totalWork, setupWork, opts)
       let own = expandMemo.get(mKey);
       if (!own) {
         own = new Uint32Array(projectionSize);
-        const allowSet = nf > 0 ? new Set(allowed) : null;
-        const local = g.local;
-        const atks = wordValues(local.words[0], local.words[1]);
-        const spas = wordValues(local.words[2], local.words[3]);
-        const speLo = local.words[4];
-        const speHi = local.words[5];
-        const lk = local.keyed;
-        const lAB = lk?.[0] || null;
-        const lAC = lk?.[1] || null;
-        const lBC = lk?.[2] || null;
-        const room = local.room;
-        const fStride1 = nf === 3 ? SPAN : 1;
-        const fStride0 = nf === 3 ? SPAN * SPAN : nf === 2 ? SPAN : 1;
-        projectionCost += 1 + atks.length * spas.length * (allowSet && flatPos[2] >= 0 ? SPAN : 1);
-
-        for (let ai = 0; ai < atks.length; ai++) {
-          const a = atks[ai];
-          if (a > room) break;
-          const aLo = speLo & (pAC ? pAC[a][0] : -1) & (lAC ? lAC[2 * a] : -1);
-          const aHi = speHi & (pAC ? pAC[a][1] : 1) & (lAC ? lAC[2 * a + 1] : 1);
-          if (!(aLo | aHi)) continue;
-          const pABa = pAB ? pAB[a] : null;
-          for (let si = 0; si < spas.length; si++) {
-            const b = spas[si];
-            const ab = a + b;
-            if (ab > room) break;
-            if ((pABa && !bit(pABa, b)) || (lAB && !bit(lAB, b, 2 * a))) continue;
-            const left = room - ab;
-            const minC = spent ? left : 0;
-            if (minC >= SPAN || left < minC) continue;
-            let cLo = minC >= 32 ? 0 : (aLo & (pBC ? pBC[b][0] : -1) & (lBC ? lBC[2 * b] : -1)
-              & (-1 << minC) & (left >= 31 ? -1 : (1 << (left + 1)) - 1)) >>> 0;
-            let cHi = left < 32 ? 0 : (aHi & (pBC ? pBC[b][1] : 1) & (lBC ? lBC[2 * b + 1] : 1));
-            if (!(cLo | cHi)) continue;
-            if (allowSet) {
-              if (flatPos[2] < 0) {
-                const idx = (flatPos[0] === 0 ? a * fStride0 : flatPos[0] === 1 ? a * fStride1 : 0)
-                  + (flatPos[1] === 0 ? b * fStride0 : flatPos[1] === 1 ? b * fStride1 : 0);
-                if (!allowSet.has(idx)) continue;
-              } else {
-                const baseIdx = (flatPos[0] === 0 ? a * fStride0 : flatPos[0] === 1 ? a * fStride1 : 0)
-                  + (flatPos[1] === 0 ? b * fStride0 : flatPos[1] === 1 ? b * fStride1 : 0);
-                let keptLo = 0;
-                let lo = cLo;
-                while (lo) {
-                  const lsb = lo & -lo;
-                  const c = 31 - Math.clz32(lsb);
-                  if (allowSet.has(baseIdx + c)) keptLo |= lsb;
-                  lo ^= lsb;
-                }
-                cLo = keptLo >>> 0;
-                if (cHi && !allowSet.has(baseIdx + 32)) cHi = 0;
-                if (!(cLo | cHi)) continue;
-              }
-            }
-            addFlatSupport(own, pairTiesEnabled, a, b, cLo, cHi);
+        const live = index.empty();
+        for (const code of allowed) {
+          if (!index.speed) live[code] = 1;
+          else {
+            const v = code % SPAN;
+            live[2 * Math.floor(code / SPAN) + (v >>> 5)] |= 1 << (v & 31);
           }
         }
+        projectionCost += index.visit(node, g.local, (a, b, lo, hi, base) => {
+          if (index.speed) {
+            lo &= live[2 * base];
+            hi &= live[2 * base + 1];
+          } else if (!live[base]) return;
+          if (lo | hi) addFlatSupport(own, pairTiesEnabled, a, b, lo, hi);
+        });
         expandMemo.set(mKey, own);
       }
       projectionCost += projectionSize + allowed.length;

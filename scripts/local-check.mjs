@@ -1973,12 +1973,47 @@ function checkTeamConsistency() {
         rows: [[[k0, k1, kBad], [0, 1 << 1, 1, 1 << 2, 2, 0, 3, 0]]],
       }],
     }]);
-    projectTeamConsistency(new Map([[a, A], [b, B]]), joints, []);
+    // The defender's two Speeds are both compatible with the same bulk
+    // group. Pinning only the wrong Speed used to give a false witness
+    // that was tried over and over until the entire work budget ran out.
+    const stats = [];
+    const pair = new Map([[a, A], [b, B]]);
+    projectTeamConsistency(pair, joints, [], { workBudget: 10_000, measure: true, stats });
+    assert.equal(stats[0].capped, false);
+    assert.deepEqual(stats[0].nodes.get(a), { displayed: 4, support: 2, slack: 2, unknown: 0 });
+    assert.deepEqual(stats[0].nodes.get(b), { displayed: 3, support: 2, slack: 1, unknown: 0 });
+    const incomplete = [];
+    projectTeamConsistency(pair, joints, [], { setupBudget: 1, measure: true, stats: incomplete });
+    assert(incomplete[0].capped);
+    assert(containsSpread(B, { hp: 2, spe: 1 }));
+    projectTeamConsistency(pair, joints, []);
     assert.equal(B.keys[kBad], 0);
     assert.equal(B.keys[k0], 1);
     assert.equal(B.keys[k1], 1);
     assert(containsSpread(A, { atk: 1, spe: 0 }) && containsSpread(A, { atk: 2, spe: 1 }));
     assert(!containsSpread(A, { atk: 1, spe: 1 }) && !containsSpread(A, { atk: 2, spe: 0 }));
+  }
+
+  // Several defender values at one key. The row reads both of them.
+  // A second key has no unary row, so is free even with a cross table.
+  {
+    const a = 'p1:0', b = 'p2:0';
+    const k0 = keyOf(0, 0, 0), k1 = keyOf(1, 0, 0);
+    const A = make([k0], { atk: [32] });
+    const B = make([k0, k1], { spa: [0, 32], spe: [0, 32] });
+    const joints = indexJoints([{
+      attacker: a, defender: b, stat: 'atk', rows: [[k0, 0, 1]],
+      crossRows: [{
+        target: 'spe', other: 'spa', otherOnDefender: true,
+        members: [[0, 1], [0, 2 ** 32], [32, 1], [32, 2 ** 32]],
+        rows: [[[k0, k1], [0, 2 ** 32, 3, 2 ** 32]]],
+      }],
+    }]);
+    const pair = new Map([[a, A], [b, B]]);
+    projectTeamConsistency(pair, joints, []);
+    for (const hp of [0, 1]) for (const spa of [0, 32]) for (const spe of [0, 32]) {
+      assert.equal(containsSpread(B, { hp, spa, spe }), hp === 1 || spa === spe);
+    }
   }
 
   // 4. Known-Pokémon interaction: constrains unknown partners without mutating
