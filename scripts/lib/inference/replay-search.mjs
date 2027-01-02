@@ -6062,9 +6062,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // A fresh Substitute can also fix the maker's maximum. In that
     // case check it against earlier shares before moving either alone.
     const matchingChange = want[1] === got[1] && want[2] === got[2] && Number.isFinite(best.score[2]);
+    // A hit on the recipient can read the HP that earlier transfers
+    // left. If a recovery also depends on a damage roll, let the roll
+    // fit try first. A maximum alone cannot predict that payment.
+    const throughHit = lines => lines.some(line => line.portion &&
+      [...recipients.values()].some(group => group.has(line.slot)) &&
+      !lines.some(other => other.slot === line.slot && (other.shared || other.ofRest)));
     const pairedEarly = matchingChange && (sharedTransfers.has(shownBy(want[2])) ||
-      linkedHP && (await hitsOf(best, diff)).lines.some(line =>
-        line.portion && [...recipients.values()].some(group => group.has(line.slot))));
+      linkedHP && throughHit((await hitsOf(best, diff)).lines));
     const tryHealers = async () => {
       if (!matchingChange) return false;
       const { from, of } = tagsOf(diff.expected);
