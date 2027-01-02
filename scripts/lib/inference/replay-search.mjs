@@ -6786,14 +6786,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       return false;
     };
     const tryRival = async (model, { trial, moved, rival }) => {
+      const set = trial.sets[rival.s][rival.i], items = pacingItems(rival, set);
+      const abilities = rival.abilities.filter(a => a !== set.ability && validator.dex.abilities.get(a).onModifySpe);
+      // An ability may supply Speed only after the field changes.
+      // Keeping the guessed item can make the earlier turn impossible.
       for (const patch of [
-        ...rival.abilities.filter(a => a !== trial.sets[rival.s][rival.i].ability && validator.dex.abilities.get(a).onModifySpe).map(ability => ({ ability })),
-        ...Array.from(pacingItems(rival, trial.sets[rival.s][rival.i]).values(), item => ({ item })),
+        ...abilities.map(ability => ({ ability })),
+        ...Array.from(items.values(), item => ({ item })),
+        ...items.has('') ? abilities.map(ability => ({ ability, item: '' })) : [],
       ]) {
         const both = !done() && await test(replace(trial.sets, rival, patch), trial);
         if (!both) continue;
         if (better(both.score, next.score)) next = both;
-        const step = { trial: both, moved: [...moved, `${rival.side}:${rival.i}:${patch.ability ? 'ability' : 'item'}`] };
+        const step = { trial: both, moved: [...moved, ...Object.keys(patch).map(k => `${rival.side}:${rival.i}:${k}`)] };
         const paced = further() || readable(both) ? step : await inPlace(model, step);
         const fitted = !further() && paced && readable(paced.trial) && await solveHits(paced.trial);
         if (fitted && !further()) await inPlace(model, { trial: fitted, moved: step.moved });
