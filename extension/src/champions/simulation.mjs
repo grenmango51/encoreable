@@ -483,6 +483,48 @@ export function simulate(options) {
       left--;
     }
   }
+  // The simulator can miss twice in a turn with only one observed
+  // miss. Changing the first draw shifts the draw for the second
+  // action. Replay its new trace before trying to restore that line.
+  if (variants >= 96 && best.evidence.missed.size) {
+    const base = best;
+    const matched = new Set(base.alignment);
+    const turns = new Set();
+    let turn = 0;
+    for (const [i, line] of base.log.entries()) {
+      if (line.startsWith('|turn|')) turn = Number(line.split('|')[2]);
+      if (line.startsWith('|-miss|') && !matched.has(i) && base.evidence.missed.has(turn)) turns.add(turn);
+    }
+    let left = Math.min(variants, 96);
+    for (const d of base.trace) {
+      if (!left || !turns.has(d.mark) || !d.chance || !d.chanceNum || d.value < d.chanceNum) continue;
+      const prefix = Object.fromEntries(Object.entries(base.pins).filter(([i]) => Number(i) < d.i));
+      prefix[d.i] = 0;
+      const first = attempt(base.sides, base.variant, prefix, base.offsets);
+      left--;
+      const lost = effects.some(
+        (e, i) =>
+          e.turn === d.mark &&
+          base.alignment[i] !== null &&
+          first.alignment[i] === null &&
+          e.alternatives.some(a => a.kinds?.includes('-miss')),
+      );
+      if (!lost) continue;
+      for (const next of first.trace) {
+        if (
+          !left ||
+          next.i <= d.i ||
+          next.mark !== d.mark ||
+          !next.chance ||
+          next.value >= next.chanceNum ||
+          next.chanceNum >= next.from
+        )
+          continue;
+        attempt(base.sides, base.variant, { ...prefix, [next.i]: next.chanceNum }, base.offsets);
+        left--;
+      }
+    }
+  }
   // A change of set can repair an HP or effect discrepancy while keeping the move
   // sequence. Hold the seed and already chosen outcomes steady for each test.
   if (variants >= 384 && (best.evidence.missed.size || best.alignment.includes(null))) {

@@ -1140,6 +1140,26 @@ export function prepare(format, teams, order, timeline, hints, date, hp = []) {
           seed.moves = seed.menu;
         else warnings.push(seed.species + ' • ignored conflicting move menu');
       }
+      // If several forms can use the same moves, the maximum printed
+      // repeatedly on a player's card may distinguish them. Keep the
+      // displayed name for protocol comparisons. Never edit supplied sets.
+      for (const seed of seeds) {
+        if (!seed.boxes.maskedForm || !dex.species.get(seed.species).otherFormes?.length) continue;
+        const maxima = hp
+          .filter(h => h.side === side && key(h.species) === key(seed.species) && /^\d+\/\d+$/.test(h.value))
+          .map(h => Number(h.value.split('/')[1]));
+        if (maxima.length < 2 || new Set(maxima).size !== 1 || hpGuess(calculator, seed, maxima[0]) !== undefined)
+          continue;
+        const forms = dex.species.all().filter(sp => {
+          if (sp.baseSpecies !== seed.species || sp.isNonstandard || sp.battleOnly || sp.name === seed.species)
+            return false;
+          const trial = { ...seed, species: sp.name, boxes: { ...seed.boxes, maskedForm: false } };
+          return (
+            hpGuess(calculator, trial, maxima[0]) !== undefined && guessTeam(format, [trial], date, { trial: true })[0]
+          );
+        });
+        if (forms.length === 1) seed.species = forms[0].name;
+      }
       const remaining = validator.ruleTable.minTeamSize - seeds.length;
       if (remaining > 0) {
         warnings.push('P' + (side + 1) + ' • added ' + remaining + ' unseen team members');
@@ -1179,8 +1199,8 @@ export function prepare(format, teams, order, timeline, hints, date, hp = []) {
       if (incomplete.length)
         warnings.push('P' + (side + 1) + ' • filled missing set details for ' + incomplete.join(', '));
       for (const [i, s] of team.entries()) {
-        if (seeds[i].boxes.maskedForm && s.species !== seeds[i].species) {
-          s.name = seeds[i].species;
+        if (seeds[i].boxes.maskedForm && s.species !== seeds[i].name) {
+          s.name = seeds[i].name;
           warnings.push(s.name + ' • check form ' + s.species);
         }
         if (seeds[i].complete) {

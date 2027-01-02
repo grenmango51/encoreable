@@ -31,6 +31,7 @@ export function scanner(ocr, layout = 'auto') {
     // Compact landscape phones use the lower HUD and a narrower
     // safe area than wide phone displays.
     const compact = phone && w < 2240;
+    const inset = phone ? Math.min(30, Math.max(0, middle - 1170)) : 0;
     const events = [];
     function once(id, region, numbers = false) {
       const prev = cache.get(id);
@@ -147,10 +148,10 @@ export function scanner(ocr, layout = 'auto') {
         slot = index % 2;
       let x = side
         ? w - (compact ? 360 : phone ? 405 : 333) - slot * 399
-        : (compact ? 190 : phone ? 225 : 155) + slot * 399;
-      let y = side ? (phone && !compact ? 59 : 72) : compact ? 988 : phone ? 980 : 954;
+        : (compact ? 190 : phone ? 225 + inset : 155) + slot * 399;
+      let y = side ? (phone && !compact ? 59 + Math.round(inset / 2) : 72) : compact ? 988 : phone ? 980 : 954;
       if (phone && !side && count(x + 25, 904, 210, 41, blue, 3) > count(x - 5, y - 20, 210, 41, blue, 3)) {
-        x += 30;
+        x += 30 - inset;
         y = 924;
       }
       if (count(x - 5, y - 20, 210, 41, side ? red : blue, 3) < 280) continue;

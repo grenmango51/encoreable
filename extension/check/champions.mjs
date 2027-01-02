@@ -364,6 +364,22 @@ export async function run({ dist, headful }) {
   assert.match(form.champions.teams[0], /Indeedee-F/);
   assert.ok(form.champions.warnings.some(w => w.includes('check form')));
   assert.equal(form.champions.matched, 1);
+  // Both forms learn this move. The repeated maximum distinguishes them.
+  const byMaximum = {
+    ...former,
+    format,
+    teams,
+    layout: 'auto',
+    attempts: 1,
+    date: '2026-12-20',
+    timeline: former.timeline.replace('Follow Me', 'Trick Room'),
+    hp: [1, 2].map(time => ({ time, turn: 1, opening: true, side: 0, species: 'Indeedee', value: '177/177' })),
+  };
+  const maxForm = simulate(byMaximum).recording.champions;
+  assert.match(maxForm.teams[0], /Indeedee-F/);
+  assert.equal(maxForm.matchedHP, 1);
+  const knownForm = simulate({ ...byMaximum, teams: ['Indeedee\n- Trick Room', ''] }).recording.champions;
+  assert.doesNotMatch(knownForm.teams[0], /Indeedee-F/);
   const blurredEffects = interpret(
     format,
     [
