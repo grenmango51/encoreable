@@ -22,6 +22,7 @@
  * Each round hands the next the exact HP it proved and the dice that rebuild it.
  */
 
+import { askEveryone } from './asked.mjs';
 import { createRequire } from 'module';
 
 import { expandedFormat } from '../formats.mjs';
@@ -4041,6 +4042,7 @@ async function inferClosed(options) {
     propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
 
     options.onProgress?.('closed sheet: trying each unseen item and ability');
+    const askedLists = Object.fromEntries(fielded.map(({ s, i }) => [`p${s + 1}:${i}`, { items: [...survivingItems.get(`p${s + 1}:${i}`)], abilities: [...survivingAbilities.get(`p${s + 1}:${i}`)] }]));
     const { base: refBase, unprobedItems, provedInertItems, provedInertAbilities, refutedPairs, refutedCount, prove } = refuteClosedEquipment({
       formatid, dex, built: built, bestSets, observed, channel, known, fielded, survivingItems, survivingAbilities, itemClause, deadline,
       eventCap: stage2aEventCap,
@@ -4306,6 +4308,50 @@ async function inferClosed(options) {
       return { pid, items, abilities, baseItem, baseAbil, inertItems, inertAbils, rawClasses };
     };
     const partitions = fielded.map(({ s, i }) => partitionOf(s, i));
+    if (globalThis.process?.env) {
+      const out = askEveryone({ inputLog: refBase.rawInput, known, candidates: askedLists });
+      for (const [k, { s, i }] of fielded.entries()) {
+        const pid = `p${s + 1}:${i}`, slot = out.slots[pid], part = partitions[k];
+        if (!slot) continue;
+        const sig = who => who.answers.join(';'), groups = f => { const g = new Map(); for (const w of slot[f].values()) g.set(sig(w), [...g.get(sig(w)) || [], w]); return [...g.values()]; };
+        const row = { pid, species: bestSets[s][i].species, base: slot.base, gone: slot.gone, direct: Object.fromEntries(Object.entries(slot.direct).map(([f, d]) => [f, Object.fromEntries(d)])),
+          items: askedLists[pid].items.length, abilities: askedLists[pid].abilities.length, itemsLeft: part.items.length, abilitiesLeft: part.abilities.length,
+          rawClasses: part.trivial ? 1 : part.rawClasses.length, inert: (part.inertItems || []).map(toID),
+          itemGroups: groups('item').map(g => ({ n: g.length, ids: g.slice(0, 4).map(w => w.id), acts: g[0].acts, answers: g[0].answers.length, some: g[0].answers.slice(0, 3), reads: [...g[0].reads] })),
+          abilityGroups: groups('ability').map(g => ({ n: g.length, ids: g.map(w => w.id), acts: g[0].acts, answers: g[0].answers.length, some: g[0].answers.slice(0, 3), reads: [...g[0].reads] })),
+          refutedItems: askedLists[pid].items.filter(x => !part.items.includes(x)).map(toID) };
+        if (process.env.ENCOREABLE_ASKED === 'show') process.stderr.write(`[asked] ${JSON.stringify(row)}\n`);
+        {
+          const cut = expandedFormat(formatid) ? 'all items' : 'usage cut', quietOf = f => new Set([...slot[f].values()].filter(w => !w.answers.length).map(w => w.id));
+          const quiet = quietOf('item'), inert = new Set((part.inertItems || []).map(toID)), refuted = new Set(askedLists[pid].items.filter(x => !part.items.includes(x)).map(toID));
+          const acting = row.itemGroups.filter(g => g.acts).length, numbers = row.itemGroups.filter(g => !g.acts && g.answers).length;
+          const size = n => (n <= 1 ? '1' : n <= 4 ? '2-4' : n <= 8 ? '5-8' : n <= 16 ? '9-16' : n <= 32 ? '17-32' : n <= 48 ? '33-48' : '49+');
+          count(`asked ${cut}: slots`);
+          count(`asked ${cut}: items`, row.items); count(`asked ${cut}: items quiet`, quiet.size); count(`asked ${cut}: item groups`, row.itemGroups.length);
+          count(`asked ${cut}: item groups that act`, acting); count(`asked ${cut}: item groups of numbers only`, numbers); count(`asked ${cut}: ability groups`, row.abilityGroups.length);
+          count(`asked ${cut}: raw classes now`, row.rawClasses); count(`asked ${cut}: slots with ${size(row.itemGroups.length * row.abilityGroups.length)} groups`);
+          count(`asked ${cut}: slots with ${size(row.rawClasses)} raw classes now`);
+          for (const id of slot.item.keys()) {
+            const w = slot.item.get(id), kind = !w.answers.length ? 'quiet' : w.acts ? 'acts' : w.changes ? 'changes' : 'numbers', now = !id ? 'none' : refuted.has(id) ? 'refuted' : inert.has(id) ? 'inert' : part.trivial ? 'trivial' : 'apart';
+            count(`asked ${cut}: item ${kind}, 2A ${now}`);
+            if (kind === 'quiet' && now === 'refuted' || kind !== 'quiet' && now === 'inert') count(`asked odd: ${id} ${w.answers[0]?.replace(/^\d+:/, '').slice(0, 60) ?? 'quiet'}, 2A ${now}`);
+            if (kind === 'quiet' && now === 'apart') count(`asked quiet but apart: ${id}`);
+            const told = x => x.what.replace(/(prints -?\w+ ).*/, '$1').slice(0, 60);
+            const how = w.acts ? `${w.changes && w.changes.seq < w.acts.seq ? 'changes, then ' : ''}${told(w.acts)}${w.acts.reads.length ? ` [${w.acts.reads}]` : ''}` : w.changes ? told(w.changes) : w.answers.length ? 'numbers' : 'quiet';
+            count(`asked how ${cut}: ${how}, 2A ${now}`);
+            if (now === 'refuted') count(`asked refuted: ${id} ${how}`);
+          }
+          for (const [from, n] of slot.direct.item) count(`asked item read by ${from}`, n);
+          for (const [from, n] of slot.direct.ability) count(`asked ability read by ${from}`, n);
+          const keptAbilities = new Set(part.abilities.map(toID));
+          for (const w of slot.ability.values()) count(`asked ability ${w.acts ? 'acts' : w.changes ? 'changes' : w.answers.length ? 'numbers' : 'quiet'}, 2A ${keptAbilities.has(w.id) ? 'kept' : 'refuted'}`);
+          for (const w of slot.ability.values()) if (!keptAbilities.has(w.id)) count(`asked refuted ability: ${w.id} ${(w.acts || w.changes)?.what.slice(0, 60) ?? (w.answers.length ? 'numbers' : 'quiet')}`);
+        }
+      }
+      count('asked ms', out.ms); count('asked calls', out.calls); count('asked questions', out.asked);
+      count(`asked play ${out.log.length === refBase.rawLog.length ? 'the same' : 'DIFFERENT'}`);
+      if (process.env.ENCOREABLE_ASKED === 'show') process.stderr.write(`[asked] ${JSON.stringify({ questions: out.asked, calls: out.calls, ms: out.ms, same: out.log.length === refBase.rawLog.length && out.log.every((l, n) => l === refBase.rawLog[n] || l.startsWith('|t:|')) })}\n`);
+    }
     // Stage 2B's budget grows with its question: the classes to read, each
     // at what the reads so far cost on average. Never reduce the
     // initial budget.
