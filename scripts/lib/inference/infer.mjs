@@ -4454,6 +4454,8 @@ async function inferClosed(options) {
             } };
           }
         }
+        if (swept && withinStage2() && swept.refuted()) { entry.events += eventsNow() - probeEv; continue; }
+        swept = null;
         count(`closed 2B class probes, ${complete ? 'replayed whole' : 'kept'} events`, eventsNow() - probeEv);
         entry.events += eventsNow() - probeEv;
         // `pre.focusKn` was freshly cloned from `prunedBaseKn` and tightened
