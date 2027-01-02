@@ -257,7 +257,8 @@ const HIDDEN_DEBUG = !!globalThis.process?.env?.ENCOREABLE_HIDDEN_DEBUG;
 // candidates before sharing it with another pass. Open readings only ask
 // under the scaffold's set. Keep their answers in separate caches, keyed by
 // the logical hidden lists rather than object identity so later passes over
-// the same equipment reuse them.
+// the same equipment reuse them. A scout pass mutates `statefulItems` as a
+// side effect and gets a fresh cache.
 const HIDDEN_CACHE = Symbol('hidden evidence');
 // Static Showdown dex/handler metadata caches shared across all passes.
 const DEX_EFFECT_INFO = new WeakMap();
@@ -493,6 +494,7 @@ function hiddenCacheKey(hidden) {
   for (const id of Object.keys(hidden).sort()) {
     const e = hidden[id];
     if (!e) continue;
+    if (e.statefulItems) return null;
     const items = e.items ? e.items.map(toID).join(',') : '';
     const abils = e.abilities ? e.abilities.map(toID).join(',') : '';
     if (items || abils) parts.push(`${id}:${items}/${abils}`);
@@ -6672,7 +6674,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             for (const id of slots[k].ids) {
               if (!id || rel[k].has(id)) continue;
               const b = bearing(slots[k], id, looked, forPrepared, types, discounts?.[k]);
-              if (b === 2) return false;
+              if (b === 2) {
+                // A later reading can try items with their real state from
+                // the start. Only a hint for partitioning: the original
+                // question still has no answer.
+                const slot = slots[k];
+                const separate = slot.kind === 'item' && hidden?.[slot.rec.id]?.statefulItems;
+                if (separate) for (const other of slot.ids) {
+                  if (bearing(slot, other, looked, forPrepared) === 2) separate.add(other);
+                }
+                return false;
+              }
               if (b !== 1) continue;
               discounts?.[k]?.delete(id);
               if (dedupItems && slots[k].kind === 'item' && !wildItem && !names?.has(`#item:${id}`)) {
