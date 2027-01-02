@@ -2012,6 +2012,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
   const barbed = new Set(), leftField = pools && new Set();
 
   // The HP each was last seen with, and the ability that heals its holder on the way out (Regenerator).
+  const severalMasks = mons.filter(mon => canHave(mon, 'Illusion')).length > 1;
   const left = new Map(), [mends] = dex.abilities.all().filter(({ onSwitchOut }) => /\.heal\(/.test(String(onSwitchOut)));
 
   const unfinished = expandedFormat(formatid) && new Map();
@@ -2078,8 +2079,8 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
     const hp = sKey && /^(\d+)(?:\/(\d+))?(?: |$)/.exec({ switch: p[4], drag: p[4], replace: p[4], '-damage': p[3], '-heal': p[3], '-sethp': p[3] }[kind] || '');
     if (hp) {
       const [, now, max] = hp.map(Number), was = left.get(sKey);
-      // Nothing else gives one that left more than it had.
-      if (mends && ['switch', 'drag'].includes(kind) && was?.now && was.max === max && now > was.now && !unsettledByAt.has(idx) && !ambiguousStay.has(sKey)) {
+      // Nothing else gives one that left more than it had, but where several can wear a disguise either can have been another.
+      if (mends && !severalMasks && ['switch', 'drag'].includes(kind) && was?.now && was.max === max && now > was.now && !unsettledByAt.has(idx) && !ambiguousStay.has(sKey)) {
         nameAbility(abilityOf(sKey), mends.name);
       }
       left.set(sKey, { now, max });
