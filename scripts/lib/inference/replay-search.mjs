@@ -5678,8 +5678,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const reacts = from => from?.startsWith('item: ') && validator.dex.items.get(from.slice(6)).onDamagingHit;
     // A missing item announcement can follow a hit already matched
     // without that item. Keep the item while fitting the hit again.
-    const fitItem = async (slot, item, base = best) => {
-      const trial = item && !done() && await test(replace(base.sets, slot, { item }), base);
+    const fitItem = async (slot, item, base = best, sets = base.sets) => {
+      const trial = item != null && !done() && await test(replace(sets, slot, { item }), base);
       if (!trial) return false;
       if (better(trial.score, next.score)) next = trial;
       if (!further() && readable(trial)) await solveHits(trial);
@@ -8858,8 +8858,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       // A refusal to lose an item may be silent with an empty slot.
       if (want[1] === '-activate' && want[3]?.startsWith('ability: ') &&
-          validator.dex.abilities.get(want[3].slice(9)).onTakeItem &&
-          await occupy(best, shownBy(want[2]))) break experiments;
+          validator.dex.abilities.get(want[3].slice(9)).onTakeItem) {
+        const holder = shownBy(want[2]);
+        if (await occupy(best, holder)) break experiments;
+        // An attacker with an item of its own may never try to take this one.
+        for (const [, , who] of hitsBeforeEffect()) {
+          const by = shownBy(who);
+          if (!holder || !by || by.pinned || !by.items.length) continue;
+          const set = best.sets[holder.s][holder.i];
+          if (!set.item && (holder.pinned || !holder.items.length)) continue;
+          const sets = set.item ? best.sets : replace(best.sets, holder, { item: plainItem(set) });
+          if (await fitItem(by, '', best, sets)) break experiments;
+        }
+      }
       // A silent transfer can leave an item unavailable for a later
       // removal or exchange. An unexpected transfer can also take
       // away an item suggested by a later effect. Try occupying the
