@@ -214,8 +214,8 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
     const gives = runEvent.call(this, event, target, source, effect, value, ...rest);
     if (event === 'Damage') {
       naturals.asked = value;
-      // What takes a share of it off (Heatproof) would have taken as much off the whole of it.
-      if (raised?.mon === target && value > 0 && gives > 0) raised.value *= gives / value;
+      // What takes a share of it off (Heatproof) would have taken as much off the whole of it. What leaves it at 1 HP would not.
+      if (raised?.mon === target && value > 0 && gives > 0 && gives !== target.hp - 1) raised.value *= gives / value;
     }
     return gives;
   };
