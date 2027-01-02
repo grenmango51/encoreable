@@ -36,7 +36,7 @@ const bySpeed = (list, hidden) => list.some((a, i) => a?.effectHolder?.side && l
  *   gear   [[mon, 'item' | 'ability', id, state]], what Pokemon hold in the call in place of what they do
  *   health Map(mon -> [maxhp, hp]), faces [value, ...] of the dice thrown
  * and gives `{ shows, lines, cut, edits, ret, times, changes, asks: { die, health, gear, unsure } }`: the first line
- * a viewer sees and all of them, `cut` where it stopped after one.
+ * a viewer sees (`first`: what had been asked by then) and all of them, `cut` where it stopped after one.
  */
 export function dryCalls(battle, { hidden, shows }) {
   const proxies = new WeakMap();
@@ -60,9 +60,11 @@ export function dryCalls(battle, { hidden, shows }) {
   // An object the call made itself is no part of the battle: what it writes there changes nothing.
   const inner = (t, v) => { if (v !== null && typeof v === 'object' && now.old.has(t)) now.old.add(raw(v)); return wrap(v); };
   const printed = (from) => {
-    const lines = at(battle.log).slice(from);
-    if (lines.length) now.out.lines.push(...shows(lines));
-    now.out.shows = now.out.lines[0] ?? null;
+    const lines = at(battle.log).slice(from), { out } = now, { asks } = out;
+    if (lines.length) out.lines.push(...shows(lines));
+    if (out.shows || !out.lines.length) return;
+    out.shows = out.lines[0];
+    out.first = { ...asks, health: new Set(asks.health), gear: new Map([...asks.gear].map(([mon, by]) => [mon, { item: new Set(by.item), ability: new Set(by.ability) }])) };
   };
   const die = k => (...args) => {
     const face = now.faces[now.thrown++];
@@ -125,7 +127,7 @@ export function dryCalls(battle, { hidden, shows }) {
   };
   const call = ({ fn, on = battle, args, effect, state = {}, event, gear = [], health = null, faces = [], self = null, field: slot = null }) => {
     const before = now, asks = { die: null, health: new Set(), gear: new Map(), unsure: null };
-    const out = { shows: null, lines: [], cut: false, edits: false, ret: undefined, times: 1, changes: [], asks, failed: null };
+    const out = { shows: null, first: null, lines: [], cut: false, edits: false, ret: undefined, times: 1, changes: [], asks, failed: null };
     now = { copies: new Map(), old: new WeakSet([battle, ...args.map(raw).filter(x => x && typeof x === 'object')]), own: state, out, health, faces, thrown: 0, sorting: 0, self, slot, held: new Map(), event };
     if (raw(on) !== battle) now.old.add(raw(on));
     calls.inside++;

@@ -636,13 +636,14 @@ function natureReader(dex, id) {
 }
 
 /**
- * One evidence pass over the rebuild with `hidden` open, for all or for `focusId` alone. With `natures`, every Pokemon
+ * One evidence pass over the rebuild with `hidden` open, for all or for `focusId` alone (`alone`:
+ * the hits of others say nothing of it, as where its foes are known). With `natures`, every Pokemon
  * whose hits ask for its nature is read again under each it still has.
  */
-async function readHidden({ built, observed, channel, knowledge, focusId = null, hidden, cache, simCache, natures = false, deadline }) {
+async function readHidden({ built, observed, channel, knowledge, focusId = null, alone = false, hidden, cache, simCache, natures = false, deadline }) {
   const kn = cloneKnowledge(knowledge), ours = focusId ? [focusId] : [...kn.keys()];
   const pass = on => readEvidence({
-    inputLog: built.inputLog, observed, channel, cache, simCache, record: false, joints: false, hidden: Object.keys(hidden).length ? hidden : null, disguiseCandidates: new Set(), ...on,
+    inputLog: built.inputLog, observed, channel, cache, simCache, record: false, joints: false, hidden: Object.keys(hidden).length ? hidden : null, disguiseCandidates: new Set(), focusSet: alone ? new Set([focusId]) : null, ...on,
   });
   const { recs, orders = [] } = await pass({ knowledge: kn, natureHits: { project: focusId || true } });
   const settle = () => { orderSpeeds(kn, orders); for (const id of ours) tighten(kn.get(id)); };
@@ -1001,7 +1002,7 @@ async function inferClosed(options) {
           const hidden = hiddenBut(id, as), asked = JSON.stringify(Object.entries(hidden).sort());
           if (c.asked === asked) continue;
           if (!within()) { count('closed classes kept unread at the budget'); continue; }
-          const read = await readHidden({ built: best.built, observed: lines, channel, knowledge: kn, focusId: id, hidden, cache, simCache, natures: !process.env.NN, deadline }), own = read.knowledge.get(id), empty = isEmptiedKn(own);
+          const read = await readHidden({ built: best.built, observed: lines, channel, knowledge: kn, focusId: id, alone: known.some(Boolean), hidden, cache, simCache, natures: false, deadline }), own = read.knowledge.get(id), empty = isEmptiedKn(own);
           count(`closed classes read${pass ? ' again' : ''}, ${empty ? 'ruled out' : spreadsLeft(own) < spreadsLeft(c.knowledge) ? 'narrower' : 'as wide'}`);
           if (globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG) globalThis.process.stderr.write(`[class] ${id} ${as.items[0] || 'nothing'} (${c.items.length}) ${as.abilities[0]} (${c.abilities.length}): ${empty ? 'ruled out' : spreadsLeft(own)} of ${spreadsLeft(c.knowledge)}\n`);
           Object.assign(c, { asked, empty }, !empty && { knowledge: clampTo(own, c.knowledge), orders: read.orders });
