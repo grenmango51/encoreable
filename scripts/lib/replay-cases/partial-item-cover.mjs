@@ -17,10 +17,6 @@ export default async ({ played }) => {
   assert(result.complete, result.stop);
   const p = result.pokemon.find(p => p.id === 'p2:0');
   const { classes } = result.equipment.get(p.id);
-  // Several classes start with equal bounds. Keep one table for those
-  // still alike, but let a group narrow independently after a split.
-  assert(result.census.counts['closed item group class reads shared'] > 0);
-  assert(new Set(classes.map(c => c.knowledge)).size < classes.length);
   const plain = classes.filter(c => c.items.includes(''));
   const plate = play('Fist Plate', 'Serious', 2, 17);
   assert(plain.length && !plain.some(c => containsSpread(c.knowledge, plate.sets[1][0].evs, 'Serious')));

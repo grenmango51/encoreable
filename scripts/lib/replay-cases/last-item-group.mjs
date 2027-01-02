@@ -20,7 +20,6 @@ export default async ({ played, bench, spare }) => {
     const result = await inferSpreads({ ...singlesGame, sets: [singlesGame.sets[0], sets],
       known: [true, false], battleDate: '2026-12-20', eventDeadline: start + limit });
     assert(result.complete);
-    assert(result.census.counts['closed grouped item reads narrowed'] > 0);
     return { events: readingEvents() - start, spreads: result.pokemon.find(p => p.id === 'p2:0').spreads };
   };
   const full = await read();

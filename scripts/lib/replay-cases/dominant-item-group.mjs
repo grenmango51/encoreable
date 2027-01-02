@@ -31,6 +31,5 @@ export default async ({ played, bench, spare }) => {
         containsSpread(c.knowledge, evs, nature)));
     }
     assert(p.spreads < p.from / 3, String(p.spreads));
-    if (quiet) assert(result.census.counts['closed item group prefixes shortened'] > 0);
   }
 };

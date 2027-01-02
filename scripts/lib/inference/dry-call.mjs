@@ -24,10 +24,15 @@ export const brief = (v) => {
   return v.fullname || v.id || JSON.stringify(Object.keys(v));
 };
 
+/** Whether only their Speeds put the handlers of two Pokemon in order. */
+const bySpeed = (list, hidden) => list.some((a, i) => a?.effectHolder?.side && list.some((b, j) => j > i && b?.effectHolder?.side && raw(a.effectHolder) !== raw(b.effectHolder)
+  && (hidden(raw(a.effectHolder)) || hidden(raw(b.effectHolder))) && (a.order || 0) === (b.order || 0) && (a.priority || 0) === (b.priority || 0)));
+
 /**
  * Dry calls on `battle`. `hidden(mon)` says whose numbers are unknown, `shows(lines)` which of the lines printed
  * a viewer sees. `call` takes
  *   fn, on, args, effect, state, event  the function, its `this`, and what Showdown sets around it
+ *   self, field  the Pokemon and the slot of its that the call is a question to
  *   gear   [[mon, 'item' | 'ability', id, state]], what Pokemon hold in the call in place of what they do
  *   health Map(mon -> [maxhp, hp]), faces [value, ...] of the dice thrown
  * and gives `{ shows, lines, cut, edits, ret, times, changes, asks: { die, health, gear, unsure } }`: the first line
@@ -70,14 +75,17 @@ export function dryCalls(battle, { hidden, shows }) {
       if (t === battle) {
         if (k === 'debug') return () => {};
         if (DICE.has(k)) return die(k);
+        // Every handler is given its holder's Speed, which says something only where two holders are sorted by it.
+        if (k === 'resolvePriority') return (...args) => { now.sorting++; try { return battle[k].apply(wrap(battle), args); } finally { now.sorting--; } };
+        if (k === 'speedSort') return (list, ...rest) => { if (bySpeed(list, hidden)) now.out.asks.unsure = 'speed'; return battle[k].apply(wrap(battle), [list, ...rest]); };
         if (k === 'add' || k === 'addMove' || k === 'addSplit') {
           return (...args) => { const from = at(battle.log).length, r = battle[k].apply(wrap(battle), args); printed(from); return r; };
         }
       }
       if (t.side && t.set && hidden(t)) {
         if (HEALTH.has(k) && !now.health?.has(t)) now.out.asks.health.add(t);
-        else if (STATS.has(k) || MOVES.has(k) && t !== now.self) now.out.asks.unsure = k;
-        if ((k === 'item' || k === 'ability') && !calls.noting && t !== now.self) calls.asked(t, k, '#*');
+        else if (STATS.has(k) && !(now.sorting && k === 'speed') || MOVES.has(k) && t !== now.self) now.out.asks.unsure = k;
+        if ((k === 'item' || k === 'ability') && !calls.noting && !calls.its(t, k)) calls.asked(t, k, calls.reader ?? '#*');
       }
       const c = at(t), v = Reflect.get(c, k, proxies.get(t));
       if (typeof v === 'function') return v;
@@ -115,10 +123,10 @@ export function dryCalls(battle, { hidden, shows }) {
     }
     return out.sort();
   };
-  const call = ({ fn, on = battle, args, effect, state = {}, event, gear = [], health = null, faces = [], self = null }) => {
+  const call = ({ fn, on = battle, args, effect, state = {}, event, gear = [], health = null, faces = [], self = null, field: slot = null }) => {
     const before = now, asks = { die: null, health: new Set(), gear: new Map(), unsure: null };
     const out = { shows: null, lines: [], cut: false, edits: false, ret: undefined, times: 1, changes: [], asks, failed: null };
-    now = { copies: new Map(), old: new WeakSet([battle, ...args.map(raw).filter(x => x && typeof x === 'object')]), own: state, out, health, faces, thrown: 0, self, held: new Map(), event };
+    now = { copies: new Map(), old: new WeakSet([battle, ...args.map(raw).filter(x => x && typeof x === 'object')]), own: state, out, health, faces, thrown: 0, sorting: 0, self, slot, held: new Map(), event };
     if (raw(on) !== battle) now.old.add(raw(on));
     calls.inside++;
     try {
@@ -147,7 +155,10 @@ export function dryCalls(battle, { hidden, shows }) {
     return out;
   };
   const calls = {
-    inside: 0, noting: 0, call, get self() { return now?.self; },
+    // `reader` names what was asked for where equipment is read as it is, for a function known to look for a few only.
+    inside: 0, noting: 0, reader: null, call,
+    /** Whether the call is a question to this very item or ability. */
+    its: (mon, field) => raw(mon) === now?.self && field === now.slot,
     /** Notes, in a dry call, that `mon`'s item or ability was asked for under `name`. */
     asked(mon, field, name) {
       const t = raw(mon), held = now.out.asks.gear;

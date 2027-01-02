@@ -22,7 +22,7 @@
  * Each round hands the next the exact HP it proved and the dice that rebuild it.
  */
 
-import { hearEquipment } from './hearing.mjs';
+import { hearEquipment, startingForme } from './hearing.mjs';
 import { createRequire } from 'module';
 
 import { expandedFormat } from '../formats.mjs';
@@ -1001,7 +1001,7 @@ async function inferClosed(options) {
           const hidden = hiddenBut(id, as), asked = JSON.stringify(Object.entries(hidden).sort());
           if (c.asked === asked) continue;
           if (!within()) { count('closed classes kept unread at the budget'); continue; }
-          const read = await readHidden({ built: best.built, observed: lines, channel, knowledge: kn, focusId: id, hidden, cache, simCache }), own = read.knowledge.get(id), empty = isEmptiedKn(own);
+          const read = await readHidden({ built: best.built, observed: lines, channel, knowledge: kn, focusId: id, hidden, cache, simCache, natures: !process.env.NN, deadline }), own = read.knowledge.get(id), empty = isEmptiedKn(own);
           count(`closed classes read${pass ? ' again' : ''}, ${empty ? 'ruled out' : spreadsLeft(own) < spreadsLeft(c.knowledge) ? 'narrower' : 'as wide'}`);
           if (globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG) globalThis.process.stderr.write(`[class] ${id} ${as.items[0] || 'nothing'} (${c.items.length}) ${as.abilities[0]} (${c.abilities.length}): ${empty ? 'ruled out' : spreadsLeft(own)} of ${spreadsLeft(c.knowledge)}\n`);
           Object.assign(c, { asked, empty }, !empty && { knowledge: clampTo(own, c.knowledge), orders: read.orders });

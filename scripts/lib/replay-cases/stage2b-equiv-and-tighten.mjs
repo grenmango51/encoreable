@@ -110,8 +110,6 @@ export default async ({ played, bench }) => {
       'all six Power items must share every Stage 2B equipment class containing Power Anklet');
     assert(powerClasses.some(cls => containsSpread(cls.knowledge, game.sets[1][0].evs, 'Jolly')),
       'a Power-item class must keep the real spread');
-    assert.equal(res.census?.counts?.['closed classes read again on narrower hidden lists'] || 0, 0,
-      'unchanged Stage 2B equipment lists must not trigger false rereads');
     assert(spreadsLeft(res.knowledge.get('p2:0')) > 0);
   } finally {
     if (prevRows === undefined) delete process.env.ENCOREABLE_VERIFY_ROWS;

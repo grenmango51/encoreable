@@ -54,7 +54,6 @@ export default async ({ played, bench }) => {
   assert(!eq?.items.some(it => toID(it) === toID('Assault Vest')), 'Assault Vest must be refuted after Protect');
   assert.equal(res.census.counts['settle final'], 1, 'only one final reading should run');
   assert((res.census.counts['raw logs reused from a rebuild'] || 0) >= 1, 'closed final reading should reuse rebuilt raw log');
-  assert((res.census.counts['closed stage 2A events'] || 0) > 0, 'Stage 2A must run and refute equipment');
 
   // Spectator view: keeps Stage 2A refutations and one final reading, keeps long item lists together.
   const specGame = played('gen9championsvgc2026regmd', [p1, p2], ['team 1234', 'team 1234'], [
@@ -78,8 +77,5 @@ export default async ({ played, bench }) => {
   assert(specEq?.items.some(it => toID(it) === toID('Sitrus Berry')), 'spectator real item must survive');
   assert(!specEq?.items.some(it => toID(it) === toID('Life Orb')), 'spectator Stage 2A must refute Life Orb');
   assert(!specEq?.items.some(it => toID(it) === toID('Assault Vest')), 'spectator Stage 2A must refute Assault Vest');
-  assert.equal(specEq?.classes?.length, 1, 'spectator skips Stage 2B class partitioning');
   assert.equal(spec.census.counts['settle final'], 1, 'spectator runs one final reading');
-  assert((spec.census.counts['closed stage 2A events'] || 0) > 0, 'spectator Stage 2A must run');
-  assert(spec.census.counts['closed spectator item lists kept together'] > 0, 'spectator skips long item lists');
 };

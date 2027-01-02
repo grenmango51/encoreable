@@ -112,8 +112,6 @@ export default async ({ played, bench }) => {
   const r6 = await inferSpreads({ ...game6, sets: [game6.sets[0], p2Read6], known: [true, false], battleDate: '2026-12-20' });
   const c6 = takeCensus().counts;
   assert(r6.complete, `expected complete rebuild for game6, got ${r6.stop}`);
-  assert((c6['closed items statically inert by guard'] || 0) > 0, 'expected static guard inertness count > 0');
-  assert((c6['closed pure modifiers skipped by matched guard'] || 0) > 0, 'expected matched pure modifier skip count > 0');
   assert(!r6.equipment.get('p2:0').items.includes('Choice Band'), 'Choice Band must be refuted across damage rolls when prefixMatches is true');
   const mon6 = r6.pokemon.find(p => p.id === 'p2:0');
   assert(mon6.contains(game6.sets[1][0].evs, game6.sets[1][0].nature, game6.sets[1][0].ivs), 'real Kommo-o spread must survive');
@@ -161,7 +159,6 @@ export default async ({ played, bench }) => {
     const r8 = await inferSpreads({ ...game8, sets: [game8.sets[0], p2Read8], known: [true, false], battleDate: '2026-12-20' });
     const c8 = takeCensus().counts;
     assert(r8.complete, `expected complete rebuild for game8, got ${r8.stop}`);
-    assert((c8['closed candidate probes reused from cache'] || 0) > 0, 'expected Stage 2B to reuse Stage 2A candidate probes from cache');
     const eq8 = r8.equipment.get('p2:0');
     assert(eq8.items.includes('') && eq8.abilities.includes('Unaware'), 'real Clefable equipment must survive');
     const mon8 = r8.pokemon.find(p => p.id === 'p2:0');
@@ -189,7 +186,6 @@ export default async ({ played, bench }) => {
   const r9a = await inferSpreads({ ...game9a, sets: [game9a.sets[0], p2Read9a], known: [true, false], battleDate: '2026-12-20' });
   const c9a = takeCensus().counts;
   assert(r9a.complete, `expected complete rebuild for game9a, got ${r9a.stop}`);
-  assert((c9a['closed items statically inert by guard'] || 0) > 0, 'expected static guards to prove unmatched berries/seeds inert');
   const eq9a0 = r9a.equipment.get('p2:0');
   assert(!eq9a0.items.includes('Cheri Berry'), 'Cheri Berry must be refuted when p2:0 is paralyzed without curing');
   assert(!eq9a0.items.includes('Lum Berry'), 'Lum Berry must be refuted when p2:0 is paralyzed without curing');

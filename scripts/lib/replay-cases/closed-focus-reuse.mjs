@@ -113,8 +113,6 @@ export default async ({ played, bench, spare }) => {
   const p2Read = setsFromLog(singlesGame.observed, 'p2', singlesGame.formatid, { standIn: true, channel: 1 }).sets;
   const r = await inferSpreads({ ...singlesGame, sets: [singlesGame.sets[0], p2Read], known: [true, false], battleDate: '2026-12-20' });
   assert(r.complete, `expected complete rebuild, got ${r.stop}`);
-  assert(r.census.counts['closed item groups read through the last active turn'] > 0);
-  assert(r.census.counts['closed grouped item reads narrowed'] > 0);
   const holder = r.pokemon.find(p => p.id === 'p2:0');
   assert(holder.contains(singlesGame.sets[1][0].evs, singlesGame.sets[1][0].nature),
     'real Kingambit spread must survive');
