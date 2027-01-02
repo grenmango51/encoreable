@@ -395,7 +395,9 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     const ways = [...d.refused?.length ? new Set([d.turn, copiedAt(d, base.sets), lockedAt(d, base.sets), drainedAt(d, base.sets)]) : []].map(first => async () => {
       const again = first !== undefined && await turnsAgain(base, visible, first, d.turn, channel);
       if (!again) return;
-      const lines = visible[d.turn] || [], shown = d.refused.map(pid => lines.find(line => /^\|(?:move|cant)\|/.test(line) && again.whose(line.split('|')[2]) === pid) ||
+      // The refused slot is the real party member, even if its move
+      // was announced under a teammate's name.
+      const lines = turns[d.turn] || [], shown = d.refused.map(pid => lines.find(line => /^\|(?:move|cant)\|/.test(line) && again.whose(line.split('|')[2]) === pid) ||
         lines.find(line => line.startsWith(`|switch|${pid.slice(0, 2)}`)) || '');
       const wants = new Map(shown.map((line, k) => { const [, kind, , what, move] = line.split('|'); return [d.refused[k], kind === 'move' ? toID(what) : kind === 'cant' ? toID(move) : '']; }));
       return offering(again, asked => freeInputs(base, { ...d, expected: shown[0], actual: '' }, again, asked, kept), wants);
