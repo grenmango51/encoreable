@@ -3605,6 +3605,7 @@ async function settleClosedFocus({
     });
     orders = basePass.orders || [];
     whole = basePass.reach === null || basePass.reach >= beforeTurn;
+    globalThis.REACH = basePass.reach;
     let moved = false;
     for (const r of basePass.recs) {
       if (focusId && r.id !== focusId) continue;
@@ -4855,6 +4856,7 @@ async function inferClosed(options) {
             if (read.empty && !pool) continue;
             if (read.empty || !read.focusKn) continue targets;
             const left = spreadsLeft(read.focusKn);
+            if (globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG) { const r = summarise(read.focusKn).stats; process._rawDebug('[G]', pid, item ?? `pool${pool.length}:${pool.slice(0, 3)}`, 'before', before, 'left', left, 'turn', beforeTurn, r && Object.entries(r).map(([k, v]) => k + v.min + '-' + v.max).join(' ')); }
             if (left >= before) {
               // A large product of hidden callbacks can leave a hit
               // unread. If even after splitting the remaining work has
@@ -4953,11 +4955,13 @@ async function inferClosed(options) {
             if (!todo.size) break;
             const first = [...todo].reduce((a, b) => (most(b.knowledge) > most(a.knowledge) ? b : a)), own = [...todo].filter(c => c.knowledge === first.knowledge);
             const fresh = [...new Set(own.flatMap(c => c.items))].filter(item => !asked.has(item));
+            globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG && process._rawDebug('[S]', pid, 'had', had, 'sum', sum && spreadsLeft(sum), 'todo', todo.size, 'adds', most(first.knowledge), 'size', spreadsLeft(first.knowledge), 'items', `${new Set(own.flatMap(c => c.items)).size}:${own[0].items.slice(0, 3)}/${own[0].abilities}`, 'left', until - readingEvents());
             if (fresh.length) {
               for (const item of fresh) asked.add(item);
               const from = eventsNow();
               ask(s, i, fresh, Math.max(0, until - readingEvents()) / 2);
               count('closed items asked about again events', eventsNow() - from);
+              globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG && process._rawDebug('  ask', fresh.length, 'events', eventsNow() - from, 'gone', fresh.filter(x => !survivingItems.get(pid).includes(x)).join(',').slice(0, 150));
               const left = new Set(survivingItems.get(pid)), refuted = refutedPairs.get(pid);
               for (const c of own) {
                 c.items = c.items.filter(item => left.has(item) && !c.abilities.every(ability => refuted?.has(`${toID(item)}|${toID(ability)}`)));
@@ -4972,10 +4976,12 @@ async function inferClosed(options) {
               const sets = withItemClause(cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { item, ability } : {})), s, i), patches = diffPatches(sets);
               const whole = await readOn(own, sets, patches.length ? patchInputLogTeams(refBase.rawInput, formatid, patches) : best.built.inputLog);
               count(`closed classes read with an item of their own${whole ? '' : ', stopped short'}`);
+              globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG && process._rawDebug('  read', item, ability, 'whole', whole, 'reach', globalThis.REACH, 'of', beforeTurn, 'left', spreadsLeft(own[0].knowledge), 'gone', gone.has(own[0]));
               if (!whole) continue;
             } else {
               const play = await playback.playedWith?.(`p${s + 1}`, i, { item: plain.item, ability: plain.ability }, CLASS_PLAY);
               count(`closed classes ${play ? 'played' : 'not played'} with an item of their own`);
+              globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG && process._rawDebug('  play', plain.item, plain.ability, !!play);
               if (play) await readOn(own, cloneTeamsWithBoxes(bestSets, (cs, ci) => { const { item, ability } = play.sets[cs][ci]; return { item, ability }; }), play.built.inputLog);
             }
             for (const c of own) {
@@ -4985,6 +4991,7 @@ async function inferClosed(options) {
             }
           }
           const classes = (equipClasses.get(pid) || []).filter(c => !gone.has(c));
+          globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG && process._rawDebug('[T]', pid, 'had', had, 'todo', todo.size, 'within', withinGroups(), 'sum', sum && spreadsLeft(sum));
           if (!classes.length) continue;
           equipClasses.set(pid, classes);
           const held = new Set(classes.flatMap(c => c.items));
