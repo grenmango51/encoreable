@@ -4391,8 +4391,10 @@ async function inferClosed(options) {
     // as all of them: one that takes a third of what is left stops there, and
     // starts again when every class has been read.
     const contradicted = [];
+    let forSweeps = (stage2EventDeadline - readingEvents()) / 3;
     const sweep = ({ entry, dbg2, cls, refuted }, within) => {
-      const from = eventsNow(), probe = refuted(within);
+      const from = eventsNow(), began = readingEvents(), probe = refuted(within);
+      forSweeps -= readingEvents() - began;
       count(`closed 2B class probes, ${probe ? 'refuted' : 'kept'} events`, eventsNow() - from);
       entry.events += eventsNow() - from;
       if (!probe) return false;
@@ -4466,7 +4468,7 @@ async function inferClosed(options) {
         count(`closed 2B class probes, ${complete ? 'replayed whole' : 'kept'} events`, eventsNow() - probeEv);
         entry.events += eventsNow() - probeEv;
         if (swept) {
-          const until = readingEvents() + (stage2EventDeadline - readingEvents()) / 3, within = () => withinStage2() && readingEvents() < until;
+          const until = readingEvents() + forSweeps, within = () => withinStage2() && readingEvents() < until;
           if (sweep(swept, within)) continue;
           if (within()) swept = null;
         }
