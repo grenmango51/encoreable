@@ -273,6 +273,12 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const [move] = rest, { damageCallback } = move || {};
         // One that never takes the last HP says nothing of that (False Swipe).
         mine.spares = target && move?.onDamage?.call(b, target.hp, target, source, move) === target.hp - 1;
+        // An amount the move has only now was stored up from what its user took (Bide): the last hits that make the sum it kept.
+        if (move?.damage > 0 && move.damage !== b.dex.moves.get(move.id).damage) {
+          const kept = Object.values(source.volatiles).flatMap(state => Object.values(state)).filter(x => x > 0 && move.damage % x === 0);
+          const taken = hits.filter(hit => hit.target === source), n = taken.findLastIndex((_, i) => kept.includes(taken.slice(i).reduce((sum, hit) => sum + hit.amount, 0)));
+          if (n >= 0) Object.assign(mine, { returns: taken.at(-1), before: taken.slice(n, -1) });
+        }
         if (damageCallback) {
           mine.from = { mon: source, hp: source.hp, max: source.maxhp };
           // Some give back what their user has just taken, however often over, also to the one that came in for its attacker (Counter).
@@ -610,10 +616,11 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       if (line?.hit === hit && !line.held && hit.asked?.size === 1 && hit.asked.has(hit.target)) line.portion = shareStep(hit.hp, -hit.amount);
     }
     for (const line of lines) {
-      const { returns, amount } = line.hit || {}, dealt = returns && !line.held && lines.find(x => x.hit === returns);
+      const { returns, before = [], amount } = line.hit || {}, dealt = returns && !line.held && lines.find(x => x.hit === returns);
       // Some go by what it took and some by what it would have (Counter in Gen 3): a whole number of halves of that.
-      const of = dealt && ([tookBy(returns), returns.amount].find(x => Math.abs(amount - x * Math.round(2 * amount / x) / 2) < 1) ?? tookBy(returns));
-      if (dealt) line.back = { dealt, hit: returns, part: amount / of, sign: -1, step: shareStep(of, -amount) };
+      const [took, whole] = dealt ? [tookBy, hit => hit.amount].map(of => [returns, ...before].reduce((sum, hit) => sum + of(hit), 0)) : [];
+      const of = dealt && ([took, whole].find(x => Math.abs(amount - x * Math.round(2 * amount / x) / 2) < 1) ?? took);
+      if (dealt) line.back = { dealt, hit: returns, before, part: amount / of, sign: -1, step: shareStep(of, -amount) };
     }
     // Between two hits a Pokemon gains and loses known shares of its maximum, so
     // every HP printed there narrows the one behind all of them.
@@ -1180,7 +1187,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     // A single recovery paid for by several hits, and a recoil off them, depends on every
     // target's maximum. A knockout contributes only the HP it had left.
     for (const line of lines) {
-      const { shared, part, left, from, ofRest } = line, whole = ofRest && from && from !== left;
+      const { back, shared = back, part, left, from, ofRest } = line, whole = ofRest && from && from !== left;
       const all = whole ? lines.filter(x => x.who === left.who && x.at >= from.at && x.at <= left.at).map(x => x.hit) : shared?.before?.length && part && [...shared.before, shared.hit];
       const sum = line.healed?.sum || all && { dealt: all, totalDamage: whole ? from.last.now - left.now : all.reduce((n, hit) => n + tookBy(hit), 0) };
       if (!sum || !line.shown || line.shown[1] === 1) continue;
