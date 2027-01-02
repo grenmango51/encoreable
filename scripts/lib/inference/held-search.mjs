@@ -388,9 +388,9 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     };
     if (base.built.report.complete || done()) return far;
     // The first refusal can hide another on the same side. When
-    // both requests still offer moves where the replay shows Struggle,
+    // a request still offers moves where the replay shows Struggle,
     // try the revealed moves together before changing either item.
-    if (d.refused?.length && d.unspent?.length > 1) {
+    if (d.refused?.length && d.unspent?.length) {
       let sets = base.sets;
       for (const slot of slots) {
         if (slot.pinned || !d.unspent.includes(`${slot.side}: ${slot.name}`)) continue;
