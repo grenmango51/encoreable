@@ -1161,12 +1161,13 @@ const dieOthers = d => {
  * replay, and the teammate values each run read, ruled out or not, join the
  * ones its proof tries;
  * past the cap, or on a run read no further, nothing is proved.
- * `unswept` stops at the first run, and `top` goes on from it.
+ * `unswept` stops at the first run, and `top` goes on from it. With `within`
+ * a sweep can be long, for as long as that allows, unless it is to be `quick`.
  */
 function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches = [], opts = {}) {
   const canCache = Boolean(base?.probeCache && candSets === base.sets
     && !opts.preForced && !opts.sweptDice && !opts.hpInject && !opts.ohkoBoost && !opts.forceDice?.size);
-  const hasWithin = Boolean(opts.within);
+  const hasWithin = Boolean(opts.within) && !opts.quick;
   let cacheKey = '';
   if (canCache) {
     cacheKey = `${targetSide}:${targetIdx}:${field}:${toID(val)}|${extraPatches.length ? JSON.stringify(extraPatches) : ''}`;
@@ -2163,7 +2164,8 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
     // Three dice and 64 runs always, up to five dice and 512 runs when the
     // caller gives a work budget to stop on.
     const runs = post.reduce((n, d) => n * (d.vals.length + 1), 1) - 1;
-    if (post.length > (opts.within ? 5 : 3) || runs > (opts.within ? 512 : 64)) {
+    const long = opts.within && !opts.quick;
+    if (post.length > (long ? 5 : 3) || runs > (long ? 512 : 64)) {
       return { ...baseInfo, contradicted: false, why: `post-dice>3 (${runs} runs, acted at ${actAt}, read to ${endAt}: ${post.map(d => `${dice[d.seq].purpose ?? diePurpose(dice[d.seq])}@${dice[d.seq].mark.at}`)})` };
     }
     const combos = post.reduce((acc, d) => acc.flatMap(m => [m, ...d.vals.map(v => new Map([...m, [d.seq, v]]))]), [new Map()])
@@ -4458,7 +4460,7 @@ async function inferClosed(options) {
           complete = top.divIdx >= refBase.visLines.length && !top.contradicted;
           if (top.contradicted && (!rest.length || top.ours)) {
             swept = { entry, surviving, dbg2, cls, refuted: (within) => {
-              const probe = guardedClosedCandidate(formatid, dex, refBase, bestSets, channel, known, s, i, field, val, rest, { top, within });
+              const probe = guardedClosedCandidate(formatid, dex, refBase, bestSets, channel, known, s, i, field, val, rest, { top, within, quick: true });
               return probe.contradicted && within() && prove(s, i, field, val, probe, rest, within).refuted && probe;
             } };
           }
